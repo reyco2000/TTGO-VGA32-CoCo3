@@ -181,7 +181,7 @@ attribution for any ported code.
 
 - CoCo 3 system ROM: `coco3.rom` (32K)
 - Disk BASIC: `disk11.rom` (8K, Disk BASIC 1.1)
-- GIME character generator: `gime_charset.bin` (0x280 bytes, as MAME `gime.cpp` ROM_REGION "chargen")
+- GIME character font: **built into the firmware** (user decision), taken from XRoar's `font_gime` table (GPL-3.0+, so the combined firmware is GPL-3.0+). No font ROM file.
 Exact filenames *(my call)*; missing ROM → error screen naming the expected file.
 
 ### 8.2 Performance plan
