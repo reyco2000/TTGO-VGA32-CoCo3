@@ -193,14 +193,6 @@ void test_gime_text_hscroll_wraps_at_256()
     assertGlyphByte(16, hiresRow('C', 2), ls.palette[1], ls.palette[0], 1);
 }
 
-void test_gime_graphics_is_border_until_task_10()
-{
-    LineState ls = baseLine();
-    ls.ff98 = 0x80;
-    render(ls);
-    assertRun(0, 640, 0x2A);
-}
-
 // --- VDG compatible --------------------------------------------------------
 
 static LineState vdgLine()
@@ -290,13 +282,366 @@ void test_vdg_semigraphics4()
     assertGlyphByte(64, 0x0F, 0x2B, 0x01, 2);
 }
 
-void test_vdg_graphics_is_border_until_task_10()
+// --- graphics --------------------------------------------------------------
+
+// Whatever the bytes, the pixels must not depend on the fill pattern.
+static uint8_t pattern(uint32_t i) { return uint8_t((i * 0x9D + 0x3B) ^ (i >> 3)); }
+
+static void pokePattern()
 {
-    LineState ls = vdgLine();
-    ls.ff9a = 0x12;
-    ls.vdgMode = 0x80;
+    for (uint32_t i = 0; i < 256; i++) g_blocks[kText >> 13][i] = pattern(i);
+}
+
+// MAME's emit_graphics(): `bytes` data bytes, MSB first, `xscale` output pixels
+// per colour, colours from palette[base + n].
+static void assertPacked(const LineState& ls, int x0, int bytes, int xscale, int bpp, int base, uint32_t offset = 0)
+{
+    int x = x0;
+    for (int i = 0; i < bytes; i++) {
+        const uint8_t data = pattern((offset + i) & 0xFF);
+        for (int j = 0; j < 8 / bpp; j++) {
+            const int c = (data >> (8 - (j + 1) * bpp)) & ((1 << bpp) - 1);
+            for (int k = 0; k < xscale; k++, x++) TEST_ASSERT_EQUAL_HEX8(ls.palette[base + c], g_out[x]);
+        }
+    }
+}
+
+void test_gfx_320x16color()
+{
+    LineState ls = baseLine();
+    ls.ff98 = 0x80;
+    ls.ff99 = 0x1E;             // 160 bytes, 4 bits per pixel
+    poke(kText, {0x12, 0xF0});
     render(ls);
-    assertRun(0, 640, 0x12);
+    const uint8_t want[8] = {ls.palette[1], ls.palette[1], ls.palette[2], ls.palette[2],
+                             ls.palette[15], ls.palette[15], ls.palette[0], ls.palette[0]};
+    for (int x = 0; x < 8; x++) TEST_ASSERT_EQUAL_HEX8(want[x], g_out[x]);
+}
+
+void test_gfx_640x4color()
+{
+    LineState ls = baseLine();
+    ls.ff98 = 0x80;
+    ls.ff99 = 0x1D;             // 160 bytes, 2 bits per pixel
+    poke(kText, {0x1B});
+    render(ls);
+    for (int x = 0; x < 4; x++) TEST_ASSERT_EQUAL_HEX8(ls.palette[x], g_out[x]);
+    pokePattern();
+    render(ls);
+    assertPacked(ls, 0, 160, 1, 2, 0);
+}
+
+void test_gfx_256x2color_centered()
+{
+    LineState ls = baseLine();
+    ls.ff98 = 0x80;
+    ls.ff99 = 0x08;             // 32 bytes, 1 bit per pixel
+    poke(kText, {0x80});
+    render(ls);
+    assertRun(0, 64, 0x2A);
+    assertRun(64, 66, ls.palette[1]);
+    assertRun(66, 80, ls.palette[0]);
+    assertRun(576, 640, 0x2A);
+}
+
+// Copied from MAME update_screen(), including the odd ones: 0x18 and 0x1C have
+// 2 bits per pixel, and x2 repeats x3.
+void test_gfx_all_ff99_modes()
+{
+    static const struct { uint8_t ff99; int bytes, xscale, bpp; } modes[] = {
+        {0x00,  16,  4, 1}, {0x01,  16,  8, 2}, {0x02,  16, 16, 4}, {0x03,  16, 16, 4},
+        {0x04,  20,  4, 1}, {0x05,  20,  8, 2}, {0x06,  20, 16, 4}, {0x07,  20, 16, 4},
+        {0x08,  32,  2, 1}, {0x09,  32,  4, 2}, {0x0A,  32,  8, 4}, {0x0B,  32,  8, 4},
+        {0x0C,  40,  2, 1}, {0x0D,  40,  4, 2}, {0x0E,  40,  8, 4}, {0x0F,  40,  8, 4},
+        {0x10,  64,  1, 1}, {0x11,  64,  2, 2}, {0x12,  64,  4, 4}, {0x13,  64,  4, 4},
+        {0x14,  80,  1, 1}, {0x15,  80,  2, 2}, {0x16,  80,  4, 4}, {0x17,  80,  4, 4},
+        {0x18, 128,  1, 2}, {0x19, 128,  1, 2}, {0x1A, 128,  2, 4}, {0x1B, 128,  2, 4},
+        {0x1C, 160,  1, 2}, {0x1D, 160,  1, 2}, {0x1E, 160,  2, 4}, {0x1F, 160,  2, 4},
+    };
+    pokePattern();
+    for (const auto& m : modes) {
+        LineState ls = baseLine();
+        ls.ff98 = 0x80;
+        ls.ff99 = uint8_t(0x60 | m.ff99);   // geometry bits don't matter here
+        memset(g_out, 0xEE, sizeof g_out);
+        render(ls);
+        const bool wide = m.ff99 & 0x04;
+        assertPacked(ls, wide ? 0 : 64, m.bytes, m.xscale, m.bpp, 0);
+        if (!wide) {
+            assertRun(0, 64, 0x2A);
+            assertRun(576, 640, 0x2A);
+        }
+    }
+}
+
+void test_hscroll_ff9f()
+{
+    pokePattern();
+    LineState ls = baseLine();
+    ls.ff98 = 0x80;
+    ls.ff99 = 0x1E;
+    ls.ff9f = 0x05;             // applies whatever bit 7 says: offset = 2 x 5
+    render(ls);
+    assertPacked(ls, 0, 160, 2, 4, 0, 10);
+    ls.ff9f = 0x85;
+    render(ls);
+    assertPacked(ls, 0, 160, 2, 4, 0, 10);
+}
+
+void test_hscroll_wraps_at_256()
+{
+    LineState ls = baseLine();
+    ls.ff98 = 0x80;
+    ls.ff99 = 0x1E;
+    ls.ff9f = 0xFF;             // offset 0xFE
+    poke(kText + 0xFE, {0x12, 0x34});
+    poke(kText, {0x56});
+    poke(kText + 0x100, {0x77});
+    render(ls);
+    const int want[6] = {1, 2, 3, 4, 5, 6};
+    for (int i = 0; i < 6; i++) {
+        TEST_ASSERT_EQUAL_HEX8(ls.palette[want[i]], g_out[i * 2]);
+        TEST_ASSERT_EQUAL_HEX8(ls.palette[want[i]], g_out[i * 2 + 1]);
+    }
+}
+
+// --- VDG graphics ----------------------------------------------------------
+
+static LineState pmodeLine(uint8_t vdgMode)
+{
+    LineState ls = baseLine();
+    ls.cocoCompat = true;
+    ls.vdgMode = vdgMode;
+    ls.palette[8] = 0x00;   ls.palette[9] = 0x3F;
+    ls.palette[10] = 0x00;  ls.palette[11] = 0x12;
+    return ls;
+}
+
+void test_pmode1_4color_vdg()
+{
+    LineState ls = pmodeLine(0xC0);     // CG3: 32 bytes, 4 colours, 4 pixels each
+    poke(kText, {0x1B});
+    render(ls);
+    assertRun(0, 64, 0x2A);
+    for (int c = 0; c < 4; c++) assertRun(64 + c * 4, 64 + c * 4 + 4, ls.palette[c]);
+    ls.vdgMode = 0xC8;                  // CSS: palette 4..7
+    render(ls);
+    for (int c = 0; c < 4; c++) assertRun(64 + c * 4, 64 + c * 4 + 4, ls.palette[4 + c]);
+    assertRun(576, 640, 0x2A);
+}
+
+// MAME emit_mc6847_samples() and the V0 cases in update_screen().
+void test_vdg_graphics_all_modes()
+{
+    static const struct { uint8_t gm; bool v0; int bytes, xscale, bpp; } modes[] = {
+        {0, false, 32, 4, 2}, {0, true, 16, 8, 2},
+        {1, false, 32, 2, 1}, {1, true, 16, 4, 1},
+        {2, false, 32, 4, 2}, {2, true, 32, 4, 2},
+        {3, false, 32, 2, 1}, {3, true, 16, 4, 1},
+        {4, false, 32, 4, 2}, {4, true, 32, 4, 2},
+        {5, false, 32, 2, 1}, {5, true, 16, 4, 1},
+        {6, false, 32, 4, 2}, {6, true, 32, 4, 2},
+        {7, false, 32, 2, 1}, {7, true, 32, 2, 1},
+    };
+    pokePattern();
+    setArtifactMode(0);
+    for (const auto& m : modes) {
+        for (int css = 0; css < 2; css++) {
+            LineState ls = pmodeLine(uint8_t(0x80 | (m.gm << 4) | (css ? 0x08 : 0) | (m.v0 ? 1 : 0)));
+            ls.ff9f = 0x7F;     // ignored in legacy video
+            ls.ff99 = 0x04;     // and so is "wide"
+            render(ls);
+            assertRun(0, 64, 0x2A);
+            assertPacked(ls, 64, m.bytes, m.xscale, m.bpp, m.bpp == 1 ? (css ? 10 : 8) : (css ? 4 : 0));
+            assertRun(576, 640, 0x2A);
+        }
+    }
+}
+
+// Artifact expectations are worked out by hand from MAME's artifact_colors and
+// artifact_correction (mc6847.cpp), through the 2 bit per channel output. With
+// black/white: colour 9 phase A = (1, .5, 0) = (3,2,0) = 0x34, colour 10 phase
+// A = (0, .5, 1) = (0,2,3) = 0x19.
+static const uint8_t kArtifactOrange = 0x34;
+static const uint8_t kArtifactBlue = 0x19;
+
+void test_pmode4_artifact_phase_a()
+{
+    LineState ls = pmodeLine(0xF0);
+    setArtifactMode(1);
+    memset(&g_blocks[kText >> 13][0], 0xAA, 32);
+    render(ls);
+    // Away from the ends. x even with a 1 at x: window 101010 = 42, entries 84/85 = 9,9.
+    assertRun(64 + 8, 576 - 8, kArtifactOrange);
+    memset(&g_blocks[kText >> 13][0], 0x55, 32);
+    render(ls);
+    assertRun(64 + 8, 576 - 8, kArtifactBlue);
+}
+
+void test_pmode4_artifact_phase_b_swaps_colors()
+{
+    LineState ls = pmodeLine(0xF0);
+    setArtifactMode(2);
+    memset(&g_blocks[kText >> 13][0], 0xAA, 32);
+    render(ls);
+    assertRun(64 + 8, 576 - 8, kArtifactBlue);
+    memset(&g_blocks[kText >> 13][0], 0x55, 32);
+    render(ls);
+    assertRun(64 + 8, 576 - 8, kArtifactOrange);
+}
+
+void test_pmode4_solid_runs_stay_c0_c1()
+{
+    LineState ls = pmodeLine(0xF0);
+    setArtifactMode(1);
+    memset(&g_blocks[kText >> 13][0], 0xFF, 32);
+    render(ls);
+    assertRun(64 + 8, 576 - 8, 0x3F);
+    memset(&g_blocks[kText >> 13][0], 0x00, 32);
+    render(ls);
+    assertRun(64 + 8, 576 - 8, 0x00);
+}
+
+void test_pmode4_artifact_off_is_plain()
+{
+    pokePattern();
+    setArtifactMode(0);
+    LineState ls = pmodeLine(0xF0);
+    render(ls);
+    assertPacked(ls, 64, 32, 2, 1, 8);
+}
+
+void test_artifact_defaults_to_phase_a()
+{
+    LineState ls = pmodeLine(0xF0);     // MAME's port default is "Standard"
+    memset(&g_blocks[kText >> 13][0], 0xAA, 32);
+    render(ls);
+    assertRun(64 + 8, 576 - 8, kArtifactOrange);
+}
+
+// The 6-bit window reaches into the border pixels on both sides: MAME compares
+// them with c1 as it does any pixel.
+void test_pmode4_artifact_window_sees_border()
+{
+    LineState ls = pmodeLine(0xF8);     // CSS: c0 = palette 10, c1 = palette 11
+    ls.palette[10] = 0x00;
+    ls.palette[11] = 0x3F;
+    setArtifactMode(1);
+    memset(&g_blocks[kText >> 13][0], 0x00, 32);
+    g_blocks[kText >> 13][31] = 0x03;
+
+    ls.ff9a = 0x3F;                     // border == c1
+    render(ls);
+    // x=0: 110000 = 48, entries 96/97 = 2,13. 2 = (.157,0,.157) = 0x00;
+    // 13 phase A = (0,0,.236) = (0,0,1) = 0x01.
+    assertRun(64, 66, 0x00);
+    assertRun(66, 68, 0x01);
+    // x=254: 001111 = 15, entries 30/31 = 12,15. 12 phase A = (1,.942,.785) =
+    // (3,3,2) = 0x3E.
+    assertRun(572, 574, 0x3E);
+    assertRun(574, 576, 0x3F);
+
+    ls.ff9a = 0x12;                     // border != c1
+    render(ls);
+    assertRun(64, 68, 0x00);            // x=0: window 0, entries 0,0
+    // x=254: 001100 = 12, entries 24/25 = 4,4. 4 phase A = (1,.824,1) = (3,2,3) = 0x3D.
+    assertRun(572, 576, 0x3D);
+    assertRun(0, 64, 0x12);
+    assertRun(576, 640, 0x12);
+}
+
+void test_pmode4_artifact_follows_palette_and_css()
+{
+    LineState ls = pmodeLine(0xF0);
+    setArtifactMode(1);
+    memset(&g_blocks[kText >> 13][0], 0xAA, 32);
+    ls.palette[9] = 0x12;               // green: (0, .5 of 3, 0) = (0,2,0) = 0x10
+    render(ls);
+    assertRun(64 + 8, 576 - 8, 0x10);
+    ls.palette[9] = 0x3F;               // the table has to follow
+    render(ls);
+    assertRun(64 + 8, 576 - 8, kArtifactOrange);
+    ls.vdgMode = 0xF8;                  // CSS uses 10/11 instead
+    ls.palette[10] = 0x3F;
+    ls.palette[11] = 0x00;              // (1-1, 1-.5, 1-0) = (0,2,3)
+    render(ls);
+    assertRun(64 + 8, 576 - 8, kArtifactBlue);
+}
+
+void test_artifact_only_in_rg6()
+{
+    pokePattern();
+    setArtifactMode(1);
+    // MAME: only AG with GM2-0 all set, and only in legacy video.
+    LineState ls = pmodeLine(0xE0);
+    render(ls);
+    assertPacked(ls, 64, 32, 4, 2, 0);
+    ls = pmodeLine(0xD0);
+    render(ls);
+    assertPacked(ls, 64, 32, 2, 1, 8);
+    ls = baseLine();
+    ls.ff98 = 0x80;
+    ls.ff99 = 0x08;                     // the GIME's own 256x2
+    render(ls);
+    assertPacked(ls, 64, 32, 2, 1, 0);
+}
+
+// --- monitor LUT -----------------------------------------------------------
+
+// rawColor: takes RRGGBB as 2 bits each, gives the device pixel. This "device"
+// scrambles it, to show that everything goes through rawColor.
+static uint8_t g_device[64];
+static const uint8_t* deviceColor(uint8_t rgb222) { return &g_device[rgb222 & 0x3F]; }
+static uint8_t dev(int r, int g, int b) { return uint8_t(((r << 4) | (g << 2) | b) ^ 0xA5); }
+
+static void initDevice()
+{
+    for (int i = 0; i < 64; i++) g_device[i] = uint8_t(i ^ 0xA5);
+}
+
+void test_build_lut_rgb()
+{
+    initDevice();
+    uint8_t lut[64];
+    buildLut(MonitorType::RGB, lut, deviceColor);
+    TEST_ASSERT_EQUAL_HEX8(dev(0, 0, 0), lut[0x00]);
+    TEST_ASSERT_EQUAL_HEX8(dev(3, 3, 3), lut[0x3F]);
+    TEST_ASSERT_EQUAL_HEX8(dev(0, 3, 0), lut[0x12]);    // R1 G1 B1 R0 G0 B0
+    TEST_ASSERT_EQUAL_HEX8(dev(3, 0, 0), lut[0x24]);
+    TEST_ASSERT_EQUAL_HEX8(dev(2, 1, 0), lut[0x22]);
+    TEST_ASSERT_EQUAL_HEX8(dev(0, 0, 1), lut[0x01]);
+}
+
+void test_build_lut_composite_uses_mame_table()
+{
+    initDevice();
+    uint8_t lut[64];
+    buildLut(MonitorType::Composite, lut, deviceColor);
+    TEST_ASSERT_EQUAL_HEX8(dev(0, 0, 0), lut[0]);
+    TEST_ASSERT_EQUAL_HEX8(dev(0, 1, 0), lut[1]);       // 0x004C00
+    TEST_ASSERT_EQUAL_HEX8(dev(0, 2, 0), lut[0x12]);    // 0x288F00
+    TEST_ASSERT_EQUAL_HEX8(dev(1, 1, 1), lut[32]);      // 0x747474
+    TEST_ASSERT_EQUAL_HEX8(dev(3, 3, 3), lut[63]);
+    TEST_ASSERT_EQUAL_HEX32(0x288F00, gimeColorComposite(0x12));
+    TEST_ASSERT_EQUAL_HEX32(0xFFFFFF, gimeColorComposite(63));
+}
+
+void test_artifact_mixes_in_the_monitors_colors()
+{
+    initDevice();
+    uint8_t lut[64];
+    memset(&g_blocks[kText >> 13][0], 0xAA, 32);
+    LineState ls = pmodeLine(0xF0);
+    ls.palette[9] = 0x12;
+    setArtifactMode(1);
+
+    buildLut(MonitorType::RGB, lut, deviceColor);
+    renderLine(ls, g_mem, g_out, lut);
+    assertRun(64 + 8, 576 - 8, dev(0, 2, 0));           // half of 0x00FF00
+
+    buildLut(MonitorType::Composite, lut, deviceColor);
+    renderLine(ls, g_mem, g_out, lut);
+    assertRun(64 + 8, 576 - 8, dev(0, 1, 0));           // colour 9 takes all of R, half of G: (0x28, 0x48, 0)
 }
 
 // --- line state ------------------------------------------------------------
@@ -559,13 +904,30 @@ int main()
     RUN_TEST(test_gime_text_rows_past_font_are_blank);
     RUN_TEST(test_gime_text_32_and_64col_centered);
     RUN_TEST(test_gime_text_hscroll_wraps_at_256);
-    RUN_TEST(test_gime_graphics_is_border_until_task_10);
     RUN_TEST(test_vdg_32col_inverse_char);
     RUN_TEST(test_vdg_text_uses_font_row_directly_and_css);
     RUN_TEST(test_vdg_char_map);
     RUN_TEST(test_vdg_t1_gm0_lowercase_gm1_inverts);
     RUN_TEST(test_vdg_semigraphics4);
-    RUN_TEST(test_vdg_graphics_is_border_until_task_10);
+    RUN_TEST(test_gfx_320x16color);
+    RUN_TEST(test_gfx_640x4color);
+    RUN_TEST(test_gfx_256x2color_centered);
+    RUN_TEST(test_gfx_all_ff99_modes);
+    RUN_TEST(test_hscroll_ff9f);
+    RUN_TEST(test_hscroll_wraps_at_256);
+    RUN_TEST(test_pmode1_4color_vdg);
+    RUN_TEST(test_vdg_graphics_all_modes);
+    RUN_TEST(test_pmode4_artifact_phase_a);
+    RUN_TEST(test_pmode4_artifact_phase_b_swaps_colors);
+    RUN_TEST(test_pmode4_solid_runs_stay_c0_c1);
+    RUN_TEST(test_pmode4_artifact_off_is_plain);
+    RUN_TEST(test_artifact_defaults_to_phase_a);
+    RUN_TEST(test_pmode4_artifact_window_sees_border);
+    RUN_TEST(test_pmode4_artifact_follows_palette_and_css);
+    RUN_TEST(test_artifact_only_in_rg6);
+    RUN_TEST(test_build_lut_rgb);
+    RUN_TEST(test_build_lut_composite_uses_mame_table);
+    RUN_TEST(test_artifact_mixes_in_the_monitors_colors);
     RUN_TEST(test_legacy_address_rows_and_borders);
     RUN_TEST(test_legacy_border_colors);
     RUN_TEST(test_legacy_mode_bits_recorded);

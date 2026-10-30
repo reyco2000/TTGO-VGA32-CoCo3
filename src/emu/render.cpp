@@ -1,10 +1,13 @@
 // license:BSD-3-Clause
 // copyright-holders:Nathan Woods, reyco
-// After MAME trs/gime.cpp render_scanline(), emit_gime_text_samples() and
-// devices/video/mc6847.h character_map (MC6847T1 behaviour, as the GIME has).
+// After MAME trs/gime.cpp render_scanline(), emit_gime_text_samples(),
+// emit_gime_graphics_samples() and devices/video/mc6847.h character_map (MC6847T1
+// behaviour, as the GIME has), emit_mc6847_samples() and artifacter.
 #include "emu/render.h"
+#include <atomic>
 #include <cstring>
 #include "emu/font_gime.h"
+#include "emu/palette.h"
 
 #define EMU_INLINE inline __attribute__((always_inline))
 
@@ -15,6 +18,62 @@ namespace {
 // font_gime in RAM: const data is in flash on the board, which the scanline
 // callback can't count on.
 uint8_t s_font[sizeof font_gime];
+
+// MAME artifacter::update_colors(), as 1/1000: how much of c1 each of the 14
+// mixed colours takes, per channel R, G, B.
+const uint16_t kArtifactFactors[14 * 3] = {
+     157,    0,  157,
+       0,  157,    0,
+    1000,  824, 1000,
+     824, 1000,  824,
+     706,  236,  118,
+       0,  197,  471,
+    1000,  550,  393,
+     275,  785, 1000,
+       0,  500, 1000,
+    1000,  500,    0,
+    1000,  942,  785,
+     393,  942, 1000,
+     236,    0,    0,
+       0,    0,  236,
+};
+
+// MAME artifact_correction: index = pixels x-2..x+3 as 6 bits, twice, plus which
+// of the output pixels x and x+1. Value = index into the 16 artifact colours.
+const uint8_t kArtifactCorrection[128] = {
+     0,  0,   0,  0,   0,  6,   0,  2,
+     5,  7,   5,  7,   1,  3,   1, 11,
+     8,  6,   8, 14,   8,  9,   8,  9,
+     4,  4,   4, 15,  12, 12,  12, 15,
+
+     5, 13,   5, 13,  13,  0,  13,  2,
+    10, 10,  10, 10,  10, 15,  10, 11,
+     3,  1,   3,  1,  15,  9,  15,  9,
+    11, 11,  11, 11,  15, 15,  15, 15,
+
+    14,  0,  14,  0,  14,  6,  14,  2,
+     0,  7,   0,  7,   1,  3,   1, 11,
+     9,  6,   9, 14,   9,  9,   9,  9,
+    15,  4,  15, 15,  12, 12,  12, 15,
+
+     2, 13,   2, 13,   2,  0,   2,  2,
+    10, 10,  10, 10,  10, 15,  10, 11,
+    12,  1,  12,  1,  12,  9,  12,  9,
+    15, 11,  15, 11,  15, 15,  15, 15,
+};
+
+// The same, in RAM.
+uint16_t s_artifactFactors[14 * 3];
+uint8_t  s_artifactCorrection[128];
+
+uint8_t  s_monitorRgb[64][3];       // 8-bit R, G, B of each GIME colour
+uint8_t  s_rawRgb222[64];           // device pixel of each RRGGBB colour
+std::atomic<uint8_t> s_colorSpaceGen{0};
+std::atomic<uint8_t> s_artifactMode{1};
+
+// Used only by the core running renderLine. Device pixels: 0 is c0, 15 is c1.
+uint8_t  s_artifactColors[16];
+uint32_t s_artifactKey = 0;         // never matches: its mode is non-zero when in use
 
 constexpr int kWidth = 640;
 constexpr int kNarrowLeft = 64;   // 512-pixel modes sit between 64 border pixels
@@ -124,15 +183,151 @@ EMU_HOT void renderGimeText(const LineState& ls, const Memory& mem, uint8_t* out
     }
 }
 
+// MAME emit_graphics(), from the 256-byte window that record_scanline_res() reads.
+EMU_INLINE void emitGraphics(const LineState& ls, const Memory& mem, uint8_t* out, uint32_t offset,
+                             int bytes, int bpp, int xscale, const uint8_t* colors)
+{
+    const int perByte = 8 / bpp;
+    const uint8_t mask = uint8_t((1 << bpp) - 1);
+    for (int i = 0; i < bytes; i++) {
+        uint8_t data = mem.readPhys(ls.addr + ((offset + i) & 0xFF));
+        for (int j = 0; j < perByte; j++) {
+            data = uint8_t((data << bpp) | (data >> (8 - bpp)));    // next pixel to the low bits
+            const uint8_t c = colors[data & mask];
+            for (int k = 0; k < xscale; k++) *out++ = c;
+        }
+    }
+}
+
+// The switch in MAME update_screen(), as arithmetic: FF99 bits 4-3 double the
+// bytes per line. Bits 1-0 are bits per pixel, 1 2 4 4, or 2 2 4 4 at 128 and
+// 160 bytes. xscale then fills the line.
+EMU_HOT void renderGimeGraphics(const LineState& ls, const Memory& mem, uint8_t* out, const uint8_t* lut)
+{
+    const bool wide = ls.ff99 & 0x04;
+    const unsigned res = (ls.ff99 >> 3) & 3;
+    const unsigned depth = ls.ff99 & 3;
+    const int bytes = (wide ? 20 : 16) << res;
+    const int bpp = depth >= 2 ? 4 : (depth == 1 || res == 3) ? 2 : 1;
+    const int xscale = (32 >> res) / (8 / bpp);
+
+    uint8_t colors[16];
+    for (int i = 0; i < (1 << bpp); i++) colors[i] = lut[ls.palette[i] & 0x3F];
+    emitGraphics(ls, mem, wide ? out : out + kNarrowLeft, uint32_t(ls.ff9f & 0x7F) * 2, bytes, bpp, xscale, colors);
+}
+
+// The 14 mixed colours of MAME artifacter::update_colors(), for the 2 bits per
+// channel the output has. Integer: libgcc's soft float is in flash.
+EMU_HOT void mixArtifactColors(uint8_t mode, uint8_t c0, uint8_t c1)
+{
+    const uint8_t* a = s_monitorRgb[c0];
+    const uint8_t* b = s_monitorRgb[c1];
+    for (unsigned i = 1; i <= 14; i++) {
+        const uint16_t* f = &s_artifactFactors[((i - 1) ^ (mode & 1)) * 3];
+        unsigned rgb = 0;
+        for (int ch = 0; ch < 3; ch++) {
+            const uint32_t v = (a[ch] * (1000u - f[ch]) + b[ch] * uint32_t(f[ch]) + 500) / 1000;
+            rgb = (rgb << 2) | ((v * 3 + 127) / 255);
+        }
+        s_artifactColors[i] = s_rawRgb222[rgb];
+    }
+}
+
+// PMODE 4. MAME artifacter::process_artifacts() rewrites the finished line; this
+// goes straight from the bytes. Its window of pixels x-2..x+3 reaches into the
+// border on both sides, and a border pixel counts as set if it equals c1.
+EMU_HOT void renderArtifacted(const LineState& ls, const Memory& mem, uint8_t* out, const uint8_t* lut, uint8_t mode)
+{
+    const bool css = ls.vdgMode & 0x08;
+    const uint8_t c0 = ls.palette[css ? 10 : 8] & 0x3F;
+    const uint8_t c1 = ls.palette[css ? 11 : 9] & 0x3F;
+    const uint32_t key = uint32_t(mode) << 24 | uint32_t(s_colorSpaceGen.load(std::memory_order_acquire)) << 16 |
+                         uint32_t(c0) << 8 | c1;
+    if (key != s_artifactKey) {
+        mixArtifactColors(mode, c0, c1);
+        s_artifactKey = key;
+    }
+    s_artifactColors[0] = lut[c0];
+    s_artifactColors[15] = lut[c1];
+
+    const uint8_t borderBits = (ls.ff9a & 0x3F) == c1 ? 0xFF : 0x00;
+    uint32_t prev = borderBits & 3;
+    uint32_t cur = mem.readPhys(ls.addr);
+    for (int i = 0; i < 32; i++) {
+        const uint32_t next = i < 31 ? mem.readPhys(ls.addr + i + 1) : uint32_t(borderBits);
+        const uint32_t window = (prev << 16) | (cur << 8) | next;
+        for (int shift = 12; shift >= 6; shift -= 2) {
+            const unsigned v = ((window >> shift) & 0x3F) * 2;
+            const uint8_t p0 = s_artifactColors[s_artifactCorrection[v]];
+            const uint8_t p1 = s_artifactColors[s_artifactCorrection[v + 1]];
+            out[0] = p0;
+            out[1] = p0;
+            out[2] = p1;
+            out[3] = p1;
+            out += 4;
+        }
+        prev = cur & 3;
+        cur = next;
+    }
+}
+
+// MAME emit_mc6847_samples() and its callers: GM0 set means 1 bit per pixel.
+// The sized modes take 16 bytes per line with SAM V0 set, others always 32.
+EMU_HOT void renderVdgGraphics(const LineState& ls, const Memory& mem, uint8_t* out, const uint8_t* lut)
+{
+    const uint8_t gm = (ls.vdgMode >> 4) & 7;
+    const bool css = ls.vdgMode & 0x08;
+    out += kNarrowLeft;
+    const uint8_t mode = s_artifactMode.load(std::memory_order_relaxed);
+    if (gm == 7 && mode) {
+        renderArtifacted(ls, mem, out, lut, mode);
+        return;
+    }
+    const bool sized = gm == 0 || ((gm & 1) && gm != 7);
+    const int bytes = (sized && (ls.vdgMode & 1)) ? 16 : 32;
+    const int bpp = (gm & 1) ? 1 : 2;
+    const int base = bpp == 1 ? (css ? 10 : 8) : (css ? 4 : 0);
+    uint8_t colors[4];
+    for (int i = 0; i < (1 << bpp); i++) colors[i] = lut[ls.palette[base + i] & 0x3F];
+    emitGraphics(ls, mem, out, 0, bytes, bpp, (512 / bytes) / (8 / bpp), colors);
+}
+
 } // namespace
 
-void renderInit() { memcpy(s_font, font_gime, sizeof s_font); }
+void setArtifactMode(uint8_t mode) { s_artifactMode.store(mode, std::memory_order_relaxed); }
+
+void setArtifactColorSpace(const uint32_t* rgb64, const uint8_t* raw64)
+{
+    for (int c = 0; c < 64; c++) {
+        s_monitorRgb[c][0] = uint8_t(rgb64[c] >> 16);
+        s_monitorRgb[c][1] = uint8_t(rgb64[c] >> 8);
+        s_monitorRgb[c][2] = uint8_t(rgb64[c]);
+    }
+    memcpy(s_rawRgb222, raw64, 64);
+    s_colorSpaceGen.fetch_add(1, std::memory_order_release);
+}
+
+void renderInit()
+{
+    memcpy(s_font, font_gime, sizeof s_font);
+    memcpy(s_artifactFactors, kArtifactFactors, sizeof s_artifactFactors);
+    memcpy(s_artifactCorrection, kArtifactCorrection, sizeof s_artifactCorrection);
+
+    // rgbPaletteLut's world, where a device pixel is the GIME colour itself.
+    uint32_t rgb[64];
+    uint8_t raw[64];
+    for (int c = 0; c < 64; c++) {
+        rgb[c] = gimeColorRgb(c);
+        raw[rgb222(rgb[c])] = uint8_t(c);
+    }
+    setArtifactColorSpace(rgb, raw);
+    setArtifactMode(1);
+}
 
 EMU_HOT void renderLine(const LineState& ls, const Memory& mem, uint8_t* out, const uint8_t* lut)
 {
     const uint8_t border = lut[ls.ff9a & 0x3F];
-    const bool graphics = ls.cocoCompat ? (ls.vdgMode & 0x80) : (ls.ff98 & 0x80);
-    if (ls.border || graphics) {        // graphics: Task 10
+    if (ls.border) {
         fill(out, 0, kWidth, border);
         return;
     }
@@ -141,8 +336,14 @@ EMU_HOT void renderLine(const LineState& ls, const Memory& mem, uint8_t* out, co
         fill(out, 0, kNarrowLeft, border);
         fill(out, kWidth - kNarrowLeft, kWidth, border);
     }
-    if (ls.cocoCompat) renderVdgText(ls, mem, out, lut);
-    else renderGimeText(ls, mem, out, lut);
+    if (ls.cocoCompat) {
+        if (ls.vdgMode & 0x80) renderVdgGraphics(ls, mem, out, lut);
+        else renderVdgText(ls, mem, out, lut);
+    } else if (ls.ff98 & 0x80) {
+        renderGimeGraphics(ls, mem, out, lut);
+    } else {
+        renderGimeText(ls, mem, out, lut);
+    }
 }
 
 } // namespace emu
