@@ -25,6 +25,9 @@ public:
 
     EMU_HOT uint8_t read(uint16_t a) const { return rd_[a >> 13][a & 0x1FFF]; }
     EMU_HOT void write(uint16_t a, uint8_t v) { wr_[a >> 13][a & 0x1FFF] = v; }
+    // $FFE0-$FFFF always come from internal ROM, whatever TY, the MMU and the
+    // ROM mode say (MAME coco3.cpp). The bus decodes this; rd_ does not cover it.
+    EMU_HOT uint8_t romVector(uint16_t a) const { return rom_[0x7FE0 | (a & 0x1F)]; }
     uint8_t* blockPtr(int block) const { return blocks_[block & 0x3F]; }
     uint8_t readPhys(uint32_t addr) const { return blocks_[(addr >> 13) & 0x3F][addr & 0x1FFF]; }
 

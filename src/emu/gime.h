@@ -17,8 +17,10 @@ public:
     explicit Gime(Memory& mem) : mem_(mem) {}
     void reset();
 
-    uint8_t read(uint16_t addr);            // $FF90-$FFFF; see setFloatingBus()
-    void write(uint16_t addr, uint8_t v);   // $FF90-$FFDF; anything above is ignored
+    // $FF90-$FFDF; see setFloatingBus(). $FFE0-$FFFF are not the GIME's: the bus
+    // reads them from internal ROM (Memory::romVector) and ignores writes.
+    uint8_t read(uint16_t addr);
+    void write(uint16_t addr, uint8_t v);
 
     // Called once per scanline. Both flags are single edges: the source pulses.
     EMU_HOT void lineTick(bool hsyncEdge, bool vsyncEdge);

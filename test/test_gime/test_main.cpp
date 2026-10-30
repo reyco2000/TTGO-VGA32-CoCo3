@@ -372,7 +372,6 @@ void test_reads_merge_floating_bus()
     g_gime.setFloatingBus(0x5A);
     TEST_ASSERT_EQUAL_UINT8(0x5A, g_gime.read(0xFF98));   // write-only register
     TEST_ASSERT_EQUAL_UINT8(0x5A, g_gime.read(0xFFD9));   // SAM
-    TEST_ASSERT_EQUAL_UINT8(0x5A, g_gime.read(0xFFE5));
 }
 
 void test_write_above_sam_ignored()

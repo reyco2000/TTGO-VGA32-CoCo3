@@ -1,0 +1,515 @@
+// license:BSD-3-Clause
+// copyright-holders:reyco
+#include <unity.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <initializer_list>
+#include <string>
+#include "emu/coco3.h"
+
+using namespace emu;
+
+static uint8_t g_blocks[64][0x2000];
+static uint8_t g_rom[0x8000];
+static uint8_t g_cart[0x2000];
+static Coco3   g_m;
+
+static void put(uint16_t off, std::initializer_list<uint8_t> bytes)
+{
+    for (uint8_t b : bytes) g_rom[off++] = b;
+}
+
+static void drainAudio()
+{
+    uint8_t s;
+    while (g_m.audio.pop(s)) {}
+}
+
+// $8000 = ROM offset 0 in the default mode. Reset vector goes there.
+static void bootTiny()
+{
+    g_m.loadRoms(g_rom, g_cart);
+    g_m.reset(true);
+    drainAudio();
+}
+
+void setUp()
+{
+    for (int i = 0; i < 64; i++) g_m.attachRam(i, g_blocks[i]);
+    memset(g_rom, 0x12, sizeof g_rom);          // NOP
+    memset(g_cart, 0x12, sizeof g_cart);
+    put(0x0000, {0x20, 0xFE});                  // BRA *
+    put(0x7FFE, {0x80, 0x00});
+    g_m.keys.clear();
+    g_m.joy.buttons = 0;
+    for (int i = 0; i < 4; i++) g_m.joy.axis[i] = 0;
+    bootTiny();
+}
+void tearDown() {}
+
+// --- brief tests -----------------------------------------------------------
+
+void test_frame_cycle_count_normal()
+{
+    g_m.runFrame();
+    TEST_ASSERT_INT_WITHIN(6, 14901, int(g_m.cpuCyclesLastFrame));
+}
+
+void test_frame_cycle_count_fast()
+{
+    g_m.write(0xFFD9, 0);
+    g_m.runFrame();
+    TEST_ASSERT_INT_WITHIN(6, 29802, int(g_m.cpuCyclesLastFrame));
+}
+
+void test_frame_count_increments()
+{
+    const uint64_t before = g_m.frameCount;
+    g_m.runFrame();
+    g_m.runFrame();
+    TEST_ASSERT_EQUAL_UINT64(before + 2, g_m.frameCount);
+}
+
+// IRQ handler increments $0200 (RAM, block 0x38) and acknowledges at $FF02.
+static void loadIrqProgram()
+{
+    put(0x0000, {
+        0x10, 0xCE, 0x10, 0x00,     // LDS #$1000
+        0x86, 0x05,                 // LDA #$05: CB1 IRQ on, high-to-low, data register
+        0xB7, 0xFF, 0x03,           // STA $FF03
+        0x1C, 0xEF,                 // ANDCC #$EF
+        0x20, 0xFE,                 // BRA *
+    });
+    put(0x0100, {
+        0x7C, 0x02, 0x00,           // INC $0200
+        0xB6, 0xFF, 0x02,           // LDA $FF02
+        0x3B,                       // RTI
+    });
+    put(0x7FF8, {0x81, 0x00});      // IRQ vector
+}
+
+void test_vsync_irq_through_pia0()
+{
+    loadIrqProgram();
+    bootTiny();
+    for (int f = 1; f <= 5; f++) {
+        g_m.runFrame();
+        TEST_ASSERT_EQUAL_UINT8(f, g_blocks[0x38][0x200]);
+    }
+}
+
+void test_constant_page()
+{
+    g_blocks[0x3F][0x1E10] = 0xA5;
+    g_blocks[0x10][0x1E10] = 0x5A;
+    // MMU on, slot 7 points elsewhere, constant page off: follows the MMU.
+    g_m.write(0xFFA7, 0x10);
+    g_m.write(0xFF90, 0x40);
+    TEST_ASSERT_EQUAL_UINT8(0x5A, g_m.read(0xFE10));
+    // Constant page wins over the MMU.
+    g_m.write(0xFF90, 0x48);
+    TEST_ASSERT_EQUAL_UINT8(0xA5, g_m.read(0xFE10));
+    // and writes land in the same RAM, even with ROM mapped everywhere else.
+    g_m.write(0xFE11, 0x77);
+    TEST_ASSERT_EQUAL_UINT8(0x77, g_blocks[0x3F][0x1E11]);
+    g_m.write(0xFF90, 0x08);
+    TEST_ASSERT_EQUAL_UINT8(0xA5, g_m.read(0xFE10));
+}
+
+static void selectMux(bool sel1, bool sel2)
+{
+    g_m.write(0xFF01, sel1 ? 0x3C : 0x34);
+    g_m.write(0xFF03, sel2 ? 0x3C : 0x34);
+}
+
+static void dacOut(uint8_t v)
+{
+    g_m.write(0xFF21, 0x30);    // DDR selected
+    g_m.write(0xFF20, 0xFF);
+    g_m.write(0xFF21, 0x34);
+    g_m.write(0xFF20, v);
+}
+
+void test_dac_sample()
+{
+    selectMux(false, false);
+    dacOut(0xFC);
+    g_m.write(0xFF23, 0x3C);    // CB2 high: sound enabled
+    drainAudio();
+    g_m.runFrame();
+    TEST_ASSERT_EQUAL_size_t(262, g_m.audio.size());
+    uint8_t s;
+    for (int i = 0; i < 262; i++) {
+        TEST_ASSERT_TRUE(g_m.audio.pop(s));
+        TEST_ASSERT_EQUAL_UINT8(0xFC, s);
+    }
+}
+
+// --- sound routing per MAME coco3.cpp / mc14529.cpp ------------------------
+
+static uint8_t oneFrameSample()
+{
+    drainAudio();
+    g_m.runFrame();
+    uint8_t s = 0, last = 0;
+    while (g_m.audio.pop(s)) last = s;
+    return last;
+}
+
+void test_sound_other_mux_channels_are_silent()
+{
+    dacOut(0xFC);
+    g_m.write(0xFF23, 0x3C);
+    selectMux(true, false);     // cassette, none loaded
+    TEST_ASSERT_EQUAL_UINT8(0, oneFrameSample());
+    selectMux(false, true);     // cartridge SND
+    TEST_ASSERT_EQUAL_UINT8(0, oneFrameSample());
+    selectMux(true, true);      // grounded
+    TEST_ASSERT_EQUAL_UINT8(0, oneFrameSample());
+}
+
+void test_sound_inhibit_holds_last_value()
+{
+    selectMux(false, false);
+    dacOut(0x80);
+    g_m.write(0xFF23, 0x3C);
+    TEST_ASSERT_EQUAL_UINT8(0x80, oneFrameSample());
+    g_m.write(0xFF23, 0x34);    // CB2 low: mux inhibited
+    dacOut(0xFC);
+    TEST_ASSERT_EQUAL_UINT8(0x80, oneFrameSample());
+    g_m.write(0xFF23, 0x3C);
+    TEST_ASSERT_EQUAL_UINT8(0xFC, oneFrameSample());
+}
+
+void test_single_bit_sound_ignores_enable_and_mux()
+{
+    selectMux(true, true);
+    g_m.write(0xFF23, 0x30);    // DDR selected, CB2 low
+    g_m.write(0xFF22, 0x02);
+    g_m.write(0xFF23, 0x34);
+    g_m.write(0xFF22, 0x02);
+    TEST_ASSERT_EQUAL_UINT8(0xFC, oneFrameSample());
+    g_m.write(0xFF22, 0x00);
+    TEST_ASSERT_EQUAL_UINT8(0x00, oneFrameSample());
+}
+
+// --- bus decode ------------------------------------------------------------
+
+void test_vectors_always_internal_rom()
+{
+    put(0x7FE5, {0xC3});
+    g_blocks[0x3F][0x1FE5] = 0x11;
+    g_cart[0x1FE5] = 0x22;
+    bootTiny();
+    TEST_ASSERT_EQUAL_UINT8(0xC3, g_m.read(0xFFE5));
+    g_m.write(0xFFDF, 0);       // TY: all RAM
+    TEST_ASSERT_EQUAL_UINT8(0xC3, g_m.read(0xFFE5));
+    g_m.write(0xFFDE, 0);
+    g_m.write(0xFF90, 0x43);    // MMU on, all cart
+    g_m.write(0xFFA7, 0x00);
+    TEST_ASSERT_EQUAL_UINT8(0xC3, g_m.read(0xFFE5));
+    g_m.write(0xFFE5, 0x99);    // ignored
+    TEST_ASSERT_EQUAL_UINT8(0xC3, g_m.read(0xFFE5));
+    TEST_ASSERT_EQUAL_UINT8(0x00, g_blocks[0x00][0x1FE5]);
+}
+
+void test_reset_reads_vector_from_rom()
+{
+    put(0x7FFE, {0x83, 0x21});
+    bootTiny();
+    TEST_ASSERT_EQUAL_HEX16(0x8321, g_m.cpu.r.pc);
+}
+
+void test_hard_reset_clears_ram_soft_keeps_it()
+{
+    g_blocks[0x05][0x10] = 0x5A;
+    g_m.reset(false);
+    TEST_ASSERT_EQUAL_UINT8(0x5A, g_blocks[0x05][0x10]);
+    g_m.reset(true);
+    TEST_ASSERT_EQUAL_UINT8(0x00, g_blocks[0x05][0x10]);
+}
+
+void test_gime_range_routed()
+{
+    g_m.write(0xFFA1, 0x05);
+    TEST_ASSERT_EQUAL_UINT8(0x05, g_m.read(0xFFA1) & 0x3F);
+}
+
+void test_unmapped_io_reads_floating_writes_ignored()
+{
+    const uint8_t fl = g_m.read(0xFFFF);
+    TEST_ASSERT_EQUAL_UINT8(fl, g_m.read(0xFF40));   // fdc null
+    TEST_ASSERT_EQUAL_UINT8(fl, g_m.read(0xFF5F));
+    TEST_ASSERT_EQUAL_UINT8(fl, g_m.read(0xFF70));
+    TEST_ASSERT_EQUAL_UINT8(fl, g_m.read(0xFF8F));
+    g_m.write(0xFF40, 0x12);
+    g_m.write(0xFF70, 0x12);
+}
+
+void test_pia_decode_matches_mame_map()
+{
+    // MAME coco3.cpp maps FF00-FF0F and FF20-FF2F only.
+    g_m.write(0xFF05, 0x34);                                 // mirrors FF01
+    TEST_ASSERT_EQUAL_UINT8(0x34, g_m.read(0xFF01));
+    g_m.write(0xFF25, 0x35);
+    TEST_ASSERT_EQUAL_UINT8(0x35, g_m.read(0xFF21));
+    g_m.write(0xFF11, 0x00);                                 // unmapped
+    g_m.write(0xFF31, 0x00);
+    TEST_ASSERT_EQUAL_UINT8(0x34, g_m.read(0xFF01));
+    TEST_ASSERT_EQUAL_UINT8(0x35, g_m.read(0xFF21));
+    const uint8_t fl = g_m.read(0xFFFF);
+    TEST_ASSERT_EQUAL_UINT8(fl, g_m.read(0xFF11));
+    TEST_ASSERT_EQUAL_UINT8(fl, g_m.read(0xFF31));
+}
+
+// --- wiring ----------------------------------------------------------------
+
+void test_pia_irq_line_drops_on_acknowledge_read()
+{
+    // A pending IRQ that software clears by reading must not retrigger:
+    // handler counts entries, so a stuck line would count far beyond 1.
+    loadIrqProgram();
+    bootTiny();
+    g_m.runFrame();
+    TEST_ASSERT_EQUAL_UINT8(1, g_blocks[0x38][0x200]);
+}
+
+void test_pia1_firq_line()
+{
+    put(0x0000, {
+        0x10, 0xCE, 0x10, 0x00,     // LDS #$1000
+        0x1C, 0xBF,                 // ANDCC #$BF
+        0x20, 0xFE,                 // BRA *
+    });
+    put(0x7FF6, {0x81, 0x00});
+    put(0x0100, {0x7C, 0x02, 0x01, 0x3B});  // INC $0201; RTI (no ack: reasserts)
+    bootTiny();
+    g_m.pia1.setCb1(true);
+    g_m.write(0xFF23, 0x07);        // CB1 IRQ on rising edge, data register
+    g_m.pia1.setCb1(false);
+    g_m.pia1.setCb1(true);
+    g_m.runFrame();
+    TEST_ASSERT_TRUE(g_blocks[0x38][0x201] > 1);
+    g_m.read(0xFF22);               // acknowledge: line must drop with the read
+    g_m.runFrame();                 // a handler already entered may still count
+    const uint8_t n = g_blocks[0x38][0x201];
+    g_m.runFrame();
+    TEST_ASSERT_EQUAL_UINT8(n, g_blocks[0x38][0x201]);
+}
+
+void test_gime_irq_acknowledge_drops_line()
+{
+    put(0x0000, {
+        0x10, 0xCE, 0x10, 0x00,     // LDS #$1000
+        0x86, 0x20, 0xB7, 0xFF, 0x90,   // FF90: GIME IRQ enable
+        0x86, 0x08, 0xB7, 0xFF, 0x92,   // FF92: VBORD
+        0x1C, 0xEF,                     // ANDCC #$EF
+        0x20, 0xFE,
+    });
+    put(0x0100, {0x7C, 0x02, 0x02, 0xB6, 0xFF, 0x92, 0x3B});  // INC; LDA $FF92; RTI
+    put(0x7FF8, {0x81, 0x00});
+    bootTiny();
+    g_m.runFrame();
+    g_m.runFrame();
+    TEST_ASSERT_EQUAL_UINT8(2, g_blocks[0x38][0x202]);
+}
+
+void test_keyboard_scan_reaches_pia0()
+{
+    // PIA0 PB output, PA input: strobe column 0 low, A is row 0 col 1.
+    g_m.write(0xFF03, 0x30);
+    g_m.write(0xFF02, 0xFF);
+    g_m.write(0xFF03, 0x34);
+    g_m.write(0xFF01, 0x34);
+    g_m.write(0xFF02, 0xFD);
+    TEST_ASSERT_EQUAL_HEX8(0x7F, g_m.read(0xFF00) & 0x7F);
+    g_m.keys.press(CocoKey::A);
+    g_m.runFrame();                                 // once per line
+    TEST_ASSERT_EQUAL_HEX8(0x7E, g_m.read(0xFF00) & 0x7F);
+    g_m.write(0xFF02, 0xFF);                        // on port write
+    TEST_ASSERT_EQUAL_HEX8(0x7F, g_m.read(0xFF00) & 0x7F);
+}
+
+void test_keyboard_edge_on_press_and_release()
+{
+    g_m.write(0xFF90, 0x20);
+    g_m.write(0xFF92, GI_EI1);
+    g_m.read(0xFF92);
+    g_m.runFrame();
+    TEST_ASSERT_EQUAL_UINT8(0, g_m.read(0xFF92));
+    g_m.keys.press(CocoKey::A);
+    g_m.runFrame();
+    TEST_ASSERT_EQUAL_UINT8(GI_EI1, g_m.read(0xFF92));
+    g_m.runFrame();                                 // no change: no edge
+    TEST_ASSERT_EQUAL_UINT8(0, g_m.read(0xFF92));
+    g_m.keys.release(CocoKey::A);
+    g_m.runFrame();
+    TEST_ASSERT_EQUAL_UINT8(GI_EI1, g_m.read(0xFF92));
+}
+
+void test_joystick_mux_and_comparator()
+{
+    g_m.joy.axis[0] = 10;   // RX
+    g_m.joy.axis[1] = 20;   // RY
+    g_m.joy.axis[2] = 30;   // LX
+    g_m.joy.axis[3] = 40;   // LY
+    const struct { bool s1, s2; uint8_t val; } cases[] = {
+        {false, false, 10}, {true, false, 20}, {false, true, 30}, {true, true, 40},
+    };
+    for (const auto& c : cases) {
+        selectMux(c.s1, c.s2);
+        dacOut(uint8_t(c.val << 2));                    // axis >= dac: high
+        TEST_ASSERT_EQUAL_HEX8(0x80, g_m.read(0xFF00) & 0x80);
+        dacOut(uint8_t((c.val + 1) << 2));              // axis < dac: low
+        TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF00) & 0x80);
+    }
+}
+
+void test_joystick_button_pulls_pa()
+{
+    g_m.write(0xFF01, 0x34);
+    g_m.joy.buttons = 0x01;
+    g_m.runFrame();
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF00) & 0x01);
+}
+
+void test_ram_size_sense_follows_pia0_pb6()
+{
+    // MAME pia1_pb_r: PB2 = RAM >= 32K && PIA0 PB6.
+    g_m.write(0xFF03, 0x30);
+    g_m.write(0xFF02, 0xFF);
+    g_m.write(0xFF03, 0x34);
+    g_m.write(0xFF23, 0x34);        // PIA1 data reg, all input
+    g_m.write(0xFF02, 0x40);
+    TEST_ASSERT_EQUAL_HEX8(0x04, g_m.read(0xFF22) & 0x04);
+    g_m.write(0xFF02, 0x00);
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF22) & 0x04);
+}
+
+void test_reset_syncs_mux_and_dac()
+{
+    // PIA reset: PA pulled high (DAC 0x3F), CA2 high, CB2 no call: mux address 1.
+    g_m.joy.axis[0] = 0;
+    g_m.joy.axis[1] = 63;
+    g_m.reset(false);
+    g_m.write(0xFF01, 0x04);        // data register; leaves CA2 as a pulled-up input
+    TEST_ASSERT_EQUAL_HEX8(0x80, g_m.read(0xFF00) & 0x80);
+    g_m.joy.axis[1] = 62;
+    g_m.reset(false);
+    g_m.write(0xFF01, 0x04);
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF00) & 0x80);
+}
+
+void test_audio_ring_drop_when_full()
+{
+    AudioRing<4> r;
+    uint8_t v;
+    TEST_ASSERT_FALSE(r.pop(v));
+    for (uint8_t i = 0; i < 4; i++) TEST_ASSERT_TRUE(r.push(i));
+    TEST_ASSERT_FALSE(r.push(9));
+    TEST_ASSERT_EQUAL_size_t(4, r.size());
+    for (uint8_t i = 0; i < 4; i++) {
+        TEST_ASSERT_TRUE(r.pop(v));
+        TEST_ASSERT_EQUAL_UINT8(i, v);
+    }
+    TEST_ASSERT_EQUAL_size_t(0, r.size());
+}
+
+// --- real ROMs -------------------------------------------------------------
+
+static bool readRom(const std::string& path, uint8_t* out, size_t len)
+{
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    const size_t n = fread(out, 1, len, f);
+    fclose(f);
+    return n == len;
+}
+
+static bool screenHasOk(uint32_t from, uint32_t to)
+{
+    for (uint32_t a = from; a + 1 <= to; a++)
+        if (g_m.mem.readPhys(a) == 0x4F && g_m.mem.readPhys(a + 1) == 0x4B) return true;
+    return false;
+}
+
+void test_boot_to_ok()
+{
+    const char* dir = getenv("COCO_ROMS");
+    if (!dir) TEST_IGNORE_MESSAGE("COCO_ROMS not set");
+    static uint8_t coco3[0x8000], disk[0x2000];
+    TEST_ASSERT_TRUE_MESSAGE(readRom(std::string(dir) + "/coco3.rom", coco3, sizeof coco3), "coco3.rom");
+    TEST_ASSERT_TRUE_MESSAGE(readRom(std::string(dir) + "/disk11.rom", disk, sizeof disk), "disk11.rom");
+    g_m.loadRoms(coco3, disk);
+    g_m.reset(true);
+    for (int f = 0; f < 120; f++) g_m.runFrame();
+    TEST_ASSERT_TRUE_MESSAGE(screenHasOk(0x70400, 0x705FF), "no OK in 32-column screen at phys 0x70400");
+}
+
+static std::string screenRow(int row)
+{
+    std::string out;
+    for (int x = 0; x < 32; x++) out += char(g_m.mem.readPhys(0x70400 + row * 32 + x));
+    return out;
+}
+
+// The whole path: matrix -> PIA0 -> BASIC's scan -> interpreter -> screen.
+void test_boot_type_print()
+{
+    const char* dir = getenv("COCO_ROMS");
+    if (!dir) TEST_IGNORE_MESSAGE("COCO_ROMS not set");
+    static uint8_t coco3[0x8000], disk[0x2000];
+    TEST_ASSERT_TRUE(readRom(std::string(dir) + "/coco3.rom", coco3, sizeof coco3));
+    TEST_ASSERT_TRUE(readRom(std::string(dir) + "/disk11.rom", disk, sizeof disk));
+    g_m.loadRoms(coco3, disk);
+    g_m.reset(true);
+    for (int f = 0; f < 120; f++) g_m.runFrame();
+    const CocoKey keys[] = {CocoKey::P, CocoKey::R, CocoKey::I, CocoKey::N, CocoKey::T,
+                            CocoKey::SPACE, CocoKey::K1, CocoKey::ENTER};
+    for (CocoKey k : keys) {
+        g_m.keys.press(k);
+        for (int f = 0; f < 6; f++) g_m.runFrame();
+        g_m.keys.release(k);
+        for (int f = 0; f < 6; f++) g_m.runFrame();
+    }
+    for (int f = 0; f < 30; f++) g_m.runFrame();
+    // Screen codes: ' ' = 0x60, '1' = 0x71.
+    TEST_ASSERT_EQUAL_HEX8(0x60, uint8_t(screenRow(7)[0]));
+    TEST_ASSERT_EQUAL_HEX8(0x71, uint8_t(screenRow(7)[1]));
+    TEST_ASSERT_EQUAL_HEX8(0x4F, uint8_t(screenRow(8)[0]));
+    TEST_ASSERT_EQUAL_HEX8(0x4B, uint8_t(screenRow(8)[1]));
+}
+
+int main(int, char**)
+{
+    UNITY_BEGIN();
+    RUN_TEST(test_frame_cycle_count_normal);
+    RUN_TEST(test_frame_cycle_count_fast);
+    RUN_TEST(test_frame_count_increments);
+    RUN_TEST(test_vsync_irq_through_pia0);
+    RUN_TEST(test_constant_page);
+    RUN_TEST(test_dac_sample);
+    RUN_TEST(test_sound_other_mux_channels_are_silent);
+    RUN_TEST(test_sound_inhibit_holds_last_value);
+    RUN_TEST(test_single_bit_sound_ignores_enable_and_mux);
+    RUN_TEST(test_vectors_always_internal_rom);
+    RUN_TEST(test_reset_reads_vector_from_rom);
+    RUN_TEST(test_hard_reset_clears_ram_soft_keeps_it);
+    RUN_TEST(test_gime_range_routed);
+    RUN_TEST(test_unmapped_io_reads_floating_writes_ignored);
+    RUN_TEST(test_pia_decode_matches_mame_map);
+    RUN_TEST(test_pia_irq_line_drops_on_acknowledge_read);
+    RUN_TEST(test_pia1_firq_line);
+    RUN_TEST(test_gime_irq_acknowledge_drops_line);
+    RUN_TEST(test_keyboard_scan_reaches_pia0);
+    RUN_TEST(test_keyboard_edge_on_press_and_release);
+    RUN_TEST(test_joystick_mux_and_comparator);
+    RUN_TEST(test_joystick_button_pulls_pa);
+    RUN_TEST(test_ram_size_sense_follows_pia0_pb6);
+    RUN_TEST(test_reset_syncs_mux_and_dac);
+    RUN_TEST(test_audio_ring_drop_when_full);
+    RUN_TEST(test_boot_to_ok);
+    RUN_TEST(test_boot_type_print);
+    return UNITY_END();
+}

@@ -1,0 +1,82 @@
+// license:BSD-3-Clause
+// copyright-holders:Nathan Woods, reyco
+// CoCo 3 machine: bus decode and device wiring, after MAME mame/trs/coco3.cpp,
+// coco3_m.cpp and coco.cpp.
+#pragma once
+#include <cstdint>
+#include "emu/audio_ring.h"
+#include "emu/config.h"
+#include "emu/cpu6809.h"
+#include "emu/gime.h"
+#include "emu/joystick.h"
+#include "emu/keyboard.h"
+#include "emu/memory.h"
+#include "emu/pia6821.h"
+
+namespace emu {
+
+class Wd1793;   // Task 14
+
+class Coco3 {
+public:
+    Coco3();
+    Coco3(const Coco3&) = delete;
+    Coco3& operator=(const Coco3&) = delete;
+
+    // Every block has to be attached before reset(): Memory holds null
+    // pointers until the first remap.
+    void attachRam(int block, uint8_t* p);
+    // coco3: 0x8000 bytes. disk: 0x2000 bytes, or null for an empty slot.
+    void loadRoms(const uint8_t* coco3, const uint8_t* disk);
+    void reset(bool hard);              // hard: clears RAM to 0x00
+    EMU_HOT void runFrame();
+
+    EMU_HOT uint8_t read(uint16_t a) { return a < 0xFE00 ? mem.read(a) : readHigh(a); }
+    EMU_HOT void write(uint16_t a, uint8_t v)
+    {
+        if (a < 0xFE00) mem.write(a, v);
+        else writeHigh(a, v);
+    }
+
+    // keys and joy are the only fields written from another core. Everything
+    // else, the CPU input lines above all, belongs to the emulation core.
+    KeyMatrix keys;
+    JoystickState joy{};
+    AudioRing<kAudioRingSize> audio;
+    Memory mem;
+    Gime gime;
+    Pia6821 pia0, pia1;
+    Wd1793* fdc = nullptr;              // Task 14
+    Cpu6809<Coco3> cpu;
+    uint64_t frameCount = 0;
+    uint32_t cpuCyclesLastFrame = 0;
+
+private:
+    EMU_HOT uint8_t readHigh(uint16_t a);
+    EMU_HOT void writeHigh(uint16_t a, uint8_t v);
+    EMU_HOT void syncIrqLines();
+    EMU_HOT void updateComparator();
+    EMU_HOT void refreshPia0Inputs();
+    EMU_HOT void pushSample();
+
+    static void onPia0Port(void* self, uint8_t);
+    static void onPia0Ca2(void* self, bool level);
+    static void onPia0Cb2(void* self, bool level);
+    static void onPia1Pa(void* self, uint8_t v);
+    static void onPia1Pb(void* self, uint8_t v);
+    static void onPia1Cb2(void* self, bool level);
+
+    int32_t accum_ = 0;                 // 16.16 cycles owed to the CPU
+    uint8_t dac_ = 0;                   // 6 bits
+    uint8_t muxAddr_ = 0;               // bit0 SEL1 (PIA0 CA2), bit1 SEL2 (PIA0 CB2)
+    uint8_t muxOut_ = 0;                // what the mux's sound selector last passed
+    bool    soundEnable_ = true;        // PIA1 CB2; low inhibits the sound selector
+    bool    singleBit_ = false;         // PIA1 PB1
+    bool    prevAnyPressed_ = false;
+    uint8_t comparatorBit_ = 0;
+};
+
+// The interpreter's IRAM entry point (see the note at the top of cpu6809.h).
+int runCoco3Cpu(Cpu6809<Coco3>& cpu, int cycles);
+
+} // namespace emu
