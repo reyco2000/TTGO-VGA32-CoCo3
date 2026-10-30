@@ -48,9 +48,18 @@ LineState s_line0;          // the frame's mode and palette
 struct VgaStats {
     uint32_t calls, sumCycles, maxCycles, late, overrun;
     int core;
+    // The last late one: which line, descriptors gone when the callback was entered and
+    // when found late, and cycles since entry.
+    int lateLine;
+    uint32_t lateEntryDescs, lateDescs, lateCycles;
 };
 volatile VgaStats s_stats;
-constexpr uint32_t kCallbackLimit = 29000;
+// Worst cycles from callback entry to the end of each CoCo line. An even line is the
+// first of its callback, an odd line the second, so these two sets have two deadlines.
+volatile uint32_t s_lineDone[kVisibleLines];
+// Calls per second were clean at 28000 and had started to fall at 29000, so this is
+// the last clean point, not a known limit.
+constexpr uint32_t kCallbackLimit = 28000;
 #endif
 
 const uint8_t* rawColor(uint8_t rgb) { return &s_raw[rgb & 0x3F]; }
@@ -81,10 +90,26 @@ IRAM_ATTR void drawOverlay(const uint8_t* cells, int line, uint8_t* out)
 // drawn, so its left part shows the previous contents. Measured: a VGA row is 2
 // descriptors, 12 bytes each, counted from the one that raised the interrupt. Line
 // 0's lines come after vblank and are not counted.
+// Measured: it can also fire with little render time, when another interrupt or a
+// critical section on core 0 delays entry to the callback. See docs/perf.md.
 constexpr uint32_t kDescsToFirstLine = 4 * 2, kDescsToSecondLine = 6 * 2;
-IRAM_ATTR void countLate(int scanLine, uint32_t eofDesc, uint32_t limit)
+IRAM_ATTR void countLate(int scanLine, uint32_t eofDesc, uint32_t limit, uint32_t entryDesc, uint32_t t0)
 {
-    if (scanLine != 0 && (I2S1.out_link_dscr - eofDesc) / 12 >= limit) s_stats.late = s_stats.late + 1;
+    const uint32_t descs = (I2S1.out_link_dscr - eofDesc) / 12;
+    if (scanLine != 0 && descs >= limit) {
+        s_stats.late = s_stats.late + 1;
+        s_stats.lateLine = scanLine >> 1;
+        s_stats.lateEntryDescs = (entryDesc - eofDesc) / 12;
+        s_stats.lateDescs = descs;
+        s_stats.lateCycles = ESP.getCycleCount() - t0;
+    }
+}
+#endif
+
+#ifdef VGA_STATS
+IRAM_ATTR void noteLine(int line, uint32_t cycles)
+{
+    if (line < kVisibleLines && cycles > s_lineDone[line]) s_lineDone[line] = cycles;
 }
 #endif
 
@@ -118,14 +143,18 @@ IRAM_ATTR void drawLine(const LineState* frame, int line, uint8_t* dest)
 
 // FabGL calls this with scanLine N+4 and that line's buffer, which the next 3 follow
 // in memory; N, a multiple of 4, is the line whose DMA descriptor raised the
-// interrupt. Measured by polling the DMA register from here: the DMA engine starts
-// fetching line N+4 about 16500 cycles after this is entered and line N+6 about
-// 31700 after, and a callback past about 29000 starts losing interrupts.
+// interrupt. Polling the DMA register from here reads as the DMA engine reaching line
+// N+4 about 16500 cycles after this is entered and line N+6 about 31700 after. That is
+// what the register reads, not an established picture limit: it has not been seen at
+// the pins, and the descriptor model suggests the first line's true limit could be as
+// late as about 24400. Stretching this callback: interrupts all arrive at 28000 cycles,
+// and start to be lost at 29000.
 IRAM_ATTR void drawScanline(void*, uint8_t* dest, int scanLine)
 {
 #ifdef VGA_STATS
     const uint32_t t0 = ESP.getCycleCount();
     const uint32_t eofDesc = I2S1.out_eof_des_addr;
+    const uint32_t entryDesc = I2S1.out_link_dscr;
 #endif
 
     // Per callback: core 1 rewrites the back buffer right after publishing, so a
@@ -138,19 +167,21 @@ IRAM_ATTR void drawScanline(void*, uint8_t* dest, int scanLine)
     const int line = scanLine >> 1;
     drawLine(frame, line, dest);
 #ifdef VGA_STATS
-    countLate(scanLine, eofDesc, kDescsToFirstLine);
+    countLate(scanLine, eofDesc, kDescsToFirstLine, entryDesc, t0);
+    noteLine(line, ESP.getCycleCount() - t0);
 #endif
     drawLine(frame, line + 1, dest + 2 * kWidth);
 #ifdef VGA_STATS
-    countLate(scanLine, eofDesc, kDescsToSecondLine);
+    countLate(scanLine, eofDesc, kDescsToSecondLine, entryDesc, t0);
+    noteLine(line + 1, ESP.getCycleCount() - t0);
 #endif
 #ifdef VGA_STATS
     const uint32_t dt = ESP.getCycleCount() - t0;
     s_stats.calls = s_stats.calls + 2;
     s_stats.sumCycles = s_stats.sumCycles + dt;
     if (dt > s_stats.maxCycles) s_stats.maxCycles = dt;     // of the two lines
-    // overrun: the interrupt limit, measured by stretching the callback. Calls per
-    // second, about 14540 when healthy, begin to fall here and halve by 30000.
+    // overrun: past the last point where stretching the callback lost no interrupts.
+    // Calls per second, about 14540 when healthy, had fallen by 29000 and halved by 30000.
     if (dt > kCallbackLimit) s_stats.overrun = s_stats.overrun + 1;
     s_stats.core = xPortGetCoreID();
 #endif
@@ -221,5 +252,27 @@ void vgaPrintStats()
     Serial.printf("vga core=%d calls=%u avgCycles=%u maxCallback=%u late=%u overrun=%u core0Pct=%u\n", core, unsigned(calls),
                   unsigned(calls ? sum / calls : 0), unsigned(max), unsigned(late), unsigned(overrun),
                   unsigned(uint64_t(sum) * 100 / getCpuFrequencyMhz() / 1000000));
+
+    // Copied with interrupts on: a sample moving meanwhile is one line's worth of noise.
+    uint32_t worst[2] = {0, 0};
+    int at[2] = {0, 0};
+    static uint32_t done[kVisibleLines];
+    for (int i = 0; i < kVisibleLines; i++) {
+        done[i] = s_lineDone[i];
+        s_lineDone[i] = 0;
+        if (done[i] > worst[i & 1]) {
+            worst[i & 1] = done[i];
+            at[i & 1] = i;
+        }
+    }
+    Serial.printf("vga lines firstDone=%u@%d secondDone=%u@%d", unsigned(worst[0]), at[0], unsigned(worst[1]), at[1]);
+    // Lines that cost well over the average, cycles of their own.
+    for (int i = 0; i < kVisibleLines; i++) {
+        const uint32_t own = (i & 1) ? done[i] - done[i - 1] : done[i];
+        if (calls && done[i] && own < 1000000 && own > sum / calls * 3 / 2) Serial.printf(" %d:%u", i, unsigned(own));
+    }
+    Serial.println();
+    if (late) Serial.printf("vga late line=%d entryDescs=%u descs=%u cycles=%u\n", s_stats.lateLine,
+                            unsigned(s_stats.lateEntryDescs), unsigned(s_stats.lateDescs), unsigned(s_stats.lateCycles));
 }
 #endif

@@ -97,15 +97,24 @@ EMU_INLINE void fill(uint8_t* out, int from, int to, uint8_t v)
     for (int i = 0; i < (to - from) / 4; i++) p[i] = w;
 }
 
-// A line's bytes, addr up to addr + 256. Most lines lie inside a block and this just
-// points there, saving the block lookup per byte of 160 of them; a line across
-// blocks gets copied. Used only by the core running renderLine.
-uint8_t s_lineCopy[257];
+// need bytes of a line from addr. Most lines lie inside a block and this just points
+// there, saving the block lookup per byte; a line across blocks gets copied. Used only
+// by the core running renderLine. A horizontal offset makes a line wrap inside 256
+// bytes, plus one for an attribute byte: kLineWindow. Without one, only what the mode
+// shows: asking for the window then would copy lines that don't cross, and with a 160
+// byte pitch two in a row, which was the worst callback of HSCREEN 2.
+constexpr uint32_t kLineWindow = 257;
+uint8_t s_lineCopy[kLineWindow];
 
-EMU_INLINE const uint8_t* lineBytes(const Memory& mem, uint32_t addr)
+EMU_INLINE const uint8_t* lineBytes(const Memory& mem, uint32_t addr, uint32_t need)
 {
-    if ((addr & 0x1FFF) + 257 <= 0x2000) return mem.blockPtr(int((addr >> 13) & 0x3F)) + (addr & 0x1FFF);
-    for (uint32_t i = 0; i < 257; i++) s_lineCopy[i] = mem.readPhys(addr + i);
+    const uint32_t inBlock = addr & 0x1FFF;
+    const uint8_t* first = mem.blockPtr(int((addr >> 13) & 0x3F));
+    if (inBlock + need <= 0x2000) return first + inBlock;
+    // memcpy is in IRAM on the board (0x4009xxxx), and has no barrier per byte stored.
+    const uint32_t head = 0x2000 - inBlock;
+    memcpy(s_lineCopy, first + inBlock, head);
+    memcpy(s_lineCopy + head, mem.blockPtr(int(((addr >> 13) + 1) & 0x3F)), need - head);
     return s_lineCopy;
 }
 
@@ -145,7 +154,7 @@ EMU_HOT void renderVdgText(const LineState& ls, const Memory& mem, uint8_t* out,
     const uint8_t gm1Flip = (mode & 0x20) ? 0xFF : 0x00;
     const bool gm0 = mode & 0x10;
 
-    const uint8_t* bytes = lineBytes(mem, ls.addr);
+    const uint8_t* bytes = lineBytes(mem, ls.addr, 32);
     out += kNarrowLeft;
     for (uint32_t i = 0; i < 32; i++, out += 16) {
         const uint8_t data = bytes[i];
@@ -184,7 +193,7 @@ EMU_HOT void renderGimeText(const LineState& ls, const Memory& mem, uint8_t* out
     uint32_t offset = uint32_t(ls.ff9f & 0x7F) * 2;
     uint32_t fg = solid(lut[ls.palette[1] & 0x3F]);
     uint32_t bg = solid(lut[ls.palette[0] & 0x3F]);
-    const uint8_t* bytes = lineBytes(mem, ls.addr);
+    const uint8_t* bytes = lineBytes(mem, ls.addr, offset ? kLineWindow : uint32_t(cols) * (attributes ? 2 : 1));
     if (!wide) out += kNarrowLeft;
     for (int i = 0; i < cols; i++) {
         const uint32_t a = offset & 0xFF;   // wraps inside 256 bytes
@@ -230,7 +239,7 @@ EMU_INLINE void emitGraphics(const LineState& ls, const Memory& mem, uint8_t* ou
     uint32_t rep[16];
     for (int i = 0; i < (1 << bpp); i++) rep[i] = colors[i] * scale;
 
-    const uint8_t* line = lineBytes(mem, ls.addr);
+    const uint8_t* line = lineBytes(mem, ls.addr, offset ? kLineWindow : uint32_t(bytes));
 
     // The two that take 160 bytes a line, where the time goes: a byte is a word.
     if (bpp == 4 && xscale == 2) {

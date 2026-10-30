@@ -322,6 +322,40 @@ void test_line_across_blocks()
     assertRun(16 * 4 + 2, 17 * 4, 0x14);
 }
 
+void test_line_ending_on_block_edge_stays_in_block()
+{
+    // All 160 bytes fit; the next block's first byte must not be involved.
+    LineState ls = baseLine();
+    ls.ff98 = 0x80;
+    ls.ff99 = 0x1E;
+    ls.addr = kText + 0x2000 - 160;
+    poke(ls.addr + 159, {0x12});
+    poke(ls.addr + 160, {0x34});
+    render(ls);
+    assertRun(159 * 4, 159 * 4 + 2, 0x11);
+    assertRun(159 * 4 + 2, 160 * 4, 0x12);
+}
+
+void test_hscroll_across_blocks()
+{
+    // Without the offset this line fits in its block, with it the shown bytes don't.
+    LineState ls = baseLine();
+    ls.ff98 = 0x80;
+    ls.ff99 = 0x1E;
+    ls.ff9f = 0x80 | 16;        // 32 bytes along; the offset is 7 bits, times 2
+    ls.addr = kText + 0x2000 - 170;
+    poke(ls.addr + 169, {0x12});    // last of the block, shown as byte 137
+    // First of the next block, byte 138. That block elsewhere: running on past the
+    // end of the first would then read the wrong byte.
+    const int next = int((ls.addr + 170) >> 13);
+    poke(uint32_t(next + 4) << 13, {0x34});
+    g_mem.attachBlock(next, g_blocks[next + 4]);
+    render(ls);
+    g_mem.attachBlock(next, g_blocks[next]);
+    assertRun(137 * 4 + 2, 138 * 4, 0x12);
+    assertRun(138 * 4, 138 * 4 + 2, 0x13);
+}
+
 void test_gfx_320x16color()
 {
     LineState ls = baseLine();
@@ -926,6 +960,8 @@ int main()
     RUN_TEST(test_vdg_t1_gm0_lowercase_gm1_inverts);
     RUN_TEST(test_vdg_semigraphics4);
     RUN_TEST(test_line_across_blocks);
+    RUN_TEST(test_line_ending_on_block_edge_stays_in_block);
+    RUN_TEST(test_hscroll_across_blocks);
     RUN_TEST(test_gfx_320x16color);
     RUN_TEST(test_gfx_640x4color);
     RUN_TEST(test_gfx_256x2color_centered);

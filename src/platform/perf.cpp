@@ -1,6 +1,8 @@
 // license:BSD-3-Clause
 // copyright-holders:reyco
 #include <Arduino.h>
+#include <cstdio>
+#include <cstring>
 #include "platform/platform.h"
 
 PerfStats g_perf;
@@ -16,6 +18,22 @@ constexpr uint64_t kWindowUs = 1000000;
 uint32_t s_frames;              // since boot
 uint32_t s_winFrames;
 uint64_t s_winEmuUs, s_winWaitUs, s_winCycles;
+
+// Internal RAM, as vgaSetOverlay wants. Only the top row is used, over the top border
+// in the usual modes; the other rows stay 0 and let the picture through.
+uint8_t s_overlayCells[kVgaOverlayCols * kVgaOverlayRows];
+std::atomic<bool> s_overlayOn{false};
+
+void formatOverlay()
+{
+    const PerfStats p = perfSnapshot();
+    char text[kVgaOverlayCols + 1];
+    snprintf(text, sizeof text, "MHZ %.3f FRM %u EMU %u IDLE %u%%", p.emuMhz, unsigned(p.frameUs),
+             unsigned(p.emuUsPerFrame), unsigned(p.idlePct));
+    // The interrupt may read this meanwhile, which can only tear one row for a frame.
+    memset(s_overlayCells, 0, kVgaOverlayCols);
+    memcpy(s_overlayCells, text, strlen(text));
+}
 
 } // namespace
 
@@ -58,4 +76,17 @@ void perfPrint()
     Serial.printf("perf frames=%u frameUs=%u emuUsPerFrame=%u idlePct=%u emuMhz=%.3f\n",
                   unsigned(p.frames), unsigned(p.frameUs), unsigned(p.emuUsPerFrame),
                   unsigned(p.idlePct), p.emuMhz);
+}
+
+void perfToggleOverlay()
+{
+    const bool on = !s_overlayOn.load(std::memory_order_relaxed);
+    if (on) formatOverlay();
+    s_overlayOn.store(on, std::memory_order_relaxed);
+    vgaSetOverlay(s_overlayCells, on);
+}
+
+void perfOverlayUpdate()
+{
+    if (s_overlayOn.load(std::memory_order_relaxed)) formatOverlay();
 }

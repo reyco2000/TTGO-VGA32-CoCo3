@@ -108,6 +108,7 @@ void sysTask(void*)
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         perfPrint();
+        perfOverlayUpdate();
 #ifdef VGA_STATS
         vgaPrintStats();
 #endif
