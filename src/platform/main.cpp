@@ -5,11 +5,13 @@
 #include "esp_system.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
+#include "emu/keymap.h"
 #include "platform/platform.h"
 
 using namespace emu;
 
 std::atomic<bool> g_pauseRequest{false}, g_paused{false};
+std::atomic<int> g_resetRequest{kResetNone};
 
 namespace {
 
@@ -105,12 +107,21 @@ void sysTask(void*)
     vgaBegin();
     printHeap("running");
 
+    // After vgaBegin, so a missing keyboard or mouse, which takes seconds to give up on,
+    // doesn't hold back the picture. FabGL's PS/2 side doesn't use quietCore(), so the
+    // order isn't needed for that; see task_pin.cpp for what puts its tasks on core 0.
+    static KeyMapper keyMapper(g_machine.keys);
+    inputBegin(g_machine, keyMapper);
+    taskPinReport();
+    printHeap("input up");
+
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         perfPrint();
         perfOverlayUpdate();
 #ifdef VGA_STATS
         vgaPrintStats();
+        inputPrintStats();
 #endif
     }
 }
@@ -131,6 +142,11 @@ void emuTask(void*)
             g_paused.store(false, std::memory_order_release);
             t0 = start = esp_timer_get_time();
             n = 0;
+        }
+        // Here and not on the core that asked: nothing else may touch the machine.
+        if (g_resetRequest.load(std::memory_order_relaxed) != kResetNone) {
+            const int request = g_resetRequest.exchange(kResetNone, std::memory_order_acquire);
+            g_machine.reset(request == kResetHard);
         }
 
         g_machine.runFrame();

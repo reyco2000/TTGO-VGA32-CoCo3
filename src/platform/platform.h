@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include "emu/coco3.h"
+#include "emu/keymap.h"
 #include "emu/palette.h"
 
 extern emu::Coco3 g_machine;
@@ -18,7 +19,33 @@ extern emu::Coco3 g_machine;
 // g_paused still reads true until emuTask has resumed, so it would not yet
 // acknowledge the new request.
 extern std::atomic<bool> g_pauseRequest, g_paused;
+// Any core: emuTask resets the machine before its next frame. The later of two
+// requests in the same frame wins.
+enum : int { kResetNone = 0, kResetSoft = 1, kResetHard = 2 };
+extern std::atomic<int> g_resetRequest;
 void emuTask(void*);
+
+// --- task_pin.cpp -----------------------------------------------------------
+// Prints the tasks asked for with no core (FabGL's are), which it put on core 0.
+void taskPinReport();
+
+// --- input_ps2.cpp ----------------------------------------------------------
+// Call from core 0, with emuTask running or not. Centres the joysticks, looks for both
+// devices, reports them on Serial and starts inputTask. Up to a few seconds with
+// devices missing, never a hang. A device plugged in later is not looked for again.
+void inputBegin(emu::Coco3&, emu::KeyMapper&);
+void inputTask(void*);
+// Any core, taking effect in inputTask within a few ms: which stick the mouse drives,
+// and the key mapping mode (held keys stay as they were). Default right, Symbol.
+void inputSetMouseLeftJoystick(bool left);
+void inputSetKeyMapMode(emu::KeyMapMode mode);
+#ifdef VGA_STATS
+void inputPrintStats();         // one line to Serial per call
+#endif
+
+// --- menu.cpp ---------------------------------------------------------------
+// Called from inputTask on F3. T21 builds it; a stub until then.
+void menuOpen();
 
 // --- ram_alloc.cpp ----------------------------------------------------------
 // Blocks 0x38-0x3F from internal RAM, the others from PSRAM. All or nothing: on

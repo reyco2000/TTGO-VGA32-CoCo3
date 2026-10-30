@@ -1,0 +1,203 @@
+// license:BSD-3-Clause
+// copyright-holders:reyco
+// PS/2 keyboard and mouse. inputTask, on core 0, is the only writer of the key matrix
+// and the joystick state, which are the fields core 1 allows another core to write.
+//
+// FabGL's two tasks are on core 0 too, see task_pin.cpp. Its RTC interrupt is forced to
+// core 1 (ps2controller.cpp:1175), a narrow exception to core 1 being emulation only:
+// one short IRAM handler per byte received.
+#include <Arduino.h>
+#include <atomic>
+#include "fabgl.h"
+#include "platform/input_logic.h"
+#include "platform/platform.h"
+
+using namespace emu;
+
+namespace {
+
+constexpr uint32_t kInputStack = 4096;
+constexpr UBaseType_t kInputPriority = 2;   // over sysTask, under FabGL's two at 5
+constexpr int kInputCore = 0;
+// The mouse's packet queue holds one and the mouse sends one per 16 ms at FabGL's 60
+// samples/s, so anything under that loses no movement. This is also the only time the
+// task waits, so it is how often it wakes when nothing is happening.
+constexpr int kPollMs = 8;
+
+Coco3* s_machine;
+KeyMapper* s_mapper;
+std::atomic<bool> s_mouseLeft{false};
+std::atomic<KeyMapMode> s_keyMode{KeyMapMode::Symbol};
+
+#ifdef VGA_STATS
+std::atomic<uint32_t> s_busyCycles{0}, s_events{0};
+TaskHandle_t s_inputHandle;
+#endif
+
+PcKey toPcKey(fabgl::VirtualKey vk)
+{
+    using namespace fabgl;
+    if (vk >= VK_a && vk <= VK_z) return PcKey(int(PcKey::A) + (vk - VK_a));
+    if (vk >= VK_A && vk <= VK_Z) return PcKey(int(PcKey::A) + (vk - VK_A));
+    if (vk >= VK_0 && vk <= VK_9) return PcKey(int(PcKey::D0) + (vk - VK_0));
+    if (vk >= VK_KP_0 && vk <= VK_KP_9) return PcKey(int(PcKey::D0) + (vk - VK_KP_0));
+    switch (vk) {
+    case VK_EXCLAIM:    return PcKey::EXCLAIM;
+    case VK_QUOTEDBL:   return PcKey::QUOTEDBL;
+    case VK_HASH:       return PcKey::HASH;
+    case VK_DOLLAR:     return PcKey::DOLLAR;
+    case VK_PERCENT:    return PcKey::PERCENT;
+    case VK_AMPERSAND:  return PcKey::AMPERSAND;
+    case VK_QUOTE:      return PcKey::QUOTE;
+    case VK_LEFTPAREN:  return PcKey::LEFTPAREN;
+    case VK_RIGHTPAREN: return PcKey::RIGHTPAREN;
+    case VK_ASTERISK:   return PcKey::ASTERISK;
+    case VK_PLUS:       return PcKey::PLUS;
+    case VK_EQUALS:     return PcKey::EQUALS;
+    case VK_COLON:      return PcKey::COLON;
+    case VK_SEMICOLON:  return PcKey::SEMICOLON;
+    case VK_COMMA:      return PcKey::COMMA;
+    case VK_MINUS:      return PcKey::MINUS;
+    case VK_PERIOD:
+    case VK_KP_PERIOD:  return PcKey::PERIOD;
+    case VK_SLASH:      return PcKey::SLASH;
+    case VK_LESS:       return PcKey::LESS;
+    case VK_GREATER:    return PcKey::GREATER;
+    case VK_QUESTION:   return PcKey::QUESTION;
+    case VK_AT:         return PcKey::AT;
+    case VK_ESCAPE:     return PcKey::ESC;
+    case VK_HOME:
+    case VK_KP_HOME:    return PcKey::HOME;
+    case VK_LALT:       return PcKey::LALT;
+    case VK_LCTRL:      return PcKey::LCTRL;
+    case VK_F1:         return PcKey::F1;
+    case VK_F2:         return PcKey::F2;
+    case VK_BACKSPACE:  return PcKey::BACKSPACE;
+    case VK_UP:
+    case VK_KP_UP:      return PcKey::UP;
+    case VK_DOWN:
+    case VK_KP_DOWN:    return PcKey::DOWN;
+    case VK_LEFT:
+    case VK_KP_LEFT:    return PcKey::LEFT;
+    case VK_RIGHT:
+    case VK_KP_RIGHT:   return PcKey::RIGHT;
+    case VK_RETURN:
+    case VK_KP_ENTER:   return PcKey::ENTER;
+    case VK_SPACE:      return PcKey::SPACE;
+    case VK_LSHIFT:     return PcKey::LSHIFT;
+    case VK_RSHIFT:     return PcKey::RSHIFT;
+    default:            return PcKey::None;
+    }
+}
+
+void handleKey(KeyFeed& feed, const fabgl::VirtualKeyItem& item)
+{
+    const uint16_t id = keyIdentity(item.scancode, uint16_t(item.vk));
+    if (!item.down) {
+        feed.up(id);
+        return;
+    }
+    // None here gets them tracked, so holding one acts only once.
+    const bool first = feed.down(id, toPcKey(item.vk), item.SHIFT);
+    if (!first) return;
+    switch (item.vk) {
+    case fabgl::VK_F3:
+        menuOpen();
+        break;
+    case fabgl::VK_F11:
+        perfToggleOverlay();
+        break;
+    case fabgl::VK_F12:
+        g_resetRequest.store(item.CTRL ? kResetHard : kResetSoft, std::memory_order_release);
+        break;
+    default:
+        break;
+    }
+}
+
+} // namespace
+
+void inputTask(void*)
+{
+    fabgl::Keyboard* const keyboard = fabgl::PS2Controller::keyboard();
+    fabgl::Mouse* const mouse = fabgl::PS2Controller::mouse();
+    const bool haveMouse = mouse->isMouseAvailable();
+
+    KeyFeed feed(*s_mapper);
+    KeyMapMode mode = KeyMapMode::Symbol;
+    MouseJoystick stick(s_machine->joy);    // inputBegin has centred the sticks
+
+    for (;;) {
+        fabgl::VirtualKeyItem item;
+        const bool got = keyboard->getNextVirtualKey(&item, kPollMs);
+#ifdef VGA_STATS
+        const uint32_t t0 = ESP.getCycleCount();
+#endif
+        if (got) handleKey(feed, item);
+
+        const KeyMapMode wantMode = s_keyMode.load(std::memory_order_relaxed);
+        if (wantMode != mode) {
+            mode = wantMode;
+            feed.setMode(mode);
+        }
+        stick.select(s_mouseLeft.load(std::memory_order_relaxed));
+
+        if (haveMouse) {
+            fabgl::MouseDelta d;
+            while (mouse->deltaAvailable()) {
+                if (!mouse->getNextDelta(&d, 0, false)) break;
+                stick.move(d.deltaX, d.deltaY, d.overflowX, d.overflowY);
+                stick.buttons(d.buttons.left, d.buttons.right);
+#ifdef VGA_STATS
+                s_events.fetch_add(1, std::memory_order_relaxed);
+#endif
+            }
+        }
+#ifdef VGA_STATS
+        if (got) s_events.fetch_add(1, std::memory_order_relaxed);
+        s_busyCycles.fetch_add(ESP.getCycleCount() - t0, std::memory_order_relaxed);
+#endif
+    }
+}
+
+void inputBegin(Coco3& machine, KeyMapper& mapper)
+{
+    s_machine = &machine;
+    s_mapper = &mapper;
+    MouseJoystick(machine.joy).begin();     // before the search: it takes seconds
+
+    const uint32_t t0 = millis();
+    fabgl::PS2Controller::begin(fabgl::PS2Preset::KeyboardPort0_MousePort1);
+    fabgl::Keyboard* const keyboard = fabgl::PS2Controller::keyboard();
+    fabgl::Mouse* const mouse = fabgl::PS2Controller::mouse();
+    Serial.printf("ps2 keyboard: %s, mouse: %s (%u ms)\n", keyboard->isKeyboardAvailable() ? "found" : "not found",
+                  mouse->isMouseAvailable() ? "found" : "not found", unsigned(millis() - t0));
+
+#ifdef VGA_STATS
+    if (xTaskCreatePinnedToCore(inputTask, "input", kInputStack, nullptr, kInputPriority, &s_inputHandle, kInputCore) != pdPASS)
+#else
+    if (xTaskCreatePinnedToCore(inputTask, "input", kInputStack, nullptr, kInputPriority, nullptr, kInputCore) != pdPASS)
+#endif
+        Serial.println("ps2: cannot start input task");    // past fatalHalt: emulation goes on without input
+}
+
+void inputSetMouseLeftJoystick(bool left)
+{
+    s_mouseLeft.store(left, std::memory_order_relaxed);
+}
+
+void inputSetKeyMapMode(KeyMapMode mode)
+{
+    s_keyMode.store(mode, std::memory_order_relaxed);
+}
+
+#ifdef VGA_STATS
+void inputPrintStats()
+{
+    const uint32_t busy = s_busyCycles.exchange(0, std::memory_order_relaxed);
+    const uint32_t events = s_events.exchange(0, std::memory_order_relaxed);
+    Serial.printf("input core0Pct=%u.%02u events=%u stackFree=%u\n", unsigned(uint64_t(busy) / 240 / 10000),
+                  unsigned(uint64_t(busy) / 240 / 100 % 100), unsigned(events),
+                  s_inputHandle ? unsigned(uxTaskGetStackHighWaterMark(s_inputHandle)) : 0u);
+}
+#endif

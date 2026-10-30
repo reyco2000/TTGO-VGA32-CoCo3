@@ -28,9 +28,9 @@ struct KeyMatrix {
 
 struct ScanResult { uint8_t paIn; uint8_t pbIn; bool anyPressed; };
 
-// paOut/pbOut: levels driven by PIA0 (1 = high). buttons: bit0/bit1 = fire
-// buttons pressed (active high), which pull PA0/PA1 low. paIn bit7 (comparator)
-// is left 0; the caller fills it.
+// paOut/pbOut: levels driven by PIA0 (1 = high). buttons: JoystickState::buttons,
+// bits 0-3 = fire buttons pressed (active high), which pull PA0-PA3 low. paIn bit7
+// (comparator) is left 0; the caller fills it.
 ScanResult scanMatrix(const KeyMatrix& km, uint8_t paOut, uint8_t pbOut, uint8_t buttons);
 
 }  // namespace emu

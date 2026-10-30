@@ -54,6 +54,10 @@ struct VgaStats {
     uint32_t lateEntryDescs, lateDescs, lateCycles;
 };
 volatile VgaStats s_stats;
+// Descriptors already gone on entering the callback, the entry delay in units of half
+// a VGA row (about 2000 cycles a unit). The last bin takes all from there on.
+constexpr int kEntryBins = 16;
+volatile uint32_t s_entryHist[kEntryBins];
 // Worst cycles from callback entry to the end of each CoCo line. An even line is the
 // first of its callback, an odd line the second, so these two sets have two deadlines.
 volatile uint32_t s_lineDone[kVisibleLines];
@@ -155,6 +159,11 @@ IRAM_ATTR void drawScanline(void*, uint8_t* dest, int scanLine)
     const uint32_t t0 = ESP.getCycleCount();
     const uint32_t eofDesc = I2S1.out_eof_des_addr;
     const uint32_t entryDesc = I2S1.out_link_dscr;
+    if (scanLine != 0) {        // line 0's descriptor comes out of vblank, not comparable
+        const uint32_t bin = (entryDesc - eofDesc) / 12;
+        const int i = bin < kEntryBins ? int(bin) : kEntryBins - 1;
+        s_entryHist[i] = s_entryHist[i] + 1;
+    }
 #endif
 
     // Per callback: core 1 rewrites the back buffer right after publishing, so a
@@ -270,6 +279,13 @@ void vgaPrintStats()
     for (int i = 0; i < kVisibleLines; i++) {
         const uint32_t own = (i & 1) ? done[i] - done[i - 1] : done[i];
         if (calls && done[i] && own < 1000000 && own > sum / calls * 3 / 2) Serial.printf(" %d:%u", i, unsigned(own));
+    }
+    Serial.println();
+    Serial.print("vga entryDescs");
+    for (int i = 0; i < kEntryBins; i++) {
+        const uint32_t n = s_entryHist[i];
+        s_entryHist[i] = 0;
+        if (n) Serial.printf(" %d:%u", i, unsigned(n));
     }
     Serial.println();
     if (late) Serial.printf("vga late line=%d entryDescs=%u descs=%u cycles=%u\n", s_stats.lateLine,
