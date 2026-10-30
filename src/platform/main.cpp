@@ -1,22 +1,146 @@
 // license:BSD-3-Clause
 // copyright-holders:reyco
 #include <Arduino.h>
-#include "emu/coco3.h"
+#include "esp_heap_caps.h"
+#include "esp_task_wdt.h"
+#include "esp_timer.h"
+#include "platform/platform.h"
 
-extern emu::Coco3 g_machine;
+using namespace emu;
 
-// Volatile so the linker keeps the machine and the IRAM interpreter until the
-// emulation task exists. Nothing runs yet: RAM is not attached.
-static emu::Coco3* volatile g_machineRef = &g_machine;
+std::atomic<bool> g_pauseRequest{false}, g_paused{false};
 
-void setup()
+namespace {
+
+constexpr size_t kMinPsram = 512 * 1024;
+constexpr int64_t kTickUs = 1000000 / configTICK_RATE_HZ;
+
+constexpr int kSysCore = 0, kEmuCore = 1;
+constexpr uint32_t kSysStack = 8192, kEmuStack = 4096;
+constexpr UBaseType_t kSysPriority = 1, kEmuPriority = configMAX_PRIORITIES - 1;
+
+void printHeap(const char* when)
+{
+    Serial.printf("heap %s: internal free=%u largest=%u dma free=%u psram free=%u\n", when,
+                  unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+                  unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
+                  unsigned(heap_caps_get_free_size(MALLOC_CAP_DMA)),
+                  unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+}
+
+[[noreturn]] void fatalRom(RomError e, const char* name, size_t expected)
+{
+    char msg[96];
+    switch (e) {
+    case RomError::NoCard:
+        snprintf(msg, sizeof msg, "No SD card");
+        break;
+    case RomError::Missing:
+        snprintf(msg, sizeof msg, "Missing ROM: %s%s (expected %u bytes)", kRomDir, name, unsigned(expected));
+        break;
+    case RomError::BadSize:
+        snprintf(msg, sizeof msg, "Bad ROM size: %s%s (expected %u bytes)", kRomDir, name, unsigned(expected));
+        break;
+    default:
+        snprintf(msg, sizeof msg, "Out of memory loading ROM: %s%s", kRomDir, name);
+        break;
+    }
+    fatalHalt(msg);
+}
+
+// Everything that is not emulation stays on core 0. Serial and the card start
+// here so their interrupts do too: an ESP32 interrupt stays on the core that
+// installed it.
+void sysTask(void*)
 {
     Serial.begin(115200);
     Serial.println("coco3 boot");
+    Serial.printf("chip %s rev %u, %u MHz, flash %u bytes\n", ESP.getChipModel(), unsigned(ESP.getChipRevision()),
+                  unsigned(ESP.getCpuFreqMHz()), unsigned(ESP.getFlashChipSize()));
+    Serial.printf("psram %u bytes\n", unsigned(ESP.getPsramSize()));
+    printHeap("at boot");
+
+    char msg[96];
+    if (ESP.getPsramSize() < kMinPsram) {
+        snprintf(msg, sizeof msg, "No usable PSRAM (found %u bytes, need %u)",
+                 unsigned(ESP.getPsramSize()), unsigned(kMinPsram));
+        fatalHalt(msg);
+    }
+
+    int failedBlock = -1;
+    if (!allocateCocoRam(g_machine, &failedBlock)) {
+        snprintf(msg, sizeof msg, "Out of memory: CoCo RAM block 0x%02X", failedBlock);
+        fatalHalt(msg);
+    }
+    printHeap("after RAM");
+
+    RomSet roms{};
+    const char* failedName = "";
+    size_t expected = 0;
+    const RomError e = loadRoms(roms, &failedName, &expected);
+    if (e != RomError::Ok) fatalRom(e, failedName, expected);
+    Serial.println("ROMs loaded");
+
+    g_machine.loadRoms(roms.coco3, roms.disk);
+    freeRoms(roms);
+    g_machine.reset(true);
+
+    // emuTask may never yield when behind, so core 1's idle task may starve. The
+    // Arduino sdkconfig does not subscribe it, which reads as INVALID_ARG here;
+    // ESP_OK would mean a different sdkconfig and is just as good.
+    const esp_err_t wdt = esp_task_wdt_delete(xTaskGetIdleTaskHandleForCPU(kEmuCore));
+    Serial.printf("core 1 idle watchdog: %s\n", esp_err_to_name(wdt));
+
+    if (xTaskCreatePinnedToCore(emuTask, "emu", kEmuStack, nullptr, kEmuPriority, nullptr, kEmuCore) != pdPASS)
+        fatalHalt("Cannot start emulation task");
+    printHeap("running");
+
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        perfPrint();
+    }
 }
 
-void loop()
+} // namespace
+
+// Core 1. Never touches Serial, the card or anything else that can block.
+void emuTask(void*)
 {
-    delay(1000);
-    if (g_machineRef->frameCount == UINT64_MAX) g_machineRef->runFrame();
+    int64_t start = esp_timer_get_time();
+    int64_t t0 = start;
+    uint64_t n = 0;
+
+    for (;;) {
+        if (g_pauseRequest.load(std::memory_order_acquire)) {
+            g_paused.store(true, std::memory_order_release);
+            while (g_pauseRequest.load(std::memory_order_acquire)) vTaskDelay(1);
+            g_paused.store(false, std::memory_order_release);
+            t0 = start = esp_timer_get_time();
+            n = 0;
+        }
+
+        g_machine.runFrame();
+        const int64_t t1 = esp_timer_get_time();
+
+        // From the start every time, so rounding never adds up. Behind schedule
+        // means no wait at all: no frame is dropped, and the backlog is worked
+        // off at full speed.
+        const int64_t next = start + int64_t(++n) * kFramePeriodUs;
+        const int64_t remain = next - t1;
+        if (remain > 2 * kTickUs) vTaskDelay(TickType_t(remain / kTickUs - 1));   // lets core 1's idle task run
+        int64_t t2 = esp_timer_get_time();
+        while (t2 < next) t2 = esp_timer_get_time();
+
+        perfFrame(uint32_t(t1 - t0), uint32_t(t2 - t1), g_machine.cpuCyclesLastFrame);
+        t0 = t2;
+    }
 }
+
+void setup()
+{
+    xTaskCreatePinnedToCore(sysTask, "sys", kSysStack, nullptr, kSysPriority, nullptr, kSysCore);
+    // Arduino's loop task sits on core 1, which belongs to emuTask.
+    vTaskDelete(nullptr);
+}
+
+void loop() {}
