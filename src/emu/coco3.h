@@ -12,6 +12,7 @@
 #include "emu/keyboard.h"
 #include "emu/memory.h"
 #include "emu/pia6821.h"
+#include "emu/video_state.h"
 
 namespace emu {
 
@@ -46,6 +47,7 @@ public:
     Memory mem;
     Gime gime;
     Pia6821 pia0, pia1;
+    FrameVideo video;                   // read from the video core
     Wd1793* fdc = nullptr;              // Task 14
     Cpu6809<Coco3> cpu;
     uint64_t frameCount = 0;
@@ -57,6 +59,7 @@ private:
     EMU_HOT void syncIrqLines();
     EMU_HOT void updateComparator();
     EMU_HOT void refreshPia0Inputs();
+    EMU_HOT void refreshComparator();
     EMU_HOT void pushSample();
 
     static void onPia0Port(void* self, uint8_t);
@@ -74,6 +77,7 @@ private:
     bool    singleBit_ = false;         // PIA1 PB1
     bool    prevAnyPressed_ = false;
     uint8_t comparatorBit_ = 0;
+    uint8_t pia0PaScan_ = 0x7F;         // PA as of the last matrix scan, bit7 clear
 };
 
 // The interpreter's IRAM entry point (see the note at the top of cpu6809.h).

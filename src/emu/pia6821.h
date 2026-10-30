@@ -20,6 +20,7 @@ class Pia6821 {
   void setCb2(bool level);            // CB2 as input
   uint8_t paOutput() const;
   uint8_t pbOutput() const;
+  uint8_t pbLatch() const { return outB_; }  // last value written to the data register
   uint8_t ddrA() const { return ddrA_; }
   uint8_t ddrB() const { return ddrB_; }
   bool ca2Out() const { return outCa2_; }

@@ -366,6 +366,74 @@ void test_joystick_mux_and_comparator()
     }
 }
 
+// MAME fires VBORD on entering the bottom border: after line 216 in the 192-line
+// geometry, on the same tick as that line's HBORD. Counts HBORD flags until
+// VBORD shows up; the final read covers a tick landing between the two polls.
+void test_vbord_on_expected_line()
+{
+    const uint8_t prog[] = {
+        0x86, 0x08,             // LDA #$08
+        0xB7, 0xFF, 0x92,       // STA $FF92
+        0x86, 0x10,             // LDA #$10
+        0xB7, 0xFF, 0x93,       // STA $FF93
+        0x8E, 0x00, 0x00,       // LDX #0
+        0xB6, 0xFF, 0x93,       // loop: LDA $FF93
+        0x27, 0x02,             // BEQ +2
+        0x30, 0x01,             // LEAX 1,X
+        0xB6, 0xFF, 0x92,       // LDA $FF92
+        0x27, 0xF4,             // BEQ loop
+        0xB6, 0xFF, 0x93,       // LDA $FF93
+        0x27, 0x02,             // BEQ +2
+        0x30, 0x01,             // LEAX 1,X
+        0xBF, 0x10, 0x00,       // STX $1000
+        0x20, 0xFE,             // BRA *
+    };
+    memcpy(g_rom, prog, sizeof prog);
+    bootTiny();
+    g_m.runFrame();
+    TEST_ASSERT_EQUAL_UINT(217, (unsigned(g_m.read(0x1000)) << 8) | g_m.read(0x1001));
+}
+
+// MAME pia1_pa_w -> pia0_pa7_w: a DAC write only re-evaluates the comparator.
+void test_dac_write_does_not_scan_keyboard()
+{
+    g_m.write(0xFF90, 0x20);
+    g_m.write(0xFF92, GI_EI1);
+    g_m.read(0xFF92);
+    g_m.write(0xFF03, 0x30);
+    g_m.write(0xFF02, 0xFF);
+    g_m.write(0xFF03, 0x34);
+    g_m.write(0xFF01, 0x34);
+    g_m.write(0xFF02, 0xFD);
+    g_m.joy.axis[0] = 10;       // FF01/FF03 above leave the mux at address 0
+    dacOut(uint8_t(10 << 2));
+    TEST_ASSERT_EQUAL_HEX8(0xFF, g_m.read(0xFF00));
+
+    g_m.keys.press(CocoKey::A);
+    dacOut(uint8_t(11 << 2));
+    // Comparator moved; the key is not seen, nor does its edge reach the GIME.
+    TEST_ASSERT_EQUAL_HEX8(0x7F, g_m.read(0xFF00));
+    TEST_ASSERT_EQUAL_UINT8(0, g_m.read(0xFF92));
+    g_m.keys.release(CocoKey::A);
+}
+
+void test_mux_change_does_not_scan_keyboard()
+{
+    g_m.write(0xFF90, 0x20);
+    g_m.write(0xFF92, GI_EI1);
+    g_m.read(0xFF92);
+    g_m.joy.axis[0] = 63;
+    g_m.joy.axis[1] = 0;
+    dacOut(uint8_t(10 << 2));
+    selectMux(false, false);
+    TEST_ASSERT_EQUAL_HEX8(0x80, g_m.read(0xFF00) & 0x80);
+    g_m.keys.press(CocoKey::A);
+    selectMux(true, false);
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF00) & 0x80);
+    TEST_ASSERT_EQUAL_UINT8(0, g_m.read(0xFF92));
+    g_m.keys.release(CocoKey::A);
+}
+
 void test_joystick_button_pulls_pa()
 {
     g_m.write(0xFF01, 0x34);
@@ -505,6 +573,9 @@ int main(int, char**)
     RUN_TEST(test_keyboard_scan_reaches_pia0);
     RUN_TEST(test_keyboard_edge_on_press_and_release);
     RUN_TEST(test_joystick_mux_and_comparator);
+    RUN_TEST(test_vbord_on_expected_line);
+    RUN_TEST(test_dac_write_does_not_scan_keyboard);
+    RUN_TEST(test_mux_change_does_not_scan_keyboard);
     RUN_TEST(test_joystick_button_pulls_pa);
     RUN_TEST(test_ram_size_sense_follows_pia0_pb6);
     RUN_TEST(test_reset_syncs_mux_and_dac);

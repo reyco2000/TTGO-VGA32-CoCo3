@@ -89,8 +89,8 @@ EMU_HOT void Coco3::refreshPia0Inputs()
     const uint8_t pb = uint8_t(pia0.pbOutput() | ~pia0.ddrB());
     const ScanResult scan = scanMatrix(keys, pa, pb, joy.buttons);
 
-    updateComparator();
-    pia0.setPaInput(uint8_t(scan.paIn | comparatorBit_));
+    pia0PaScan_ = scan.paIn;
+    refreshComparator();
     pia0.setPbInput(scan.pbIn);
     // MAME pia1_pb_r: RAMSZ, with more than 32K fitted, follows PIA0 PB6.
     pia1.setPbInput((pb & 0x40) ? 0x04 : 0x00);
@@ -101,27 +101,35 @@ EMU_HOT void Coco3::refreshPia0Inputs()
     }
 }
 
+// MAME pia0_pa7_w: the DAC and the mux only move the comparator, on top of the
+// PA buffer the last scan left.
+EMU_HOT void Coco3::refreshComparator()
+{
+    updateComparator();
+    pia0.setPaInput(uint8_t(pia0PaScan_ | comparatorBit_));
+}
+
 void Coco3::onPia0Port(void* self, uint8_t) { static_cast<Coco3*>(self)->refreshPia0Inputs(); }
 
 void Coco3::onPia0Ca2(void* self, bool level)
 {
     auto* m = static_cast<Coco3*>(self);
     m->muxAddr_ = uint8_t((m->muxAddr_ & 2) | (level ? 1 : 0));
-    m->refreshPia0Inputs();
+    m->refreshComparator();
 }
 
 void Coco3::onPia0Cb2(void* self, bool level)
 {
     auto* m = static_cast<Coco3*>(self);
     m->muxAddr_ = uint8_t((m->muxAddr_ & 1) | (level ? 2 : 0));
-    m->refreshPia0Inputs();
+    m->refreshComparator();
 }
 
 void Coco3::onPia1Pa(void* self, uint8_t v)
 {
     auto* m = static_cast<Coco3*>(self);
     m->dac_ = uint8_t(v >> 2);
-    m->refreshPia0Inputs();
+    m->refreshComparator();
 }
 
 void Coco3::onPia1Pb(void* self, uint8_t v) { static_cast<Coco3*>(self)->singleBit_ = v & 0x02; }
@@ -191,7 +199,15 @@ EMU_HOT void Coco3::runFrame()
             total += uint32_t(used);
         }
 
-        gime.lineTick(true, line == gime.vblankStartLine());
+        // MAME records the line on HS rising, then steps to the next one.
+        if (line < kVisibleLines) {
+            const uint8_t vdgBits = pia1.pbLatch();
+            gime.recordLine(line, video.backLines()[line], vdgBits);
+            gime.advanceVideoLine(vdgBits);
+        }
+
+        // The bottom border starts on the next line (MAME enter_bottom_border).
+        gime.lineTick(true, line + 1 == gime.vblankStartLine());
         pia0.setCa1(false);
         pia0.setCa1(true);
         if (line == kFsFallLine) pia0.setCb1(false);
@@ -201,6 +217,8 @@ EMU_HOT void Coco3::runFrame()
         syncIrqLines();
         pushSample();
     }
+    gime.newFrame();
+    video.publish();
     cpuCyclesLastFrame = total;
     frameCount++;
 }

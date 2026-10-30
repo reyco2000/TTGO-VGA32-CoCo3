@@ -14,6 +14,11 @@ void Gime::reset()
     sam_ = 0;
     irq_ = firq_ = 0;
     blink_ = false;
+    legacy_ = false;            // as MAME device_reset; the next frame latches FF90
+    videoPos_ = 0;
+    lineInRow_ = 0;
+    zoneLine_ = 0;
+    zone_ = kTopBorder;
     remap();
     reloadTimer();
 }
@@ -155,6 +160,108 @@ int Gime::vblankStartLine() const
     case 0x20: return 23 + 200;
     case 0x60: return 8 + 225;
     default:   return -1;
+    }
+}
+
+// --------------------------------------------------------------------------
+//  Video position
+// --------------------------------------------------------------------------
+
+uint32_t Gime::videoBase() const
+{
+    // get_video_base(): legacy video adds the SAM offset and masks the GIME's.
+    const uint32_t hi = uint32_t(regs_[0xD] & (legacy_ ? 0xE0 : 0xFF)) << 11;
+    const uint32_t lo = uint32_t(regs_[0xE] & (legacy_ ? 0x3F : 0xFF)) << 3;
+    return (legacy_ ? samVideoOffset() : 0u) + (hi | lo);
+}
+
+EMU_HOT uint16_t Gime::linesPerRow(uint8_t vdgBits) const
+{
+    if (legacy_) {
+        if (vdgBits & 0x80) {
+            static const uint8_t graphic[8] = {3, 3, 3, 2, 2, 1, 1, 1};
+            return graphic[samVdgMode()];
+        }
+        static const uint8_t alpha[16] = {11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 4, 3, 2, 1, 12};
+        return alpha[regs_[0xC] & 0x0F];
+    }
+    static const uint16_t gime[8] = {1, 1, 2, 8, 9, 10, 11, 0xFFFF};
+    return gime[regs_[8] & 0x07];
+}
+
+EMU_HOT uint32_t Gime::rowPitch(uint8_t vdgBits) const
+{
+    // What record_full_body_scanline() consumes, whatever gets rendered.
+    if (legacy_) {
+        const uint8_t gm = (vdgBits >> 4) & 7;
+        const bool sized = (vdgBits & 0x80) && (gm == 0 || ((gm & 1) && gm != 7));
+        return (sized && (samVdgMode() & 1)) ? 16 : 32;
+    }
+    if (regs_[0xF] & 0x80) return 256;
+    if (regs_[8] & 0x80) {
+        static const uint8_t bytes[8] = {16, 20, 32, 40, 64, 80, 128, 160};
+        return bytes[(regs_[9] >> 2) & 7];
+    }
+    static const uint8_t cols[4] = {32, 40, 64, 80};
+    const uint32_t c = cols[((regs_[9] >> 3) & 2) | ((regs_[9] >> 2) & 1)];
+    return (regs_[9] & 1) ? c * 2 : c;
+}
+
+EMU_HOT uint8_t Gime::borderColor(uint8_t vdgBits) const
+{
+    // update_border()
+    if (!legacy_) return regs_[0xA] & 0x3F;
+    const bool css = vdgBits & 0x08;
+    if (vdgBits & 0x80) return css ? 0x3F : 0x12;
+    if ((vdgBits & 0x40) && !(vdgBits & 0x20)) return css ? 0x26 : 0x12;
+    return 0x00;
+}
+
+void Gime::newFrame()
+{
+    legacy_ = regs_[0] & 0x80;
+    videoPos_ = videoBase();
+    lineInRow_ = legacy_ ? 0 : regs_[0xC] & 0x0F;
+    if (!legacy_ && lineInRow_ >= linesPerRow(0)) lineInRow_ = 0;
+    zone_ = kTopBorder;
+    zoneLine_ = 0;
+}
+
+// The zone comes from the state advanceVideoLine() keeps, so `line` goes unused.
+EMU_HOT void Gime::recordLine(int, LineState& out, uint8_t vdgBits) const
+{
+    out.addr = videoPos_;
+    out.ff98 = regs_[8];
+    out.ff99 = regs_[9];
+    out.ff9a = borderColor(vdgBits);
+    out.ff9f = regs_[0xF];
+    out.rowInChar = uint8_t(lineInRow_);
+    out.vdgMode = uint8_t((vdgBits & 0xF8) | samVdgMode());
+    out.cocoCompat = legacy_;
+    out.border = zone_ != kBody;
+    out.blink = blink_;
+    memcpy(out.palette, palette_, sizeof out.palette);
+}
+
+EMU_HOT void Gime::advanceVideoLine(uint8_t vdgBits)
+{
+    if (zone_ == kBody && ++lineInRow_ >= linesPerRow(vdgBits)) {
+        lineInRow_ = 0;
+        videoPos_ += rowPitch(vdgBits);
+    }
+    zoneLine_++;
+    // set_geometry() is live: FF99 applies from this line on. A top border of
+    // the zero/infinite setting never ends (update_geometry), nor does its body.
+    const uint8_t geometry = regs_[9] & 0x60;
+    if (geometry == 0x40) return;
+    const uint16_t top = geometry == 0x00 ? 25 : geometry == 0x20 ? 23 : 8;
+    const uint16_t body = geometry == 0x00 ? 192 : geometry == 0x20 ? 200 : 225;
+    if (zone_ == kTopBorder && zoneLine_ >= top) {
+        zone_ = kBody;
+        zoneLine_ = 0;
+    } else if (zone_ == kBody && zoneLine_ >= body) {
+        zone_ = kBottomBorder;
+        zoneLine_ = 0;
     }
 }
 

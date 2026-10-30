@@ -5,6 +5,7 @@
 #include <cstdint>
 #include "emu/config.h"
 #include "emu/memory.h"
+#include "emu/video_state.h"
 
 namespace emu {
 
@@ -46,6 +47,15 @@ public:
     // selects the zero/infinite setting, which never reaches a bottom border.
     int vblankStartLine() const;
 
+    // Video position. MAME gime.cpp new_frame(), record_full_body_scanline() and
+    // mc6847.cpp next_scanline(), with line 0 the first top border line. vdgBits
+    // is what the machine last latched at $FF22 (MAME pia_write). The machine
+    // calls, per visible line, recordLine then advanceVideoLine, then newFrame
+    // once at the end of the frame.
+    void newFrame();
+    EMU_HOT void recordLine(int line, LineState& out, uint8_t vdgBits) const;
+    EMU_HOT void advanceVideoLine(uint8_t vdgBits);
+
     // What undriven bits read as. MAME derives it from the CPU's opcode fetch
     // (coco_state::floating_bus_read), so the machine supplies it.
     void setFloatingBus(uint8_t v) { floating_ = v; }
@@ -58,6 +68,10 @@ private:
     void risingEdge(uint8_t source);
     void reloadTimer();
     void timerExpired();
+    uint32_t videoBase() const;
+    EMU_HOT uint16_t linesPerRow(uint8_t vdgBits) const;
+    EMU_HOT uint32_t rowPitch(uint8_t vdgBits) const;
+    EMU_HOT uint8_t borderColor(uint8_t vdgBits) const;
 
     Memory&  mem_;
     uint8_t  regs_[16] = {};
@@ -70,6 +84,13 @@ private:
     bool     blink_ = false;
     uint16_t timerValue_ = 0;   // count latched by the last reload; 0 = stopped
     int32_t  timerLeft_ = 0;    // half-ticks until expiry
+
+    enum VideoZone : uint8_t { kTopBorder, kBody, kBottomBorder };
+    uint32_t videoPos_ = 0;     // start of the current row
+    uint16_t lineInRow_ = 0;
+    uint16_t zoneLine_ = 0;     // lines since the zone began
+    VideoZone zone_ = kTopBorder;
+    bool     legacy_ = false;   // FF90 bit7 set: VDG compatible. Latched per frame.
 };
 
 } // namespace emu
