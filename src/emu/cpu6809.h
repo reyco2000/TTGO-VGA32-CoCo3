@@ -44,41 +44,100 @@ public:
     Cpu6809(const Cpu6809&) = delete;
     Cpu6809& operator=(const Cpu6809&) = delete;
 
-    // PC = [FFFE], CC |= I|F, DP = 0, NMI disarmed until S is loaded.
+    // PC = [FFFE], CC |= I|F, DP = 0, NMI disarmed until S is loaded,
+    // pending NMI and CWAI/SYNC waits dropped. IRQ/FIRQ/HALT are input lines
+    // and keep their level.
     void reset()
     {
         r.dp = 0;
         r.cc |= CC_I | CC_F;
         nmiArmed_ = false;
-        nmiPending_ = false;
+        pend_ &= uint8_t(~(P_NMI | P_CWAI | P_SYNC));
         r.pc = rd16(0xFFFE);
     }
 
-    // Executes whole instructions until at least `cycles` cycles are spent.
-    // Returns the cycles used (>= cycles; always at least one instruction).
+    // Executes until at least `cycles` cycles are spent and returns the cycles
+    // used. Interrupts are sampled before every instruction. Each loop step is
+    // either one instruction or one interrupt entry, so run(1) does exactly
+    // one of those. While halted or waiting in CWAI/SYNC, the rest of the
+    // budget is consumed and run() returns.
     EMU_HOT CPU6809_INLINE int run(int cycles)
     {
         int used = 0;
         do {
-            // Task 4: HALT / NMI / FIRQ / IRQ servicing goes here.
+            if (__builtin_expect(pend_ != 0, 0)) {
+                const int s = service(used, cycles);
+                if (s > 0) continue;        // interrupt entered
+                if (s < 0) break;           // halted / waiting: budget consumed
+            }
             used += step();
         } while (used < cycles);
         return used;
     }
 
-    // Interrupt inputs: state is latched here; servicing is Task 4.
-    void setIrq(bool level) { irqLine_ = level; }
-    void setFirq(bool level) { firqLine_ = level; }
-    void pulseNmi() { if (nmiArmed_) nmiPending_ = true; }
-    void setHalt(bool level) { halt_ = level; }
+    // Input lines. IRQ/FIRQ/HALT are level-sensitive; NMI is an edge and is
+    // ignored until S has been loaded (LDS, LEAS, TFR/EXG to S), as in MAME.
+    void setIrq(bool level) { pend_ = level ? uint8_t(pend_ | P_IRQ) : uint8_t(pend_ & ~P_IRQ); }
+    void setFirq(bool level) { pend_ = level ? uint8_t(pend_ | P_FIRQ) : uint8_t(pend_ & ~P_FIRQ); }
+    void pulseNmi() { if (nmiArmed_) pend_ |= P_NMI; }
+    void setHalt(bool level) { pend_ = level ? uint8_t(pend_ | P_HALT) : uint8_t(pend_ & ~P_HALT); }
     bool nmiArmed() const { return nmiArmed_; }
 
     Regs6809 r;
 
 private:
+    // pend_: every condition that needs attention before the next opcode, so
+    // the hot loop tests a single byte.
+    enum : uint8_t { P_IRQ = 1, P_FIRQ = 2, P_NMI = 4, P_HALT = 8, P_CWAI = 0x10, P_SYNC = 0x20 };
+    enum { kIrqCycles = 19, kFirqCycles = 10, kNmiCycles = 19, kSyncWakeCycles = 1 };
+
     Bus&      bus_;
     uint16_t* idx_[4];
-    bool      irqLine_ = false, firqLine_ = false, nmiPending_ = false, nmiArmed_ = false, halt_ = false;
+    uint8_t   pend_ = 0;
+    bool      nmiArmed_ = false;
+
+    // Slow path of run(): HALT, CWAI/SYNC waits, NMI/FIRQ/IRQ entry
+    // (MAME m6809.lst MAIN / base6x09.lst NMI, FIRQ, IRQ, CWAI, SYNC).
+    // Returns 1 if an interrupt was entered, 0 to execute the next opcode,
+    // -1 if the CPU is halted or waiting (budget consumed).
+    CPU6809_INLINE int service(int& used, int cycles)
+    {
+        const uint8_t p = pend_;
+        if (p & P_HALT) goto idle;
+        if (p & P_SYNC) {                   // any request line ends SYNC, masked or not
+            if (!(p & (P_IRQ | P_FIRQ | P_NMI))) goto idle;
+            pend_ &= uint8_t(~P_SYNC);
+            used += kSyncWakeCycles;
+        }
+        {
+            uint16_t vec;
+            if (p & P_NMI) vec = 0xFFFC;
+            else if ((p & P_FIRQ) && !(r.cc & CC_F)) vec = 0xFFF6;
+            else if ((p & P_IRQ) && !(r.cc & CC_I)) vec = 0xFFF8;
+            else if (p & P_CWAI) goto idle;
+            else return 0;
+            pend_ &= uint8_t(~P_NMI);
+            if (p & P_CWAI) {               // state already stacked by CWAI (its 20 cycles include the vector)
+                pend_ &= uint8_t(~P_CWAI);
+                r.cc |= uint8_t(CC_I | (vec != 0xFFF8 ? CC_F : 0));
+                r.pc = rd16(vec);
+            } else if (vec == 0xFFF6) {     // FIRQ: PC and CC only, E clear
+                r.cc &= uint8_t(~CC_E);
+                push16(r.pc);
+                push8(r.cc);
+                r.cc |= CC_I | CC_F;
+                r.pc = rd16(vec);
+                used += kFirqCycles;
+            } else {                        // NMI / IRQ: entire state, E set
+                pushEntireAndVector(vec, CC_E, vec == 0xFFFC ? uint8_t(CC_I | CC_F) : uint8_t(CC_I));
+                used += kIrqCycles;         // == kNmiCycles
+            }
+            return 1;
+        }
+    idle:
+        if (used < cycles) used = cycles;
+        return -1;
+    }
 
     // ---- bus -------------------------------------------------------------
     CPU6809_INLINE uint8_t  rd(uint16_t a) { return bus_.read(a); }
@@ -89,6 +148,42 @@ private:
     CPU6809_INLINE uint16_t fetch16() { uint16_t v = rd16(r.pc); r.pc += 2; return v; }
     CPU6809_INLINE void     push8(uint8_t v) { wr(--r.s, v); }
     CPU6809_INLINE void     push16(uint16_t v) { push8(uint8_t(v)); push8(uint8_t(v >> 8)); }
+
+    // ---- TFR / EXG register access (MAME m6809.cpp) -----------------------
+    // 8-bit sources read as $FF:r, except CC/DP which read as r:r when the
+    // 16-bit view is "816" (TFR, and EXG with an 8-bit first operand).
+    CPU6809_INLINE uint16_t tfrRead(uint8_t n, bool ccdpDup) const
+    {
+        switch (n & 0x0F) {
+        case 0: return r.d;
+        case 1: return r.x;
+        case 2: return r.y;
+        case 3: return r.u;
+        case 4: return r.s;
+        case 5: return r.pc;
+        case 8: return uint16_t(0xFF00 | r.a);
+        case 9: return uint16_t(0xFF00 | r.b);
+        case 10: return uint16_t((ccdpDup ? r.cc << 8 : 0xFF00) | r.cc);
+        case 11: return uint16_t((ccdpDup ? r.dp << 8 : 0xFF00) | r.dp);
+        default: return 0xFFFF;
+        }
+    }
+    CPU6809_INLINE void tfrWrite(uint8_t n, uint16_t v)
+    {
+        switch (n & 0x0F) {
+        case 0: r.d = v; break;
+        case 1: r.x = v; break;
+        case 2: r.y = v; break;
+        case 3: r.u = v; break;
+        case 4: r.s = v; nmiArmed_ = true; break;
+        case 5: r.pc = v; break;
+        case 8: r.a = uint8_t(v); break;
+        case 9: r.b = uint8_t(v); break;
+        case 10: r.cc = uint8_t(v); break;
+        case 11: r.dp = uint8_t(v); break;
+        default: break;
+        }
+    }
 
     // ---- effective addresses --------------------------------------------
     CPU6809_INLINE uint16_t eaDir() { return uint16_t((r.dp << 8) | fetch()); }
@@ -127,6 +222,18 @@ private:
     // ---- flags / ALU (semantics of MAME base6x09.lst) -------------------
     static CPU6809_INLINE uint8_t nz8(uint8_t v) { return uint8_t(((v & 0x80) >> 4) | (v ? 0 : CC_Z)); }
     static CPU6809_INLINE uint8_t nz16(uint16_t v) { return uint8_t(((v & 0x8000) >> 12) | (v ? 0 : CC_Z)); }
+
+    CPU6809_INLINE void daa()   // MAME m6809inl.h daa(): N,Z set, V cleared, C only ever set
+    {
+        const uint8_t msn = r.a & 0xF0, lsn = r.a & 0x0F;
+        unsigned cf = 0;
+        if (lsn > 0x09 || (r.cc & CC_H)) cf |= 0x06;
+        if (msn > 0x80 && lsn > 0x09) cf |= 0x60;
+        if (msn > 0x90 || (r.cc & CC_C)) cf |= 0x60;
+        const unsigned t = r.a + cf;
+        r.a = uint8_t(t);
+        r.cc = uint8_t((r.cc & ~(CC_N | CC_Z | CC_V)) | nz8(r.a) | ((t >> 8) & CC_C));
+    }
 
     CPU6809_INLINE uint8_t ld8(uint8_t v)
     {
@@ -370,6 +477,8 @@ private:
         uint16_t iea = 0;                       // indexed EA, valid when the table flags kIdxFlag
         uint16_t swiVec = 0;                    // shared SWI-family tail
         uint8_t  swiBefore = 0, swiAfter = 0;
+        uint16_t* sp;                           // shared PSH/PUL tail: stack register
+        uint8_t  mask;                          // and register mask
         uint8_t  t;
         uint8_t  op = fetch();
     dispatch0:
@@ -437,6 +546,22 @@ private:
         }
 
         case 0x12: case 0x1B: break;                                            // NOP
+        case 0x13: pend_ |= P_SYNC; break;                                      // SYNC: wait in run()
+        case 0x17: { const uint16_t o = fetch16(); push16(r.pc); r.pc = uint16_t(r.pc + o); break; }   // LBSR
+        case 0x19: daa(); break;
+        case 0x1D:                                                              // SEX: N,Z only
+            r.a = uint8_t(-(r.b >> 7));
+            r.cc = uint8_t((r.cc & ~(CC_N | CC_Z)) | nz16(r.d));
+            break;
+        case 0x1E: {                                                            // EXG
+            const uint8_t pb = fetch();
+            const bool dup = pb & 0x80;
+            const uint16_t v1 = tfrRead(pb >> 4, dup), v2 = tfrRead(pb, dup);
+            tfrWrite(pb, v1);
+            tfrWrite(pb >> 4, v2);
+            break;
+        }
+        case 0x1F: { const uint8_t pb = fetch(); tfrWrite(pb, tfrRead(pb >> 4, true)); break; }   // TFR
         case 0x14: case 0x15: case 0xCD: r.pc--; break;                         // FREERUN: spin until reset
         case 0x16: { const uint16_t o = fetch16(); r.pc = uint16_t(r.pc + o); break; }   // LBRA
         case 0x18: {                                                            // X18 (undocumented, MAME)
@@ -458,6 +583,30 @@ private:
         case 0x31: r.y = iea; r.cc = uint8_t((r.cc & ~CC_Z) | (iea ? 0 : CC_Z)); break;   // LEAY
         case 0x32: r.s = iea; nmiArmed_ = true; break;                                    // LEAS
         case 0x33: r.u = iea; break;                                                      // LEAU
+        case 0x34: sp = &r.s; mask = fetch(); goto push;                        // PSHS
+        case 0x35: sp = &r.s; mask = fetch(); goto pull;                        // PULS
+        case 0x36: sp = &r.u; mask = fetch(); goto push;                        // PSHU
+        case 0x37: sp = &r.u; mask = fetch(); goto pull;                        // PULU
+        case 0x39: sp = &r.s; mask = 0x80; c -= 2; goto pull;                   // RTS = PULS PC (5 cycles)
+        case 0x3A: r.x = uint16_t(r.x + r.b); break;                            // ABX
+        case 0x3B:                                                              // RTI
+            r.cc = rd(r.s++);
+            sp = &r.s;
+            mask = (r.cc & CC_E) ? 0xFE : 0x80;                                // entire adds 9 via per-byte cost
+            c -= 2;                                                             // table counts the PC pull
+            goto pull;
+        case 0x3C:                                                              // CWAI: push entire state, wait
+            r.cc &= fetch();
+            r.cc |= CC_E;
+            push16(r.pc); push16(r.u); push16(r.y); push16(r.x);
+            push8(r.dp); push8(r.b); push8(r.a); push8(r.cc);
+            pend_ |= P_CWAI;
+            break;
+        case 0x3D: {                                                            // MUL: Z, C = bit 7 of B
+            r.d = uint16_t(r.a * r.b);
+            r.cc = uint8_t((r.cc & ~(CC_Z | CC_C)) | (r.d ? 0 : CC_Z) | ((r.b >> 7) & CC_C));
+            break;
+        }
 
         case 0x3E: swiVec = 0xFFFE; goto swi;                                   // XRES (undocumented)
         case 0x3F: swiVec = 0xFFFA; swiBefore = CC_E; swiAfter = CC_I | CC_F; goto swi;   // SWI
@@ -467,11 +616,15 @@ private:
         case 0x83: r.d = sub16(r.d, fetch16()); break;                          // SUBD #
         case 0x87: xst8(r.a); break;
         case 0x8C: sub16(r.x, fetch16()); break;                                // CMPX #
+        case 0x8D: { const int8_t o = int8_t(fetch()); push16(r.pc); r.pc = uint16_t(r.pc + o); break; }   // BSR
         case 0x8E: r.x = ld16(fetch16()); break;                                // LDX #
         case 0x8F: xst16(r.x); break;
         CPU6809_MEM_A(0x90, eaDir())
         CPU6809_MEM_A(0xA0, iea)
         CPU6809_MEM_A(0xB0, eaExt())
+        case 0x9D: { const uint16_t ea = eaDir(); push16(r.pc); r.pc = ea; break; }   // JSR
+        case 0xAD: push16(r.pc); r.pc = iea; break;
+        case 0xBD: { const uint16_t ea = eaExt(); push16(r.pc); r.pc = ea; break; }
 
         // Immediate, B side
         CPU6809_ALU8(0xC0, r.b, fetch())
@@ -484,15 +637,39 @@ private:
         CPU6809_MEM_B(0xE0, iea)
         CPU6809_MEM_B(0xF0, eaExt())
 
-        // Task 4: $13 SYNC, $17 LBSR, $19 DAA, $1D SEX, $1E EXG, $1F TFR,
-        // $34-$37 PSH/PUL, $39 RTS, $3A ABX, $3B RTI, $3C CWAI, $3D MUL,
-        // $8D BSR, $9D/$AD/$BD JSR. Until then they consume table cycles only.
         default: break;
         }
         return c;
     swi:
         pushEntireAndVector(swiVec, swiBefore, swiAfter);
         return c;
+
+    // PSH/PUL (MAME m6809.lst PUSH_REGISTERS / PULL_REGISTERS): +1 cycle per
+    // byte. Bit 6 is the other stack pointer (U for S, S for U).
+    push: {
+        uint16_t& S = *sp;
+        if (mask & 0x80) { wr(--S, uint8_t(r.pc)); wr(--S, uint8_t(r.pc >> 8)); c += 2; }
+        if (mask & 0x40) { const uint16_t o = sp == &r.s ? r.u : r.s; wr(--S, uint8_t(o)); wr(--S, uint8_t(o >> 8)); c += 2; }
+        if (mask & 0x20) { wr(--S, uint8_t(r.y)); wr(--S, uint8_t(r.y >> 8)); c += 2; }
+        if (mask & 0x10) { wr(--S, uint8_t(r.x)); wr(--S, uint8_t(r.x >> 8)); c += 2; }
+        if (mask & 0x08) { wr(--S, r.dp); c += 1; }
+        if (mask & 0x04) { wr(--S, r.b); c += 1; }
+        if (mask & 0x02) { wr(--S, r.a); c += 1; }
+        if (mask & 0x01) { wr(--S, r.cc); c += 1; }
+        return c;
+    }
+    pull: {
+        uint16_t& S = *sp;
+        if (mask & 0x01) { r.cc = rd(S++); c += 1; }
+        if (mask & 0x02) { r.a = rd(S++); c += 1; }
+        if (mask & 0x04) { r.b = rd(S++); c += 1; }
+        if (mask & 0x08) { r.dp = rd(S++); c += 1; }
+        if (mask & 0x10) { r.x = rd16(S); S += 2; c += 2; }
+        if (mask & 0x20) { r.y = rd16(S); S += 2; c += 2; }
+        if (mask & 0x40) { uint16_t& o = sp == &r.s ? r.u : r.s; const uint16_t v = rd16(S); S += 2; o = v; c += 2; }
+        if (mask & 0x80) { r.pc = rd16(S); S += 2; c += 2; }
+        return c;
+    }
     }
 
 #undef CPU6809_RMW

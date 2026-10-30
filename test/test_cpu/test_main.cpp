@@ -9,8 +9,9 @@ using namespace emu;
 
 struct FlatBus {
     uint8_t m[65536];
+    void (*hook)(uint16_t, uint8_t);   // optional write hook (tests raise IRQ from the bus)
     uint8_t read(uint16_t a) { return m[a]; }
-    void write(uint16_t a, uint8_t v) { m[a] = v; }
+    void write(uint16_t a, uint8_t v) { m[a] = v; if (hook) hook(a, v); }
 };
 
 static FlatBus g_bus;
@@ -32,6 +33,10 @@ static int exec(std::initializer_list<uint8_t> code)
 void setUp()
 {
     memset(g_bus.m, 0, sizeof g_bus.m);
+    g_bus.hook = nullptr;
+    g_cpu.setIrq(false);
+    g_cpu.setFirq(false);
+    g_cpu.setHalt(false);
     g_bus.m[0xFFFE] = 0x10;
     g_bus.m[0xFFFF] = 0x00;
     g_cpu.reset();
@@ -536,6 +541,422 @@ void test_run_budget()
     TEST_ASSERT_EQUAL_HEX16(0x1003, g_cpu.r.pc);
 }
 
+// ---- Task 4: stack, transfer, special ops, interrupts ----------------------
+
+static void setRegs()
+{
+    g_cpu.r.a = 0x0A; g_cpu.r.b = 0x0B; g_cpu.r.dp = 0x0D;
+    g_cpu.r.x = 0x1111; g_cpu.r.y = 0x2222; g_cpu.r.u = 0x3333;
+}
+
+void test_pshs_puls_order()
+{
+    setRegs();
+    g_cpu.r.cc = CC_N | CC_C;
+    TEST_ASSERT_EQUAL_INT(5 + 12, exec({0x34, 0xFF}));                  // PSHS all
+    TEST_ASSERT_EQUAL_HEX16(0x1002, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX16(0x8000 - 12, g_cpu.r.s);
+    const uint8_t expect[12] = {CC_N | CC_C, 0x0A, 0x0B, 0x0D, 0x11, 0x11, 0x22, 0x22, 0x33, 0x33, 0x10, 0x02};
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expect, &g_bus.m[0x8000 - 12], 12);
+
+    // PULS everything except PC, then check restore; PC pulled last
+    g_cpu.r.d = 0; g_cpu.r.dp = 0; g_cpu.r.x = 0; g_cpu.r.y = 0; g_cpu.r.u = 0; g_cpu.r.cc = 0;
+    load(0x2000, {0x35, 0xFF});
+    g_cpu.r.pc = 0x2000;
+    TEST_ASSERT_EQUAL_INT(5 + 12, g_cpu.run(1));
+    TEST_ASSERT_EQUAL_HEX16(0x1002, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX16(0x8000, g_cpu.r.s);
+    TEST_ASSERT_EQUAL_HEX8(CC_N | CC_C, g_cpu.r.cc);
+    TEST_ASSERT_EQUAL_HEX8(0x0A, g_cpu.r.a);
+    TEST_ASSERT_EQUAL_HEX8(0x0B, g_cpu.r.b);
+    TEST_ASSERT_EQUAL_HEX8(0x0D, g_cpu.r.dp);
+    TEST_ASSERT_EQUAL_HEX16(0x1111, g_cpu.r.x);
+    TEST_ASSERT_EQUAL_HEX16(0x2222, g_cpu.r.y);
+    TEST_ASSERT_EQUAL_HEX16(0x3333, g_cpu.r.u);
+
+    // PSHU pushes S in the "other stack" slot; PULU restores it
+    g_cpu.r.u = 0x6000; g_cpu.r.s = 0x7ABC;
+    TEST_ASSERT_EQUAL_INT(5 + 3, exec({0x36, 0x42}));                   // PSHU S,A
+    TEST_ASSERT_EQUAL_HEX16(0x6000 - 3, g_cpu.r.u);
+    const uint8_t expu[3] = {0x0A, 0x7A, 0xBC};
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expu, &g_bus.m[0x6000 - 3], 3);
+    g_cpu.r.s = 0; g_cpu.r.a = 0;
+    TEST_ASSERT_EQUAL_INT(5 + 3, exec({0x37, 0x42}));                   // PULU S,A
+    TEST_ASSERT_EQUAL_HEX16(0x7ABC, g_cpu.r.s);
+    TEST_ASSERT_EQUAL_HEX8(0x0A, g_cpu.r.a);
+    TEST_ASSERT_EQUAL_HEX16(0x6000, g_cpu.r.u);
+}
+
+void test_tfr_exg()
+{
+    g_cpu.r.a = 0x42;
+    TEST_ASSERT_EQUAL_INT(6, exec({0x1F, 0x8B}));                       // TFR A,DP
+    TEST_ASSERT_EQUAL_HEX8(0x42, g_cpu.r.dp);
+    TEST_ASSERT_EQUAL_HEX16(0x1002, g_cpu.r.pc);
+
+    g_cpu.r.x = 0x1234; g_cpu.r.y = 0x5678;
+    TEST_ASSERT_EQUAL_INT(8, exec({0x1E, 0x12}));                       // EXG X,Y
+    TEST_ASSERT_EQUAL_HEX16(0x5678, g_cpu.r.x);
+    TEST_ASSERT_EQUAL_HEX16(0x1234, g_cpu.r.y);
+
+    g_cpu.r.b = 0x34;
+    exec({0x1F, 0x91});                                                 // TFR B,X -> $FF34
+    TEST_ASSERT_EQUAL_HEX16(0xFF34, g_cpu.r.x);
+    g_cpu.r.cc = 0x05;
+    exec({0x1F, 0xA2});                                                 // TFR CC,Y -> $0505
+    TEST_ASSERT_EQUAL_HEX16(0x0505, g_cpu.r.y);
+    g_cpu.r.u = 0xBEEF;
+    exec({0x1F, 0x38});                                                 // TFR U,A -> low byte
+    TEST_ASSERT_EQUAL_HEX8(0xEF, g_cpu.r.a);
+    exec({0x1F, 0x61});                                                 // invalid source -> $FFFF
+    TEST_ASSERT_EQUAL_HEX16(0xFFFF, g_cpu.r.x);
+
+    // EXG 16,8: X <- $FF:A, A <- low(X)
+    g_cpu.r.x = 0x1234; g_cpu.r.a = 0x56;
+    exec({0x1E, 0x18});
+    TEST_ASSERT_EQUAL_HEX16(0xFF56, g_cpu.r.x);
+    TEST_ASSERT_EQUAL_HEX8(0x34, g_cpu.r.a);
+    // EXG CC,X (8 first): X <- CC:CC
+    g_cpu.r.x = 0x1234; g_cpu.r.cc = 0x03;
+    exec({0x1E, 0xA1});
+    TEST_ASSERT_EQUAL_HEX16(0x0303, g_cpu.r.x);
+    TEST_ASSERT_EQUAL_HEX8(0x34, g_cpu.r.cc);
+    // EXG X,CC (16 first): X <- $FF:CC
+    g_cpu.r.x = 0x1234; g_cpu.r.cc = 0x03;
+    exec({0x1E, 0x1A});
+    TEST_ASSERT_EQUAL_HEX16(0xFF03, g_cpu.r.x);
+    TEST_ASSERT_EQUAL_HEX8(0x34, g_cpu.r.cc);
+    // EXG A,B
+    g_cpu.r.a = 1; g_cpu.r.b = 2;
+    exec({0x1E, 0x89});
+    TEST_ASSERT_EQUAL_HEX8(2, g_cpu.r.a);
+    TEST_ASSERT_EQUAL_HEX8(1, g_cpu.r.b);
+
+    // TFR X,S arms NMI
+    g_cpu.reset(); g_cpu.r.x = 0x7000;
+    TEST_ASSERT_FALSE(g_cpu.nmiArmed());
+    exec({0x1F, 0x14});
+    TEST_ASSERT_EQUAL_HEX16(0x7000, g_cpu.r.s);
+    TEST_ASSERT_TRUE(g_cpu.nmiArmed());
+    // TFR X,PC jumps
+    g_cpu.r.x = 0x3000;
+    exec({0x1F, 0x15});
+    TEST_ASSERT_EQUAL_HEX16(0x3000, g_cpu.r.pc);
+}
+
+void test_mul_daa_sex_abx()
+{
+    g_cpu.r.a = 0xFF; g_cpu.r.b = 0xFF;
+    TEST_ASSERT_EQUAL_INT(11, exec({0x3D}));                            // MUL
+    TEST_ASSERT_EQUAL_HEX16(0xFE01, g_cpu.r.d);
+    TEST_ASSERT_FALSE(g_cpu.r.cc & CC_C);                               // bit 7 of B ($01) = 0
+    TEST_ASSERT_FALSE(g_cpu.r.cc & CC_Z);
+    g_cpu.r.a = 0x0C; g_cpu.r.b = 0x0C;
+    exec({0x3D});                                                       // $90: C = bit7 of B
+    TEST_ASSERT_EQUAL_HEX16(0x0090, g_cpu.r.d);
+    TEST_ASSERT_TRUE(g_cpu.r.cc & CC_C);
+    g_cpu.r.a = 0; g_cpu.r.b = 0x55;
+    exec({0x3D});
+    TEST_ASSERT_TRUE(g_cpu.r.cc & CC_Z);
+
+    g_cpu.r.cc = 0;
+    g_cpu.r.a = 0x19;
+    exec({0x8B, 0x28});                                                 // ADDA #$28 -> $41, H set
+    TEST_ASSERT_EQUAL_INT(2, exec({0x19}));                             // DAA
+    TEST_ASSERT_EQUAL_HEX8(0x47, g_cpu.r.a);
+    TEST_ASSERT_FALSE(g_cpu.r.cc & CC_C);
+    g_cpu.r.a = 0x99; g_cpu.r.cc = 0;
+    exec({0x8B, 0x01});                                                 // $9A
+    exec({0x19});                                                       // -> $00, C set
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_cpu.r.a);
+    TEST_ASSERT_TRUE(g_cpu.r.cc & CC_C);
+    TEST_ASSERT_TRUE(g_cpu.r.cc & CC_Z);
+
+    g_cpu.r.b = 0x80; g_cpu.r.a = 0; g_cpu.r.cc = CC_V;
+    TEST_ASSERT_EQUAL_INT(2, exec({0x1D}));                             // SEX
+    TEST_ASSERT_EQUAL_HEX16(0xFF80, g_cpu.r.d);
+    TEST_ASSERT_TRUE(g_cpu.r.cc & CC_N);
+    TEST_ASSERT_TRUE(g_cpu.r.cc & CC_V);                                // V untouched (MAME set_flags NZ)
+    g_cpu.r.b = 0x00; g_cpu.r.a = 0x12;
+    exec({0x1D});
+    TEST_ASSERT_EQUAL_HEX16(0x0000, g_cpu.r.d);
+    TEST_ASSERT_TRUE(g_cpu.r.cc & CC_Z);
+
+    g_cpu.r.x = 0x10F0; g_cpu.r.b = 0xFF; g_cpu.r.cc = 0;
+    TEST_ASSERT_EQUAL_INT(3, exec({0x3A}));                             // ABX (unsigned)
+    TEST_ASSERT_EQUAL_HEX16(0x11EF, g_cpu.r.x);
+    TEST_ASSERT_EQUAL_HEX8(0, g_cpu.r.cc);
+}
+
+void test_jsr_rts_bsr_lbsr()
+{
+    // JSR extended
+    TEST_ASSERT_EQUAL_INT(8, exec({0xBD, 0x30, 0x00}));
+    TEST_ASSERT_EQUAL_HEX16(0x3000, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX16(0x7FFE, g_cpu.r.s);
+    TEST_ASSERT_EQUAL_HEX8(0x10, g_bus.m[0x7FFE]);
+    TEST_ASSERT_EQUAL_HEX8(0x03, g_bus.m[0x7FFF]);
+    // RTS
+    load(0x3000, {0x39});
+    TEST_ASSERT_EQUAL_INT(5, g_cpu.run(1));
+    TEST_ASSERT_EQUAL_HEX16(0x1003, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX16(0x8000, g_cpu.r.s);
+
+    // JSR direct
+    g_cpu.r.dp = 0x20;
+    TEST_ASSERT_EQUAL_INT(7, exec({0x9D, 0x40}));
+    TEST_ASSERT_EQUAL_HEX16(0x2040, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX16(0x1002, uint16_t((g_bus.m[0x7FFE] << 8) | g_bus.m[0x7FFF]));
+    g_cpu.r.s = 0x8000;
+    // JSR indexed ,X
+    g_cpu.r.x = 0x4000;
+    TEST_ASSERT_EQUAL_INT(7, exec({0xAD, 0x84}));
+    TEST_ASSERT_EQUAL_HEX16(0x4000, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX16(0x1002, uint16_t((g_bus.m[0x7FFE] << 8) | g_bus.m[0x7FFF]));
+    g_cpu.r.s = 0x8000;
+
+    // BSR backward
+    TEST_ASSERT_EQUAL_INT(7, exec({0x8D, 0xFE}));
+    TEST_ASSERT_EQUAL_HEX16(0x1000, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX16(0x1002, uint16_t((g_bus.m[0x7FFE] << 8) | g_bus.m[0x7FFF]));
+    g_cpu.r.s = 0x8000;
+    // LBSR forward
+    TEST_ASSERT_EQUAL_INT(9, exec({0x17, 0x10, 0x00}));
+    TEST_ASSERT_EQUAL_HEX16(0x2003, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX16(0x1003, uint16_t((g_bus.m[0x7FFE] << 8) | g_bus.m[0x7FFF]));
+}
+
+void test_rti_entire_vs_fast()
+{
+    // Entire frame (E set): 15 cycles
+    const uint8_t frame[12] = {CC_E | CC_N, 0x0A, 0x0B, 0x0D, 0x11, 0x11, 0x22, 0x22, 0x33, 0x33, 0x45, 0x67};
+    for (int i = 0; i < 12; i++) g_bus.m[0x8000 - 12 + i] = frame[i];
+    g_cpu.r.s = 0x8000 - 12;
+    TEST_ASSERT_EQUAL_INT(15, exec({0x3B}));
+    TEST_ASSERT_EQUAL_HEX16(0x4567, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX16(0x8000, g_cpu.r.s);
+    TEST_ASSERT_EQUAL_HEX8(CC_E | CC_N, g_cpu.r.cc);
+    TEST_ASSERT_EQUAL_HEX8(0x0A, g_cpu.r.a);
+    TEST_ASSERT_EQUAL_HEX8(0x0B, g_cpu.r.b);
+    TEST_ASSERT_EQUAL_HEX8(0x0D, g_cpu.r.dp);
+    TEST_ASSERT_EQUAL_HEX16(0x1111, g_cpu.r.x);
+    TEST_ASSERT_EQUAL_HEX16(0x2222, g_cpu.r.y);
+    TEST_ASSERT_EQUAL_HEX16(0x3333, g_cpu.r.u);
+
+    // Fast frame (E clear): CC, PC only, 6 cycles
+    g_cpu.r.d = 0; g_cpu.r.x = 0;
+    load(0x8000 - 3, {CC_Z, 0x56, 0x78});
+    g_cpu.r.s = 0x8000 - 3;
+    TEST_ASSERT_EQUAL_INT(6, exec({0x3B}));
+    TEST_ASSERT_EQUAL_HEX16(0x5678, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX16(0x8000, g_cpu.r.s);
+    TEST_ASSERT_EQUAL_HEX8(CC_Z, g_cpu.r.cc);
+    TEST_ASSERT_EQUAL_HEX16(0, g_cpu.r.d);
+    TEST_ASSERT_EQUAL_HEX16(0, g_cpu.r.x);
+}
+
+void test_irq_masked_then_taken()
+{
+    load(0xFFF8, {0x50, 0x00});
+    setRegs();
+    load(0x1000, {0x12, 0x12, 0x1C, 0xEF, 0x12});    // NOP; NOP; ANDCC #$EF; NOP
+    g_cpu.r.pc = 0x1000;
+    g_cpu.r.cc = CC_I;
+    g_cpu.setIrq(true);
+    TEST_ASSERT_EQUAL_INT(2, g_cpu.run(1));          // masked: executes NOP
+    TEST_ASSERT_EQUAL_HEX16(0x1001, g_cpu.r.pc);
+    g_cpu.run(1);                                    // NOP
+    g_cpu.run(1);                                    // ANDCC clears I
+    TEST_ASSERT_EQUAL_HEX16(0x1004, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_INT(19, g_cpu.run(1));         // IRQ entry
+    TEST_ASSERT_EQUAL_HEX16(0x5000, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX16(0x8000 - 12, g_cpu.r.s);
+    const uint8_t expect[12] = {CC_E, 0x0A, 0x0B, 0x0D, 0x11, 0x11, 0x22, 0x22, 0x33, 0x33, 0x10, 0x04};
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expect, &g_bus.m[0x8000 - 12], 12);
+    TEST_ASSERT_EQUAL_HEX8(CC_E | CC_I, g_cpu.r.cc);
+    // still asserted but now masked: handler runs
+    load(0x5000, {0x12});
+    TEST_ASSERT_EQUAL_INT(2, g_cpu.run(1));
+    TEST_ASSERT_EQUAL_HEX16(0x5001, g_cpu.r.pc);
+}
+
+void test_firq_fast_stack()
+{
+    load(0xFFF6, {0x60, 0x00});
+    load(0x1000, {0x12});
+    g_cpu.r.pc = 0x1000;
+    g_cpu.r.cc = CC_E | CC_C;
+    g_cpu.setFirq(true);
+    TEST_ASSERT_EQUAL_INT(10, g_cpu.run(1));
+    TEST_ASSERT_EQUAL_HEX16(0x6000, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX16(0x8000 - 3, g_cpu.r.s);
+    const uint8_t expect[3] = {CC_C, 0x10, 0x00};
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expect, &g_bus.m[0x8000 - 3], 3);
+    TEST_ASSERT_EQUAL_HEX8(CC_I | CC_F | CC_C, g_cpu.r.cc);
+
+    // FIRQ has priority over IRQ; F masks FIRQ but not IRQ
+    g_cpu.setIrq(true);
+    load(0xFFF8, {0x70, 0x00});
+    g_cpu.r.s = 0x8000; g_cpu.r.pc = 0x1000; g_cpu.r.cc = 0;
+    g_cpu.run(1);
+    TEST_ASSERT_EQUAL_HEX16(0x6000, g_cpu.r.pc);
+    g_cpu.r.s = 0x8000; g_cpu.r.pc = 0x1000; g_cpu.r.cc = CC_F;
+    g_cpu.run(1);
+    TEST_ASSERT_EQUAL_HEX16(0x7000, g_cpu.r.pc);
+}
+
+void test_nmi_needs_lds()
+{
+    load(0xFFFC, {0x70, 0x00});
+    load(0x1000, {0x12, 0x10, 0xCE, 0x80, 0x00, 0x12});   // NOP; LDS #$8000; NOP
+    g_cpu.r.pc = 0x1000;
+    g_cpu.r.cc = CC_I | CC_F;
+    TEST_ASSERT_FALSE(g_cpu.nmiArmed());
+    g_cpu.pulseNmi();                                 // ignored
+    TEST_ASSERT_EQUAL_INT(2, g_cpu.run(1));
+    TEST_ASSERT_EQUAL_HEX16(0x1001, g_cpu.r.pc);
+    g_cpu.run(1);                                     // LDS
+    TEST_ASSERT_EQUAL_HEX16(0x1005, g_cpu.r.pc);
+    TEST_ASSERT_TRUE(g_cpu.nmiArmed());
+    g_cpu.pulseNmi();
+    TEST_ASSERT_EQUAL_INT(19, g_cpu.run(1));          // taken even with I|F set
+    TEST_ASSERT_EQUAL_HEX16(0x7000, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX8(CC_E | CC_I | CC_F | CC_N, g_cpu.r.cc);       // N from LDS #$8000
+    TEST_ASSERT_EQUAL_HEX8(CC_E | CC_I | CC_F | CC_N, g_bus.m[0x8000 - 12]);
+    TEST_ASSERT_EQUAL_HEX16(0x1005, uint16_t((g_bus.m[0x8000 - 2] << 8) | g_bus.m[0x8000 - 1]));
+    // edge: taken once only
+    load(0x7000, {0x12});
+    TEST_ASSERT_EQUAL_INT(2, g_cpu.run(1));
+    TEST_ASSERT_EQUAL_HEX16(0x7001, g_cpu.r.pc);
+}
+
+void test_cwai_sync()
+{
+    // CWAI #$EF: CC &= $EF, push entire state (E set), then wait
+    load(0xFFF8, {0x50, 0x00});
+    load(0x5000, {0x12});
+    setRegs();
+    load(0x1000, {0x3C, 0xEF, 0x12});
+    g_cpu.r.pc = 0x1000;
+    g_cpu.r.cc = CC_I | CC_F | CC_C;
+    TEST_ASSERT_EQUAL_INT(20, g_cpu.run(1));
+    TEST_ASSERT_EQUAL_HEX16(0x8000 - 12, g_cpu.r.s);
+    const uint8_t expect[12] = {CC_E | CC_F | CC_C, 0x0A, 0x0B, 0x0D, 0x11, 0x11, 0x22, 0x22, 0x33, 0x33, 0x10, 0x02};
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expect, &g_bus.m[0x8000 - 12], 12);
+    TEST_ASSERT_EQUAL_INT(100, g_cpu.run(100));      // waiting: budget consumed, nothing executes
+    TEST_ASSERT_EQUAL_HEX16(0x1002, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX16(0x8000 - 12, g_cpu.r.s);
+    g_cpu.setIrq(true);
+    g_cpu.run(1);                                    // vectors (no second push), runs handler NOP
+    TEST_ASSERT_EQUAL_HEX16(0x5001, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX16(0x8000 - 12, g_cpu.r.s);
+    TEST_ASSERT_EQUAL_HEX8(CC_E | CC_I | CC_F | CC_C, g_cpu.r.cc);   // F was already set by the mask
+    g_cpu.setIrq(false);
+
+    // CWAI #$AF woken by FIRQ: sets I and F
+    load(0xFFF6, {0x60, 0x00});
+    load(0x6000, {0x12});
+    g_cpu.r.s = 0x8000; g_cpu.r.cc = CC_I | CC_F;
+    exec({0x3C, 0xAF});
+    g_cpu.run(10);
+    TEST_ASSERT_EQUAL_HEX16(0x1002, g_cpu.r.pc);
+    g_cpu.setFirq(true);
+    g_cpu.run(1);
+    TEST_ASSERT_EQUAL_HEX16(0x6001, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX8(CC_E | CC_I | CC_F, g_cpu.r.cc);
+    g_cpu.setFirq(false);
+
+    // SYNC: waits, then resumes on masked IRQ without vectoring
+    g_cpu.r.s = 0x8000; g_cpu.r.cc = CC_I | CC_F;
+    load(0x1000, {0x13, 0x12, 0x12});
+    g_cpu.r.pc = 0x1000;
+    g_cpu.run(1);
+    TEST_ASSERT_EQUAL_HEX16(0x1001, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_INT(50, g_cpu.run(50));
+    TEST_ASSERT_EQUAL_HEX16(0x1001, g_cpu.r.pc);
+    g_cpu.setIrq(true);
+    g_cpu.run(1);                                    // resumes: next NOP executes
+    TEST_ASSERT_EQUAL_HEX16(0x1002, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX16(0x8000, g_cpu.r.s);      // no vector, nothing pushed
+
+    // SYNC with unmasked IRQ: vectors
+    g_cpu.setIrq(false);
+    g_cpu.r.cc = 0;
+    g_cpu.r.pc = 0x1000;
+    g_cpu.run(1);
+    g_cpu.run(20);
+    g_cpu.setIrq(true);
+    g_cpu.run(1);
+    TEST_ASSERT_EQUAL_HEX16(0x5000, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX16(0x1001, uint16_t((g_bus.m[0x8000 - 2] << 8) | g_bus.m[0x8000 - 1]));
+}
+
+void test_halt()
+{
+    load(0x1000, {0x4C, 0x4C, 0x4C});                // INCA x3
+    g_cpu.r.pc = 0x1000;
+    g_cpu.setHalt(true);
+    TEST_ASSERT_EQUAL_INT(100, g_cpu.run(100));
+    TEST_ASSERT_EQUAL_HEX16(0x1000, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX8(0, g_cpu.r.a);
+    g_cpu.setIrq(true);                              // not serviced while halted
+    g_cpu.run(100);
+    TEST_ASSERT_EQUAL_HEX16(0x1000, g_cpu.r.pc);
+    g_cpu.setIrq(false);
+    g_cpu.setHalt(false);
+    g_cpu.run(1);
+    TEST_ASSERT_EQUAL_HEX8(1, g_cpu.r.a);
+}
+
+static void irqHook(uint16_t a, uint8_t) { if (a == 0x5000) g_cpu.setIrq(true); }
+
+void test_interrupt_checked_every_instruction()
+{
+    load(0xFFF8, {0x30, 0x00});
+    load(0x3000, {0x20, 0xFE});                      // handler: BRA *
+    // NOP; STA $5000 (raises IRQ); NOP; NOP; ... BRA *
+    load(0x1000, {0x12, 0xB7, 0x50, 0x00, 0x12, 0x12, 0x12, 0x12, 0x20, 0xFE});
+    g_cpu.r.pc = 0x1000;
+    g_cpu.r.cc = 0;
+    g_bus.hook = irqHook;
+    g_cpu.run(1000);
+    TEST_ASSERT_EQUAL_HEX16(0x3000, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX16(0x8000 - 12, g_cpu.r.s);
+    TEST_ASSERT_EQUAL_HEX16(0x1004, uint16_t((g_bus.m[0x8000 - 2] << 8) | g_bus.m[0x8000 - 1]));
+}
+
+// Deferred Task 3 regressions
+void test_task3_regressions()
+{
+    // H unaffected by SUBA / NEGA / SBCA
+    g_cpu.r.cc = CC_H; g_cpu.r.a = 0x10;
+    exec({0x80, 0x01});
+    TEST_ASSERT_TRUE(g_cpu.r.cc & CC_H);
+    exec({0x40});
+    TEST_ASSERT_TRUE(g_cpu.r.cc & CC_H);
+    exec({0x82, 0x01});
+    TEST_ASSERT_TRUE(g_cpu.r.cc & CC_H);
+    g_cpu.r.cc = 0; g_cpu.r.a = 0x10;
+    exec({0x80, 0x01});
+    exec({0x40});
+    exec({0x82, 0x01});
+    TEST_ASSERT_FALSE(g_cpu.r.cc & CC_H);
+
+    // LDA ,X+ with X = $FFFF wraps X to $0000
+    g_bus.m[0xFFFF] = 0x77;
+    g_cpu.r.x = 0xFFFF;
+    exec({0xA6, 0x80});
+    TEST_ASSERT_EQUAL_HEX8(0x77, g_cpu.r.a);
+    TEST_ASSERT_EQUAL_HEX16(0x0000, g_cpu.r.x);
+
+    // Undefined post-byte $87 -> EA = 0 (MAME)
+    g_bus.m[0x0000] = 0x5A;
+    g_cpu.r.x = 0x2000;
+    TEST_ASSERT_EQUAL_INT(4, exec({0xA6, 0x87}));
+    TEST_ASSERT_EQUAL_HEX8(0x5A, g_cpu.r.a);
+    TEST_ASSERT_EQUAL_HEX16(0x1002, g_cpu.r.pc);
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -550,5 +971,17 @@ int main()
     RUN_TEST(test_logic_shift);
     RUN_TEST(test_page2_page3);
     RUN_TEST(test_run_budget);
+    RUN_TEST(test_pshs_puls_order);
+    RUN_TEST(test_tfr_exg);
+    RUN_TEST(test_mul_daa_sex_abx);
+    RUN_TEST(test_jsr_rts_bsr_lbsr);
+    RUN_TEST(test_rti_entire_vs_fast);
+    RUN_TEST(test_irq_masked_then_taken);
+    RUN_TEST(test_firq_fast_stack);
+    RUN_TEST(test_nmi_needs_lds);
+    RUN_TEST(test_cwai_sync);
+    RUN_TEST(test_halt);
+    RUN_TEST(test_interrupt_checked_every_instruction);
+    RUN_TEST(test_task3_regressions);
     return UNITY_END();
 }
