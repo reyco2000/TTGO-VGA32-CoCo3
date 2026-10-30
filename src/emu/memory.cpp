@@ -1,0 +1,43 @@
+// license:BSD-3-Clause
+// copyright-holders:reyco
+// Memory map after MAME trs/gime.cpp update_memory() (copyright-holders: Nathan Woods)
+#include "emu/memory.h"
+#include <cstring>
+
+namespace emu {
+
+void Memory::attachBlock(int block, uint8_t* p) { blocks_[block & 0x3F] = p; }
+
+void Memory::loadRoms(const uint8_t* coco3_32k, const uint8_t* cart, size_t cartLen)
+{
+    if (coco3_32k) memcpy(rom_, coco3_32k, sizeof rom_);
+    if (cart && cartLen) {
+        for (size_t i = 0; i < sizeof cart_; i++) cart_[i] = cart[i % cartLen];
+    } else {
+        memset(cart_, 0xFF, sizeof cart_);
+    }
+}
+
+void Memory::remap(const MapState& s)
+{
+    for (int p = 0; p < 8; p++) {
+        const uint8_t* rom = nullptr;
+        if (!s.allRam && p >= 4) {
+            const int off = (p - 4) * 0x2000;
+            switch (s.romMode & 3) {
+            case 2:  rom = rom_ + off; break;
+            case 3:  rom = cart_ + (off & 0x2000); break; // 16K cart mirrored over 32K
+            default: rom = (p < 6) ? rom_ + off : cart_ + (off - 0x4000); break;
+            }
+        }
+        if (rom) {
+            rd_[p] = rom;
+            wr_[p] = scratch_;
+        } else {
+            int blk = s.mmuEnable ? (s.mmu[(s.taskSelect ? 8 : 0) + p] & 0x3F) : (0x38 + p);
+            rd_[p] = wr_[p] = blocks_[blk];
+        }
+    }
+}
+
+} // namespace emu
