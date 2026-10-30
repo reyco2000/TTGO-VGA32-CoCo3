@@ -80,7 +80,13 @@ public:
     void setIrq(bool level) { pend_ = level ? uint8_t(pend_ | P_IRQ) : uint8_t(pend_ & ~P_IRQ); }
     void setFirq(bool level) { pend_ = level ? uint8_t(pend_ | P_FIRQ) : uint8_t(pend_ & ~P_FIRQ); }
     void pulseNmi() { if (nmiArmed_) pend_ |= P_NMI; }
-    void setHalt(bool level) { pend_ = level ? uint8_t(pend_ | P_HALT) : uint8_t(pend_ & ~P_HALT); }
+    void setHalt(bool level)
+    {
+        pend_ = level ? uint8_t(pend_ | P_HALT) : uint8_t(pend_ & ~(P_HALT | P_HALT_NEXT | P_HALT_ARMED));
+    }
+    // HALT as the cartridge slot delivers it: one more instruction finishes
+    // first (MAME coco.cpp set_line_delay). setHalt(false) releases it.
+    void setHaltAfterNext() { pend_ |= P_HALT_NEXT; }
     bool nmiArmed() const { return nmiArmed_; }
 
     Regs6809 r;
@@ -88,7 +94,10 @@ public:
 private:
     // pend_: every condition that needs attention before the next opcode, so
     // the hot loop tests a single byte.
-    enum : uint8_t { P_IRQ = 1, P_FIRQ = 2, P_NMI = 4, P_HALT = 8, P_CWAI = 0x10, P_SYNC = 0x20 };
+    enum : uint8_t {
+        P_IRQ = 1, P_FIRQ = 2, P_NMI = 4, P_HALT = 8, P_CWAI = 0x10, P_SYNC = 0x20,
+        P_HALT_NEXT = 0x40, P_HALT_ARMED = 0x80,
+    };
     enum { kIrqCycles = 19, kFirqCycles = 10, kNmiCycles = 19, kSyncWakeCycles = 1 };
 
     Bus&      bus_;
@@ -104,6 +113,11 @@ private:
     {
         const uint8_t p = pend_;
         if (p & P_HALT) goto idle;
+        if (p & P_HALT_ARMED) {
+            pend_ = uint8_t((pend_ & ~P_HALT_ARMED) | P_HALT);
+            goto idle;
+        }
+        if (p & P_HALT_NEXT) pend_ = uint8_t((pend_ & ~P_HALT_NEXT) | P_HALT_ARMED);
         if (p & P_SYNC) {                   // any request line ends SYNC, masked or not
             if (!(p & (P_IRQ | P_FIRQ | P_NMI))) goto idle;
             pend_ &= uint8_t(~P_SYNC);

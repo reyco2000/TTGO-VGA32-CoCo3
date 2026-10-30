@@ -16,7 +16,7 @@
 
 namespace emu {
 
-class Wd1793;   // Task 14
+class Wd1793;
 
 class Coco3 {
 public:
@@ -48,7 +48,7 @@ public:
     Gime gime;
     Pia6821 pia0, pia1;
     FrameVideo video;                   // read from the video core
-    Wd1793* fdc = nullptr;              // Task 14
+    Wd1793* fdc = nullptr;              // the FD-502: set before reset(), null for an empty slot
     Cpu6809<Coco3> cpu;
     uint64_t frameCount = 0;
     uint32_t cpuCyclesLastFrame = 0;
@@ -57,6 +57,9 @@ private:
     EMU_HOT uint8_t readHigh(uint16_t a);
     EMU_HOT void writeHigh(uint16_t a, uint8_t v);
     EMU_HOT void syncIrqLines();
+    EMU_HOT uint8_t readScs(uint16_t a);
+    EMU_HOT void writeScs(uint16_t a, uint8_t v);
+    EMU_HOT void syncFdcLines();
     EMU_HOT void updateComparator();
     EMU_HOT void refreshPia0Inputs();
     EMU_HOT void refreshComparator();
@@ -78,6 +81,8 @@ private:
     bool    prevAnyPressed_ = false;
     uint8_t comparatorBit_ = 0;
     uint8_t pia0PaScan_ = 0x7F;         // PA as of the last matrix scan, bit7 clear
+    bool    fdcNmi_ = false;            // last levels of the cartridge lines
+    bool    fdcHalt_ = false;
 };
 
 // The interpreter's IRAM entry point (see the note at the top of cpu6809.h).

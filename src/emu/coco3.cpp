@@ -2,6 +2,7 @@
 // copyright-holders:Nathan Woods, reyco
 #include "emu/coco3.h"
 #include <cstring>
+#include "emu/wd1793.h"
 
 namespace emu {
 
@@ -13,6 +14,9 @@ namespace {
 // first line of the top border and the bottom border starts at 25+192.
 constexpr int kFsFallLine = 244;
 constexpr int kFsRiseLine = 248;
+// The drive's clock does not follow the GIME's speed: one line is always this
+// many E clocks for the FDC, at either rate.
+constexpr int kFdcCyclesPerLine = 57;
 }
 
 Coco3::Coco3() : gime(mem), cpu(*this)
@@ -63,6 +67,11 @@ void Coco3::reset(bool hard)
     accum_ = 0;
     refreshPia0Inputs();
 
+    // The cartridge lines first: the CPU keeps HALT's level through a reset.
+    if (fdc) fdc->reset();
+    fdcNmi_ = fdcHalt_ = false;
+    cpu.setHalt(false);
+
     syncIrqLines();
     cpu.reset();
 }
@@ -75,6 +84,23 @@ EMU_HOT void Coco3::syncIrqLines()
 {
     cpu.setIrq(pia0.irqA() || pia0.irqB() || gime.irq());
     cpu.setFirq(pia1.irqA() || pia1.irqB() || gime.firq());
+}
+
+// MAME coco_fdc.cpp update_lines, coco3.cpp: NMI goes to the CPU as an edge.
+// HALT lets one more instruction finish, which is what stores the byte a
+// `LDB $FF4B` just fetched. Falling, it releases at once, together with the NMI
+// of the INTRQ that dropped it, so the CPU wakes into the handler.
+EMU_HOT void Coco3::syncFdcLines()
+{
+    const bool halt = fdc->halt();
+    if (halt != fdcHalt_) {
+        fdcHalt_ = halt;
+        if (halt) cpu.setHaltAfterNext();
+        else cpu.setHalt(false);
+    }
+    const bool nmi = fdc->nmi();
+    if (nmi && !fdcNmi_) cpu.pulseNmi();
+    fdcNmi_ = nmi;
 }
 
 EMU_HOT void Coco3::updateComparator()
@@ -139,6 +165,31 @@ void Coco3::onPia1Cb2(void* self, bool level) { static_cast<Coco3*>(self)->sound
 //  Bus: $FE00-$FFFF (MAME coco3.cpp coco3_mem)
 // --------------------------------------------------------------------------
 
+// $FF40-$FF5F: MAME coco3_m.cpp ff40_read, cococart.cpp scs_read, coco_fdc.cpp
+// scs_read. FF90 bit 2 gates the range. Only 8-11 read as anything but 0.
+EMU_HOT uint8_t Coco3::readScs(uint16_t a)
+{
+    if (!fdc || !gime.spareChipSelect()) return 0;
+    const unsigned off = a & 0x1F;
+    if (off < 8 || off > 11) return 0;
+    const uint8_t v = fdc->read(uint8_t(off - 8));
+    fdc->tick(0);
+    syncFdcLines();
+    return v;
+}
+
+// coco_fdc.cpp scs_write: 0-7 are all the latch, 8-11 the chip, the rest nothing.
+EMU_HOT void Coco3::writeScs(uint16_t a, uint8_t v)
+{
+    if (!fdc || !gime.spareChipSelect()) return;
+    const unsigned off = a & 0x1F;
+    if (off < 8) fdc->writeLatch(v);
+    else if (off < 12) fdc->write(uint8_t(off - 8), v);
+    else return;
+    fdc->tick(0);
+    syncFdcLines();
+}
+
 EMU_HOT uint8_t Coco3::readHigh(uint16_t a)
 {
     if (a < 0xFF00) {
@@ -151,7 +202,8 @@ EMU_HOT uint8_t Coco3::readHigh(uint16_t a)
     if (a >= 0xFF90)      v = gime.read(a);
     else if (a < 0xFF10)  v = pia0.read(a & 3);
     else if (a >= 0xFF20 && a < 0xFF30) v = pia1.read(a & 3);
-    else                  return mem.romVector(0xFFFF);   // floating; FDC comes in Task 14
+    else if (a >= 0xFF40 && a < 0xFF60) return readScs(a);
+    else                  return mem.romVector(0xFFFF);   // floating
     syncIrqLines();                                       // reads acknowledge interrupts
     return v;
 }
@@ -168,7 +220,8 @@ EMU_HOT void Coco3::writeHigh(uint16_t a, uint8_t v)
     if (a >= 0xFF90)      gime.write(a, v);
     else if (a < 0xFF10)  pia0.write(a & 3, v);
     else if (a >= 0xFF20 && a < 0xFF30) pia1.write(a & 3, v);
-    else return;                                          // FDC comes in Task 14
+    else if (a >= 0xFF40 && a < 0xFF60) { writeScs(a, v); return; }
+    else return;
     syncIrqLines();
 }
 
@@ -215,6 +268,10 @@ EMU_HOT void Coco3::runFrame()
 
         refreshPia0Inputs();
         syncIrqLines();
+        if (fdc) {
+            fdc->tick(kFdcCyclesPerLine);
+            syncFdcLines();
+        }
         pushSample();
     }
     gime.newFrame();

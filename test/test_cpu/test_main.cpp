@@ -908,6 +908,52 @@ void test_halt()
     TEST_ASSERT_EQUAL_HEX8(1, g_cpu.r.a);
 }
 
+// MAME coco.cpp: the cartridge's HALT lets one more instruction finish.
+void test_halt_after_next_instruction()
+{
+    load(0x1000, {0x4C, 0x4C, 0x4C});                // INCA x3
+    g_cpu.r.pc = 0x1000;
+    g_cpu.setHaltAfterNext();
+    TEST_ASSERT_EQUAL_INT(100, g_cpu.run(100));
+    TEST_ASSERT_EQUAL_HEX16(0x1001, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX8(1, g_cpu.r.a);
+    g_cpu.run(100);
+    TEST_ASSERT_EQUAL_HEX16(0x1001, g_cpu.r.pc);
+    g_cpu.setHalt(false);
+    g_cpu.run(1);
+    TEST_ASSERT_EQUAL_HEX8(2, g_cpu.r.a);
+}
+
+void test_halt_after_next_cancelled_by_release()
+{
+    load(0x1000, {0x4C, 0x4C, 0x4C});
+    g_cpu.r.pc = 0x1000;
+    g_cpu.setHaltAfterNext();
+    g_cpu.run(1);
+    g_cpu.setHalt(false);
+    g_cpu.run(2);
+    TEST_ASSERT_EQUAL_HEX8(2, g_cpu.r.a);
+}
+
+void test_nmi_wakes_with_halt_release_before_next_opcode()
+{
+    load(0x0F00, {0x10, 0xCE, 0x08, 0x00});          // LDS #$0800 arms NMI
+    g_cpu.r.pc = 0x0F00;
+    g_cpu.run(1);
+    load(0x1000, {0x4C, 0x4C});
+    load(0xFFFC, {0x20, 0x00});
+    load(0x2000, {0x12});
+    g_cpu.r.pc = 0x1000;
+    g_cpu.setHalt(true);
+    g_cpu.pulseNmi();
+    g_cpu.run(10);
+    TEST_ASSERT_EQUAL_HEX16(0x1000, g_cpu.r.pc);
+    g_cpu.setHalt(false);
+    g_cpu.run(1);
+    TEST_ASSERT_EQUAL_HEX16(0x2000, g_cpu.r.pc);
+    TEST_ASSERT_EQUAL_HEX8(0, g_cpu.r.a);
+}
+
 static void irqHook(uint16_t a, uint8_t) { if (a == 0x5000) g_cpu.setIrq(true); }
 
 void test_interrupt_checked_every_instruction()
@@ -981,6 +1027,9 @@ int main()
     RUN_TEST(test_nmi_needs_lds);
     RUN_TEST(test_cwai_sync);
     RUN_TEST(test_halt);
+    RUN_TEST(test_halt_after_next_instruction);
+    RUN_TEST(test_halt_after_next_cancelled_by_release);
+    RUN_TEST(test_nmi_wakes_with_halt_release_before_next_opcode);
     RUN_TEST(test_interrupt_checked_every_instruction);
     RUN_TEST(test_task3_regressions);
     return UNITY_END();

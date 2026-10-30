@@ -6,7 +6,10 @@
 #include <cstring>
 #include <initializer_list>
 #include <string>
+#include <vector>
 #include "emu/coco3.h"
+#include "emu/jvc.h"
+#include "emu/wd1793.h"
 
 using namespace emu;
 
@@ -41,6 +44,7 @@ void setUp()
     memset(g_cart, 0x12, sizeof g_cart);
     put(0x0000, {0x20, 0xFE});                  // BRA *
     put(0x7FFE, {0x80, 0x00});
+    g_m.fdc = nullptr;
     g_m.keys.clear();
     g_m.joy.buttons = 0;
     for (int i = 0; i < 4; i++) g_m.joy.axis[i] = 0;
@@ -239,12 +243,15 @@ void test_gime_range_routed()
 void test_unmapped_io_reads_floating_writes_ignored()
 {
     const uint8_t fl = g_m.read(0xFFFF);
-    TEST_ASSERT_EQUAL_UINT8(fl, g_m.read(0xFF40));   // fdc null
-    TEST_ASSERT_EQUAL_UINT8(fl, g_m.read(0xFF5F));
+    TEST_ASSERT_EQUAL_UINT8(fl, g_m.read(0xFF30));
     TEST_ASSERT_EQUAL_UINT8(fl, g_m.read(0xFF70));
     TEST_ASSERT_EQUAL_UINT8(fl, g_m.read(0xFF8F));
     g_m.write(0xFF40, 0x12);
     g_m.write(0xFF70, 0x12);
+    // MAME cococart.cpp scs_read: an empty slot reads 0 in the SCS range.
+    g_m.write(0xFF90, 0x04);
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF40));
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF5F));
 }
 
 void test_pia_decode_matches_mame_map()
@@ -484,6 +491,242 @@ void test_audio_ring_drop_when_full()
     TEST_ASSERT_EQUAL_size_t(0, r.size());
 }
 
+
+// --- FD-502 ----------------------------------------------------------------
+
+struct TestDisk : DiskBackend {
+    std::vector<uint8_t> d;
+    uint32_t size() const override { return uint32_t(d.size()); }
+    bool readAt(uint32_t off, uint8_t* b, uint32_t n) override {
+        if (uint64_t(off) + n > d.size()) return false;
+        memcpy(b, &d[off], n);
+        return true;
+    }
+    bool writeAt(uint32_t off, const uint8_t* b, uint32_t n) override {
+        if (uint64_t(off) + n > d.size()) return false;
+        memcpy(&d[off], b, n);
+        return true;
+    }
+    bool readOnly() const override { return false; }
+};
+
+// Answers after `latency` polls, like the platform's queue. hold: never answers.
+struct LazyPort : DiskPort {
+    DiskImage* img = nullptr;
+    int latency = 8, left = 0;
+    bool pending = false, hold = false;
+    DiskRequest cur{};
+    bool submit(const DiskRequest& r) override {
+        cur = r;
+        pending = true;
+        left = latency;
+        return true;
+    }
+    bool poll(bool& ok) override {
+        if (!pending || hold || --left > 0) return false;
+        pending = false;
+        ok = cur.write ? img->writeSector(cur.track, cur.side, cur.sector, cur.buf)
+                       : img->readSector(cur.track, cur.side, cur.sector, cur.buf);
+        return true;
+    }
+};
+
+struct FdcRig {
+    TestDisk disk;
+    DiskImage img;
+    LazyPort port;
+    Wd1793 wd;
+    FdcRig() : wd(port) {
+        disk.d.resize(35 * 18 * 256);
+        for (size_t i = 0; i < disk.d.size(); i++) disk.d[i] = uint8_t(i ^ (i >> 8));
+        TEST_ASSERT_TRUE(img.mount(&disk));
+        port.img = &img;
+        wd.setDrive(0, &img);
+        g_m.fdc = &wd;
+    }
+    ~FdcRig() { g_m.fdc = nullptr; }
+};
+
+void test_scs_decode()
+{
+    FdcRig r;
+    g_m.reset(false);
+    for (int i = 0; i < 40 && r.wd.busy(); i++) r.wd.tick(57);
+
+    // MAME coco3_m.cpp ff40_read/_write: FF90 bit 2 gates the whole range.
+    g_m.write(0xFF90, 0x00);
+    g_m.write(0xFF4A, 0x33);
+    TEST_ASSERT_EQUAL_HEX8(1, r.wd.read(2));
+    r.wd.write(2, 0x44);
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF4A));
+    g_m.write(0xFF40, 0x28);
+    TEST_ASSERT_EQUAL_HEX8(0, r.wd.latch());
+
+    g_m.write(0xFF90, 0x04);
+    TEST_ASSERT_EQUAL_HEX8(0x44, g_m.read(0xFF4A));
+    g_m.write(0xFF49, 0x12);
+    TEST_ASSERT_EQUAL_HEX8(0x12, g_m.read(0xFF49));
+    g_m.write(0xFF4B, 0x34);
+    TEST_ASSERT_EQUAL_HEX8(0x34, g_m.read(0xFF4B));
+
+    // coco_fdc.cpp scs_write: 0-7 is the latch, all of it. scs_read: it reads 0.
+    for (uint16_t a = 0xFF40; a < 0xFF48; a++) {
+        const uint8_t v = uint8_t(0x08 + (a & 3));
+        g_m.write(a, v);
+        TEST_ASSERT_EQUAL_HEX8(v, r.wd.latch());
+        TEST_ASSERT_EQUAL_HEX8(0, g_m.read(a));
+    }
+    // The registers do not mirror: FF4C-FF5F is nothing at all.
+    for (uint16_t a = 0xFF4C; a < 0xFF60; a++) {
+        const uint8_t before = r.wd.latch();
+        g_m.write(a, 0xFF);
+        TEST_ASSERT_EQUAL_HEX8(before, r.wd.latch());
+        TEST_ASSERT_EQUAL_HEX8(0, g_m.read(a));
+    }
+    TEST_ASSERT_EQUAL_HEX8(0x12, r.wd.read(1));
+}
+
+// What disk11.rom $D83x does: command, wait for DRQ, then HALT and NMI do the rest.
+// NMI handler: stores X at $0000 and $55 at $0002.
+static void loadDskconRead(uint8_t latch, uint8_t cmd)
+{
+    put(0x0000, {
+        0x10, 0xCE, 0x10, 0x00,     // LDS #$1000
+        0x86, 0x04, 0xB7, 0xFF, 0x90,   // LDA #$04, STA $FF90
+        0x86, latch, 0xB7, 0xFF, 0x40,  // LDA #latch, STA $FF40
+        0x86, 0x02, 0xB7, 0xFF, 0x4A,   // LDA #2, STA $FF4A
+        0x8E, 0x02, 0x00,           // LDX #$0200
+        0xCE, 0xFF, 0x48,           // LDU #$FF48
+        0x1A, 0x50,                 // ORCC #$50
+        0xC6, cmd, 0xF7, 0xFF, 0x48,    // LDB #cmd, STB $FF48
+        0x86, uint8_t(latch | 0x80),    // LDA #latch|$80
+        0xC6, 0x02,                 // LDB #$02
+        0xE5, 0xC4,                 // wait: BITB ,U
+        0x27, 0xFC,                 // BEQ wait
+        0xF6, 0xFF, 0x4B,           // read: LDB $FF4B
+        0xE7, 0x80,                 // STB ,X+
+        0xB7, 0xFF, 0x40,           // STA $FF40
+        0x20, 0xF6,                 // BRA read
+    });
+    put(0x0100, {
+        0x9F, 0x00,                 // STX <$00
+        0x86, 0x55, 0x97, 0x02,     // LDA #$55, STA <$02
+        0x20, 0xFE,                 // BRA *
+    });
+    put(0x7FFC, {0x81, 0x00});      // NMI vector
+    bootTiny();
+}
+
+static void runFrames(int frames) { for (int f = 0; f < frames; f++) g_m.runFrame(); }
+
+void test_fdc_read_loop_last_byte_stored_nmi_ends_it()
+{
+    FdcRig r;
+    loadDskconRead(0x29, 0x80);
+    runFrames(4);
+    uint8_t* ram = g_blocks[0x38];
+    TEST_ASSERT_EQUAL_HEX8(0x55, ram[2]);
+    // MAME coco.cpp: HALT lets one more instruction finish, so the last byte is
+    // stored, then the NMI on INTRQ takes the CPU out of the loop.
+    TEST_ASSERT_EQUAL_HEX16(0x0300, uint16_t((ram[0] << 8) | ram[1]));
+    for (int i = 0; i < 256; i++) TEST_ASSERT_EQUAL_HEX8(r.disk.d[256 + i], ram[0x200 + i]);
+    TEST_ASSERT_EQUAL_HEX8(0x00, ram[0x300]);
+    TEST_ASSERT_BITS_LOW(0x80, r.wd.latch());
+    TEST_ASSERT_TRUE(r.wd.nmi());
+}
+
+void test_fdc_cpu_held_while_port_pending()
+{
+    FdcRig r;
+    r.port.hold = true;
+    // HALT right after the command, the way a driver without the DRQ poll does.
+    put(0x0000, {
+        0x10, 0xCE, 0x10, 0x00,     // LDS #$1000
+        0x86, 0x04, 0xB7, 0xFF, 0x90,
+        0x86, 0x29, 0xB7, 0xFF, 0x40,
+        0x86, 0x01, 0xB7, 0xFF, 0x4A,
+        0xC6, 0x80, 0xF7, 0xFF, 0x48,   // read sector 1
+        0x86, 0xA9, 0xB7, 0xFF, 0x40,   // HALT enable
+        0x12,                       // NOP: the one more instruction
+        0xB6, 0xFF, 0x4B,           // LDA $FF4B
+        0xB7, 0x02, 0x00,           // STA $0200
+        0x20, 0xFE,                 // BRA *
+    });
+    put(0x0100, {0x20, 0xFE});      // NMI: BRA *
+    put(0x7FFC, {0x81, 0x00});
+    bootTiny();
+    g_m.runFrame();
+    const uint16_t held = g_m.cpu.r.pc;
+    TEST_ASSERT_EQUAL_HEX16(0x801E, held);          // the LDA, after the NOP
+    g_m.runFrame();
+    g_m.runFrame();
+    TEST_ASSERT_EQUAL_HEX16(held, g_m.cpu.r.pc);
+    TEST_ASSERT_BITS_HIGH(0x01, g_m.read(0xFF48));
+    TEST_ASSERT_TRUE(r.wd.halt());
+    TEST_ASSERT_TRUE(r.port.pending);
+
+    r.port.hold = false;
+    g_m.runFrame();
+    TEST_ASSERT_FALSE(r.port.pending);
+    TEST_ASSERT_EQUAL_HEX8(r.disk.d[0], g_blocks[0x38][0x200]);
+    // The rest of the sector goes unread: Lost Data, INTRQ, NMI.
+    TEST_ASSERT_EQUAL_HEX16(0x8100, g_m.cpu.r.pc);
+}
+
+void test_fdc_nmi_edge_only_once()
+{
+    FdcRig r;
+    put(0x0000, {
+        0x10, 0xCE, 0x10, 0x00,
+        0x86, 0x04, 0xB7, 0xFF, 0x90,
+        0x86, 0x29, 0xB7, 0xFF, 0x40,
+        0x86, 0x03, 0xB7, 0xFF, 0x48,   // restore: INTRQ with bit 5 set
+        0x20, 0xFE,
+    });
+    put(0x0100, {0x7C, 0x02, 0x00, 0x3B});  // INC $0200, RTI (INTRQ stays up)
+    put(0x7FFC, {0x81, 0x00});
+    bootTiny();
+    runFrames(5);
+    TEST_ASSERT_EQUAL_UINT8(1, g_blocks[0x38][0x200]);
+    TEST_ASSERT_TRUE(r.wd.nmi());
+}
+
+void test_fdc_nmi_needs_latch_bit5()
+{
+    FdcRig r;
+    put(0x0000, {
+        0x10, 0xCE, 0x10, 0x00,
+        0x86, 0x04, 0xB7, 0xFF, 0x90,
+        0x86, 0x09, 0xB7, 0xFF, 0x40,   // bit 5 clear
+        0x86, 0x03, 0xB7, 0xFF, 0x48,
+        0x20, 0xFE,
+    });
+    put(0x0100, {0x7C, 0x02, 0x00, 0x3B});
+    put(0x7FFC, {0x81, 0x00});
+    bootTiny();
+    runFrames(5);
+    TEST_ASSERT_EQUAL_UINT8(0, g_blocks[0x38][0x200]);
+    TEST_ASSERT_TRUE(r.wd.intrq());
+}
+
+void test_reset_releases_fdc_halt()
+{
+    FdcRig r;
+    r.port.hold = true;
+    g_m.reset(false);
+    g_m.write(0xFF90, 0x04);
+    g_m.write(0xFF40, 0x29);
+    for (int i = 0; i < 40 && r.wd.busy(); i++) r.wd.tick(57);
+    r.wd.read(0);
+    g_m.write(0xFF48, 0x80);
+    g_m.write(0xFF40, 0xA9);
+    TEST_ASSERT_TRUE(r.wd.halt());
+    g_m.reset(false);
+    TEST_ASSERT_FALSE(r.wd.halt());
+    g_m.runFrame();
+    TEST_ASSERT_EQUAL_HEX16(0x8000 + 0x0000, g_m.cpu.r.pc);     // BRA * at the reset address
+}
+
 // --- real ROMs -------------------------------------------------------------
 
 static bool readRom(const std::string& path, uint8_t* out, size_t len)
@@ -549,6 +792,150 @@ void test_boot_type_print()
     TEST_ASSERT_EQUAL_HEX8(0x4B, uint8_t(screenRow(8)[1]));
 }
 
+// --- Disk BASIC on the real path -------------------------------------------
+
+static std::string screenText(int row)
+{
+    std::string out;
+    for (int x = 0; x < 32; x++) {
+        const uint8_t c = g_m.mem.readPhys(0x70400 + row * 32 + x);
+        char ch = ' ';
+        if (c >= 0x40 && c < 0x60) ch = char(c);            // @ A-Z [ \ ] ^ _
+        else if (c >= 0x61 && c < 0x80) ch = char(c - 0x40);    // digits, punctuation
+        out += ch;
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+static std::string screenAll()
+{
+    std::string all;
+    for (int r = 0; r < 16; r++) all += screenText(r) + "\n";
+    return all;
+}
+
+static std::string lastRow()
+{
+    for (int r = 15; r >= 0; r--) {
+        std::string t = screenText(r);
+        if (!t.empty()) return t;
+    }
+    return "";
+}
+
+static void tapKey(CocoKey k, bool shift)
+{
+    if (shift) g_m.keys.press(CocoKey::SHIFT);
+    g_m.keys.press(k);
+    for (int f = 0; f < 6; f++) g_m.runFrame();
+    g_m.keys.release(k);
+    if (shift) g_m.keys.release(CocoKey::SHIFT);
+    for (int f = 0; f < 6; f++) g_m.runFrame();
+}
+
+static void typeText(const char* text)
+{
+    for (const char* p = text; *p; p++) {
+        const char c = *p;
+        if (c >= 'A' && c <= 'Z') tapKey(CocoKey(uint8_t(CocoKey::A) + (c - 'A')), false);
+        else if (c >= '0' && c <= '9') tapKey(CocoKey(uint8_t(CocoKey::K0) + (c - '0')), false);
+        else if (c == ' ') tapKey(CocoKey::SPACE, false);
+        else if (c == '\n') tapKey(CocoKey::ENTER, false);
+        else if (c == '(') tapKey(CocoKey::K8, true);
+        else if (c == ')') tapKey(CocoKey::K9, true);
+        else if (c == '"') tapKey(CocoKey::K2, true);
+        else TEST_FAIL_MESSAGE("typeText: no key for that character");
+    }
+}
+
+// Types a line and runs until BASIC prints OK under it.
+static void runLine(const char* line, int maxFrames = 12000)
+{
+    typeText(line);
+    typeText("\n");
+    for (int f = 0; f < maxFrames; f++) {
+        g_m.runFrame();
+        if (lastRow() == "OK") return;
+    }
+    TEST_FAIL_MESSAGE(("no OK after a command; screen:\n" + screenAll()).c_str());
+}
+
+static void assertNoBasicError()
+{
+    const std::string all = screenAll();
+    if (all.find("ERROR") != std::string::npos || all.find("?") != std::string::npos)
+        TEST_FAIL_MESSAGE(("BASIC reported an error:\n" + all).c_str());
+}
+
+struct BlankDiskRig {
+    TestDisk disk;
+    DiskImage img;
+    LazyPort port;
+    Wd1793 wd;
+    BlankDiskRig() : wd(port) {
+        disk.d.resize(35 * 18 * 256);
+        TEST_ASSERT_TRUE(jvcCreateBlank(disk, 35, 1));
+        TEST_ASSERT_TRUE(img.mount(&disk));
+        port.img = &img;
+        wd.setDrive(0, &img);
+        g_m.fdc = &wd;
+    }
+    ~BlankDiskRig() { g_m.fdc = nullptr; }
+};
+
+static void bootDiskBasic()
+{
+    const char* dir = getenv("COCO_ROMS");
+    if (!dir) TEST_IGNORE_MESSAGE("COCO_ROMS not set");
+    static uint8_t coco3[0x8000], disk[0x2000];
+    TEST_ASSERT_TRUE(readRom(std::string(dir) + "/coco3.rom", coco3, sizeof coco3));
+    TEST_ASSERT_TRUE(readRom(std::string(dir) + "/disk11.rom", disk, sizeof disk));
+    g_m.loadRoms(coco3, disk);
+    g_m.reset(true);
+    for (int f = 0; f < 120; f++) g_m.runFrame();
+    TEST_ASSERT_EQUAL_STRING("OK", lastRow().c_str());
+}
+
+void test_dir_on_blank_disk()
+{
+    BlankDiskRig r;
+    bootDiskBasic();
+    runLine("DSKINI0");
+    assertNoBasicError();
+    runLine("DIR");
+    assertNoBasicError();
+    // disk11.rom's DIR lists files and nothing else. FREE() is the count it keeps.
+    runLine("PRINT FREE(0)");
+    assertNoBasicError();
+    TEST_ASSERT_TRUE_MESSAGE(screenAll().find(" 68") != std::string::npos, screenAll().c_str());
+
+    // DSKINI's layout: FAT on track 17 sector 2, 68 free granules.
+    const uint32_t fat = (17u * 18 + 1) * 256;
+    for (int i = 0; i < 68; i++) TEST_ASSERT_EQUAL_HEX8(0xFF, r.disk.d[fat + i]);
+    TEST_ASSERT_EQUAL_HEX8(0xFF, r.disk.d[(17u * 18 + 2) * 256]);
+}
+
+void test_save_load_through_the_controller()
+{
+    BlankDiskRig r;
+    bootDiskBasic();
+    runLine("DSKINI0");
+    typeText("10 PRINT 1234\n");
+    runLine("SAVE\"PROG\"");
+    assertNoBasicError();
+    runLine("NEW");
+    runLine("LOAD\"PROG\"");
+    assertNoBasicError();
+    runLine("RUN");
+    assertNoBasicError();
+    TEST_ASSERT_TRUE_MESSAGE(screenAll().find("1234") != std::string::npos, screenAll().c_str());
+    runLine("PRINT FREE(0)");
+    TEST_ASSERT_TRUE_MESSAGE(screenAll().find(" 67") != std::string::npos, screenAll().c_str());
+    runLine("DIR");
+    TEST_ASSERT_TRUE_MESSAGE(screenAll().find("PROG") != std::string::npos, screenAll().c_str());
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -582,5 +969,13 @@ int main(int, char**)
     RUN_TEST(test_audio_ring_drop_when_full);
     RUN_TEST(test_boot_to_ok);
     RUN_TEST(test_boot_type_print);
+    RUN_TEST(test_scs_decode);
+    RUN_TEST(test_fdc_read_loop_last_byte_stored_nmi_ends_it);
+    RUN_TEST(test_fdc_cpu_held_while_port_pending);
+    RUN_TEST(test_fdc_nmi_edge_only_once);
+    RUN_TEST(test_fdc_nmi_needs_latch_bit5);
+    RUN_TEST(test_reset_releases_fdc_halt);
+    RUN_TEST(test_dir_on_blank_disk);
+    RUN_TEST(test_save_load_through_the_controller);
     return UNITY_END();
 }

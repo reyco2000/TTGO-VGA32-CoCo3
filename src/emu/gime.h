@@ -35,6 +35,8 @@ public:
     bool fastClock() const { return sam_ & (kSamR1 | kSamR0); }
     // FF90 bit3. $FE00-$FEFF then reads block 0x3F; decoded by the bus, not Memory.
     bool constPage() const { return regs_[0] & 0x08; }
+    // MAME gime.h spare_chip_select_enabled: turns $FF40-$FF5F on and off.
+    bool spareChipSelect() const { return regs_[0] & 0x04; }
     bool blink() const { return blink_; }                 // toggles on each timer expiry
 
     const uint8_t* regs() const { return regs_; }         // FF90-FF9F
