@@ -155,6 +155,57 @@ void test_key_repeat_no_duplicate() {
   TEST_ASSERT_EQUAL(0, count());
 }
 
+static void applyAndCheck(const uint8_t cur[7], const uint8_t next[7],
+                          bool (*bad)(const uint8_t*)) {
+  RowWrite w[21];
+  int n = planKeyWrites(cur, next, w);
+  uint8_t st[7];
+  for (int i = 0; i < 7; i++) st[i] = cur[i];
+  for (int i = 0; i < n; i++) {
+    st[w[i].row] = w[i].value;
+    TEST_ASSERT_FALSE(bad(st));
+  }
+  for (int i = 0; i < 7; i++) TEST_ASSERT_EQUAL_HEX8(next[i], st[i]);
+}
+static bool has(const uint8_t* r, CocoKey k) {
+  uint8_t v = static_cast<uint8_t>(k);
+  return r[v >> 3] & (1u << (v & 7));
+}
+static void setk(uint8_t* r, CocoKey k) {
+  uint8_t v = static_cast<uint8_t>(k);
+  r[v >> 3] |= 1u << (v & 7);
+}
+static bool bad2Unshifted(const uint8_t* r) { return has(r, CocoKey::K2) && !has(r, CocoKey::SHIFT); }
+static bool badAtShifted(const uint8_t* r) { return has(r, CocoKey::AT) && has(r, CocoKey::SHIFT); }
+
+void test_write_order_press_quote() {
+  uint8_t a[7] = {0}, b[7] = {0};
+  setk(b, CocoKey::K2); setk(b, CocoKey::SHIFT);
+  applyAndCheck(a, b, bad2Unshifted);
+}
+void test_write_order_release_quote() {
+  uint8_t a[7] = {0}, b[7] = {0};
+  setk(a, CocoKey::K2); setk(a, CocoKey::SHIFT);
+  applyAndCheck(a, b, bad2Unshifted);
+}
+void test_write_order_press_at_with_shift() {
+  uint8_t a[7] = {0}, b[7] = {0};
+  setk(a, CocoKey::SHIFT); setk(b, CocoKey::AT);
+  applyAndCheck(a, b, badAtShifted);
+}
+void test_write_order_release_at_with_shift() {
+  uint8_t a[7] = {0}, b[7] = {0};
+  setk(a, CocoKey::AT); setk(b, CocoKey::SHIFT);
+  applyAndCheck(a, b, badAtShifted);
+}
+void test_flag_shift_clears_when_keys_released() {
+  mp->keyDown(PcKey::A, true);
+  TEST_ASSERT_TRUE(down(CocoKey::SHIFT));
+  mp->keyUp(PcKey::A);
+  TEST_ASSERT_FALSE(down(CocoKey::SHIFT));
+  TEST_ASSERT_EQUAL(0, count());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_letter_A);
@@ -173,5 +224,10 @@ int main(int, char**) {
   RUN_TEST(test_conflict_newest_forcing_key_wins);
   RUN_TEST(test_two_pc_keys_same_coco_key);
   RUN_TEST(test_key_repeat_no_duplicate);
+  RUN_TEST(test_write_order_press_quote);
+  RUN_TEST(test_write_order_release_quote);
+  RUN_TEST(test_write_order_press_at_with_shift);
+  RUN_TEST(test_write_order_release_at_with_shift);
+  RUN_TEST(test_flag_shift_clears_when_keys_released);
   return UNITY_END();
 }

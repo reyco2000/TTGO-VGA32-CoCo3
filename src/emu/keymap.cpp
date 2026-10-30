@@ -88,11 +88,10 @@ void KeyMapper::keyDown(PcKey k, bool pcShift)
 {
   if (k == PcKey::LSHIFT || k == PcKey::RSHIFT) {
     (k == PcKey::LSHIFT ? lshift_ : rshift_) = true;
-    pcShift_ = true;
     rebuild();
     return;
   }
-  pcShift_ = pcShift || lshift_ || rshift_;
+  flagShift_ = pcShift;
   int i = static_cast<int>(k);
   if (i <= 0 || i >= static_cast<int>(PcKey::Count)) return;
   if (!held_[i].down) {  // auto-repeat keeps the original mapping
@@ -107,28 +106,56 @@ void KeyMapper::keyUp(PcKey k)
 {
   if (k == PcKey::LSHIFT || k == PcKey::RSHIFT) {
     (k == PcKey::LSHIFT ? lshift_ : rshift_) = false;
-    pcShift_ = lshift_ || rshift_;
     rebuild();
     return;
   }
   int i = static_cast<int>(k);
   if (i <= 0 || i >= static_cast<int>(PcKey::Count)) return;
   held_[i].down = false;
+  bool any = false;
+  for (const Held& h : held_) any = any || h.down;
+  if (!any) flagShift_ = false;  // flag-derived shift lasts only while a key is held
   rebuild();
 }
 
 void KeyMapper::releaseAll()
 {
   for (auto& h : held_) h.down = false;
-  lshift_ = rshift_ = pcShift_ = false;
+  lshift_ = rshift_ = flagShift_ = false;
   m_.clear();
+}
+
+// Writes that move the matrix from cur to next so that no intermediate state
+// shows a new key with the old shift or an old key with the new shift:
+// (a) clear released key bits, (b) set the new SHIFT bit, (c) set new key bits.
+int planKeyWrites(const uint8_t cur[7], const uint8_t next[7], RowWrite out[21])
+{
+  const uint8_t sv = static_cast<uint8_t>(CocoKey::SHIFT);
+  const int srow = sv >> 3;
+  const uint8_t sbit = static_cast<uint8_t>(1u << (sv & 7));
+  uint8_t state[7];
+  for (int i = 0; i < 7; i++) state[i] = cur[i];
+  int n = 0;
+  auto write = [&](int r, uint8_t v) {
+    if (state[r] == v) return;
+    state[r] = v;
+    out[n++] = RowWrite{static_cast<uint8_t>(r), v};
+  };
+  for (int r = 0; r < 7; r++) {
+    uint8_t keep = (r == srow) ? static_cast<uint8_t>(~sbit) : 0xFF;
+    uint8_t v = static_cast<uint8_t>((cur[r] & next[r] & keep) | (cur[r] & ~keep));
+    write(r, v);
+  }
+  write(srow, static_cast<uint8_t>((state[srow] & ~sbit) | (next[srow] & sbit)));
+  for (int r = 0; r < 7; r++) write(r, next[r]);
+  return n;
 }
 
 // Recompute the whole matrix from the held set, so no state can go stale.
 void KeyMapper::rebuild()
 {
   uint8_t rows[7] = {0, 0, 0, 0, 0, 0, 0};
-  bool shift = pcShift_;
+  bool shift = lshift_ || rshift_ || flagShift_;
   uint32_t best = 0;
   for (const Held& h : held_) {
     if (!h.down) continue;
@@ -143,7 +170,11 @@ void KeyMapper::rebuild()
     uint8_t v = static_cast<uint8_t>(CocoKey::SHIFT);
     rows[v >> 3] |= static_cast<uint8_t>(1u << (v & 7));
   }
-  for (int i = 0; i < 7; i++) m_.row[i] = rows[i];
+  uint8_t cur[7];
+  for (int i = 0; i < 7; i++) cur[i] = m_.row[i];
+  RowWrite w[21];
+  int n = planKeyWrites(cur, rows, w);
+  for (int i = 0; i < n; i++) m_.row[w[i].row] = w[i].value;
 }
 
 }  // namespace emu

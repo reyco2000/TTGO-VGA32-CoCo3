@@ -21,14 +21,21 @@ enum class PcKey : uint8_t {
   Count
 };
 
+struct RowWrite { uint8_t row; uint8_t value; };
+// Ordered row writes taking the matrix from cur to next (out holds up to 21).
+int planKeyWrites(const uint8_t cur[7], const uint8_t next[7], RowWrite out[21]);
+
 enum class KeyMapMode : uint8_t { Symbol, Positional };
 
 // Written from core 0 only. Tracks what each held PC key pressed, so the CoCo
 // key that went down is the one that comes up regardless of shift changes.
 //
+// Platform contract: send LSHIFT/RSHIFT keyDown/keyUp events as well as the
+// pcShift flag. Shift from the flag only lasts while a non-shift key is held;
+// shift from LSHIFT/RSHIFT lasts until their keyUp.
 // SHIFT in the matrix: the newest held key that forces or suppresses shift
 // decides; if none does, the real PC shift state (pcShift of the latest
-// keyDown, or LSHIFT/RSHIFT held) is passed through.
+// keyDown while keys are held, or LSHIFT/RSHIFT held) is passed through.
 class KeyMapper {
  public:
   explicit KeyMapper(KeyMatrix& m);
@@ -45,7 +52,7 @@ class KeyMapper {
   KeyMatrix& m_;
   KeyMapMode mode_ = KeyMapMode::Symbol;
   Held held_[static_cast<int>(PcKey::Count)];
-  bool lshift_ = false, rshift_ = false, pcShift_ = false;
+  bool lshift_ = false, rshift_ = false, flagShift_ = false;
   uint32_t seq_ = 0;
 };
 
