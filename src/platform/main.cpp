@@ -95,11 +95,19 @@ void sysTask(void*)
 
     if (xTaskCreatePinnedToCore(emuTask, "emu", kEmuStack, nullptr, kEmuPriority, nullptr, kEmuCore) != pdPASS)
         fatalHalt("Cannot start emulation task");
+
+    // Last in the boot, past every fatalHalt. Not before the first frame is out: the
+    // front buffer starts zeroed.
+    while (g_machine.video.front.load(std::memory_order_acquire) == 0) vTaskDelay(1);
+    vgaBegin();
     printHeap("running");
 
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         perfPrint();
+#ifdef VGA_STATS
+        vgaPrintStats();
+#endif
     }
 }
 

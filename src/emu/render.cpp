@@ -78,25 +78,55 @@ uint32_t s_artifactKey = 0;         // never matches: its mode is non-zero when 
 constexpr int kWidth = 640;
 constexpr int kNarrowLeft = 64;   // 512-pixel modes sit between 64 border pixels
 
+// A line is written a word at a time: on the board, byte by byte is what takes a
+// callback past its deadline. out640 is 4-byte aligned, and every pixel run here
+// starts and ends on a word.
+typedef uint32_t __attribute__((may_alias)) Word;
+
+// Built in renderInit, little endian, leftmost pixel in the low byte. The bits are
+// a font row's, highest first. Which bytes of a word get fg.
+uint32_t s_mask1[16];   // from 4 bits, each a pixel
+uint32_t s_mask2[4];    // from 2 bits, each two pixels
+
+EMU_INLINE uint32_t solid(uint8_t c) { return c * 0x01010101u; }
+
 EMU_INLINE void fill(uint8_t* out, int from, int to, uint8_t v)
 {
-    for (int x = from; x < to; x++) out[x] = v;
+    const uint32_t w = solid(v);
+    Word* p = reinterpret_cast<Word*>(out + from);
+    for (int i = 0; i < (to - from) / 4; i++) p[i] = w;
 }
 
-// Doubled font pixels (32/40 columns, VDG).
-EMU_INLINE void emit8x2(uint8_t* out, uint8_t bits, uint8_t fg, uint8_t bg)
+// A line's bytes, addr up to addr + 256. Most lines lie inside a block and this just
+// points there, saving the block lookup per byte of 160 of them; a line across
+// blocks gets copied. Used only by the core running renderLine.
+uint8_t s_lineCopy[257];
+
+EMU_INLINE const uint8_t* lineBytes(const Memory& mem, uint32_t addr)
 {
-    for (int j = 0; j < 8; j++) {
-        const uint8_t c = (bits & (0x80 >> j)) ? fg : bg;
-        out[j * 2] = c;
-        out[j * 2 + 1] = c;
-    }
+    if ((addr & 0x1FFF) + 257 <= 0x2000) return mem.blockPtr(int((addr >> 13) & 0x3F)) + (addr & 0x1FFF);
+    for (uint32_t i = 0; i < 257; i++) s_lineCopy[i] = mem.readPhys(addr + i);
+    return s_lineCopy;
 }
 
-// Single font pixels (64/80 columns).
-EMU_INLINE void emit8x1(uint8_t* out, uint8_t bits, uint8_t fg, uint8_t bg)
+// Doubled font pixels (32/40 columns, VDG). fg and bg are solid().
+EMU_INLINE void emit8x2(uint8_t* out, uint8_t bits, uint32_t fg, uint32_t bg)
 {
-    for (int j = 0; j < 8; j++) out[j] = (bits & (0x80 >> j)) ? fg : bg;
+    Word* p = reinterpret_cast<Word*>(out);
+    const uint32_t diff = fg ^ bg;
+    p[0] = bg ^ (diff & s_mask2[bits >> 6]);
+    p[1] = bg ^ (diff & s_mask2[(bits >> 4) & 3]);
+    p[2] = bg ^ (diff & s_mask2[(bits >> 2) & 3]);
+    p[3] = bg ^ (diff & s_mask2[bits & 3]);
+}
+
+// Single font pixels (64/80 columns). fg and bg are solid().
+EMU_INLINE void emit8x1(uint8_t* out, uint8_t bits, uint32_t fg, uint32_t bg)
+{
+    Word* p = reinterpret_cast<Word*>(out);
+    const uint32_t diff = fg ^ bg;
+    p[0] = bg ^ (diff & s_mask1[bits >> 4]);
+    p[1] = bg ^ (diff & s_mask1[bits & 15]);
 }
 
 // CoCo-compatible text. MAME's low-res font is the ROM reordered so that VDG
@@ -109,20 +139,21 @@ EMU_HOT void renderVdgText(const LineState& ls, const Memory& mem, uint8_t* out,
     const unsigned row = ls.rowInChar % 12;
     const uint8_t mode = ls.vdgMode;
     const bool css = mode & 0x08;
-    const uint8_t textBg = lut[ls.palette[css ? 14 : 12] & 0x3F];
-    const uint8_t textFg = lut[ls.palette[css ? 15 : 13] & 0x3F];
-    const uint8_t sgBg = lut[ls.palette[8] & 0x3F];
+    const uint32_t textBg = solid(lut[ls.palette[css ? 14 : 12] & 0x3F]);
+    const uint32_t textFg = solid(lut[ls.palette[css ? 15 : 13] & 0x3F]);
+    const uint32_t sgBg = solid(lut[ls.palette[8] & 0x3F]);
     const uint8_t gm1Flip = (mode & 0x20) ? 0xFF : 0x00;
     const bool gm0 = mode & 0x10;
 
+    const uint8_t* bytes = lineBytes(mem, ls.addr);
     out += kNarrowLeft;
     for (uint32_t i = 0; i < 32; i++, out += 16) {
-        const uint8_t data = mem.readPhys(ls.addr + i);
+        const uint8_t data = bytes[i];
         if (data & 0x80) {
             // Semigraphics 4: two bits per 6-line half, upper half first.
             const uint8_t cell = (row < 6) ? uint8_t(data >> 2) : data;
             const uint8_t bits = uint8_t(((cell & 2) ? 0xF0 : 0) | ((cell & 1) ? 0x0F : 0));
-            emit8x2(out, bits, lut[ls.palette[(data >> 4) & 7] & 0x3F], sgBg);
+            emit8x2(out, bits, solid(lut[ls.palette[(data >> 4) & 7] & 0x3F]), sgBg);
         } else {
             const uint8_t code = data & 0x3F;
             const bool high = code < 0x20;
@@ -151,23 +182,24 @@ EMU_HOT void renderGimeText(const LineState& ls, const Memory& mem, uint8_t* out
     const int underlineRow = lpr == 3 ? 7 : (lpr == 4 || lpr == 5) ? 8 : lpr == 6 ? 9 : -1;
 
     uint32_t offset = uint32_t(ls.ff9f & 0x7F) * 2;
-    uint8_t fg = lut[ls.palette[1] & 0x3F];
-    uint8_t bg = lut[ls.palette[0] & 0x3F];
+    uint32_t fg = solid(lut[ls.palette[1] & 0x3F]);
+    uint32_t bg = solid(lut[ls.palette[0] & 0x3F]);
+    const uint8_t* bytes = lineBytes(mem, ls.addr);
     if (!wide) out += kNarrowLeft;
     for (int i = 0; i < cols; i++) {
-        const uint32_t a = ls.addr + (offset & 0xFF);   // wraps inside 256 bytes
-        uint8_t c = mem.readPhys(a);
+        const uint32_t a = offset & 0xFF;   // wraps inside 256 bytes
+        uint8_t c = bytes[a];
         bool underline = false;
         offset++;
         if (attributes) {
-            uint8_t attr = mem.readPhys(a + 1);
+            uint8_t attr = bytes[a + 1];
             offset++;
             if ((attr & 0x80) && ls.blink) {
                 c = 0x20;
                 attr &= uint8_t(~0x40);
             }
-            fg = lut[ls.palette[8 + ((attr >> 3) & 7)] & 0x3F];
-            bg = lut[ls.palette[attr & 7] & 0x3F];
+            fg = solid(lut[ls.palette[8 + ((attr >> 3) & 7)] & 0x3F]);
+            bg = solid(lut[ls.palette[attr & 7] & 0x3F]);
             underline = (attr & 0x40) && row == underlineRow;
         }
         uint8_t bits = 0;
@@ -189,12 +221,51 @@ EMU_INLINE void emitGraphics(const LineState& ls, const Memory& mem, uint8_t* ou
 {
     const int perByte = 8 / bpp;
     const uint8_t mask = uint8_t((1 << bpp) - 1);
+    Word* p = reinterpret_cast<Word*>(out);
+
+    // One pixel as it goes into a word, or as a whole word or more.
+    const uint32_t scale = xscale == 1 ? 0x01u : xscale == 2 ? 0x0101u : 0x01010101u;
+    const int step = xscale >= 4 ? 32 : xscale * 8;
+    const int wordsPerPixel = xscale >= 4 ? xscale / 4 : 1;
+    uint32_t rep[16];
+    for (int i = 0; i < (1 << bpp); i++) rep[i] = colors[i] * scale;
+
+    const uint8_t* line = lineBytes(mem, ls.addr);
+
+    // The two that take 160 bytes a line, where the time goes: a byte is a word.
+    if (bpp == 4 && xscale == 2) {
+        for (int i = 0; i < bytes; i++) {
+            const uint8_t data = line[(offset + i) & 0xFF];
+            p[i] = rep[data >> 4] | (rep[data & 15] << 16);
+        }
+        return;
+    }
+    if (bpp == 2 && xscale == 1) {
+        for (int i = 0; i < bytes; i++) {
+            const uint8_t data = line[(offset + i) & 0xFF];
+            p[i] = rep[data >> 6] | (rep[(data >> 4) & 3] << 8) | (rep[(data >> 2) & 3] << 16) | (rep[data & 3] << 24);
+        }
+        return;
+    }
+
+    uint32_t acc = 0;
+    int shift = 0;
     for (int i = 0; i < bytes; i++) {
-        uint8_t data = mem.readPhys(ls.addr + ((offset + i) & 0xFF));
+        uint8_t data = line[(offset + i) & 0xFF];
         for (int j = 0; j < perByte; j++) {
             data = uint8_t((data << bpp) | (data >> (8 - bpp)));    // next pixel to the low bits
-            const uint8_t c = colors[data & mask];
-            for (int k = 0; k < xscale; k++) *out++ = c;
+            const uint32_t v = rep[data & mask];
+            if (step == 32) {
+                for (int k = 0; k < wordsPerPixel; k++) *p++ = v;
+            } else {
+                acc |= v << shift;
+                shift += step;
+                if (shift == 32) {
+                    *p++ = acc;
+                    acc = 0;
+                    shift = 0;
+                }
+            }
         }
     }
 }
@@ -260,10 +331,7 @@ EMU_HOT void renderArtifacted(const LineState& ls, const Memory& mem, uint8_t* o
             const unsigned v = ((window >> shift) & 0x3F) * 2;
             const uint8_t p0 = s_artifactColors[s_artifactCorrection[v]];
             const uint8_t p1 = s_artifactColors[s_artifactCorrection[v + 1]];
-            out[0] = p0;
-            out[1] = p0;
-            out[2] = p1;
-            out[3] = p1;
+            *reinterpret_cast<Word*>(out) = p0 * 0x0101u | uint32_t(p1) * 0x01010000u;
             out += 4;
         }
         prev = cur & 3;
@@ -312,6 +380,11 @@ void renderInit()
     memcpy(s_font, font_gime, sizeof s_font);
     memcpy(s_artifactFactors, kArtifactFactors, sizeof s_artifactFactors);
     memcpy(s_artifactCorrection, kArtifactCorrection, sizeof s_artifactCorrection);
+    for (unsigned v = 0; v < 16; v++) {
+        s_mask1[v] = ((v & 8) ? 0x000000FFu : 0) | ((v & 4) ? 0x0000FF00u : 0) |
+                     ((v & 2) ? 0x00FF0000u : 0) | ((v & 1) ? 0xFF000000u : 0);
+    }
+    for (unsigned v = 0; v < 4; v++) s_mask2[v] = ((v & 2) ? 0x0000FFFFu : 0) | ((v & 1) ? 0xFFFF0000u : 0);
 
     // rgbPaletteLut's world, where a device pixel is the GIME colour itself.
     uint32_t rgb[64];

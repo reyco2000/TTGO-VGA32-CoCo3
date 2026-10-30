@@ -14,7 +14,7 @@
 using namespace emu;
 
 static uint8_t g_blocks[64][0x2000];
-static uint8_t g_out[640];
+alignas(4) static uint8_t g_out[640];
 static Memory  g_mem;
 static Gime    g_gime(g_mem);
 
@@ -304,6 +304,22 @@ static void assertPacked(const LineState& ls, int x0, int bytes, int xscale, int
             for (int k = 0; k < xscale; k++, x++) TEST_ASSERT_EQUAL_HEX8(ls.palette[base + c], g_out[x]);
         }
     }
+}
+
+void test_line_across_blocks()
+{
+    // Starts 16 bytes before a block ends: the rest comes from the next block.
+    LineState ls = baseLine();
+    ls.ff98 = 0x80;
+    ls.ff99 = 0x1E;             // 160 bytes, 4 bits per pixel
+    ls.addr = kText + 0x2000 - 16;
+    poke(ls.addr + 15, {0x12});
+    poke(ls.addr + 16, {0x34});
+    render(ls);
+    assertRun(15 * 4, 15 * 4 + 2, 0x11);
+    assertRun(15 * 4 + 2, 16 * 4, 0x12);
+    assertRun(16 * 4, 16 * 4 + 2, 0x13);
+    assertRun(16 * 4 + 2, 17 * 4, 0x14);
 }
 
 void test_gfx_320x16color()
@@ -909,6 +925,7 @@ int main()
     RUN_TEST(test_vdg_char_map);
     RUN_TEST(test_vdg_t1_gm0_lowercase_gm1_inverts);
     RUN_TEST(test_vdg_semigraphics4);
+    RUN_TEST(test_line_across_blocks);
     RUN_TEST(test_gfx_320x16color);
     RUN_TEST(test_gfx_640x4color);
     RUN_TEST(test_gfx_256x2color_centered);

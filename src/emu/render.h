@@ -16,8 +16,9 @@ namespace emu {
 void renderInit();
 
 // Runs in the VGA scanline callback: no allocation, no flash access once
-// renderInit has run. lut64 and out640 must be in internal RAM there. Reads
-// video RAM directly, unsynchronised with the emulation core.
+// renderInit has run. lut64 and out640 must be in internal RAM there. out640 must
+// be 4-byte aligned. Reads video RAM directly, unsynchronised with the emulation
+// core.
 EMU_HOT void renderLine(const LineState& ls, const Memory& mem, uint8_t* out640, const uint8_t* lut64);
 
 // PMODE 4 (legacy video only) NTSC artifact colours: 0 off, 1 phase A (MAME's

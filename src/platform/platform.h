@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include "emu/coco3.h"
+#include "emu/palette.h"
 
 extern emu::Coco3 g_machine;
 
@@ -43,6 +44,24 @@ void freeRoms(RomSet&);
 // before VGA output start: it brings up FabGL's text controller, which takes the
 // I2S peripheral and would clash with a running VGA driver.
 [[noreturn]] void fatalHalt(const char* msg);
+
+// --- vga_out.cpp ------------------------------------------------------------
+// Overlay text cells: 40 x 20, each 16 x 24 VGA pixels. A cell is an ASCII code,
+// bit 7 for inverse; 0 lets the picture through.
+constexpr int kVgaOverlayCols = 40, kVgaOverlayRows = 20, kVgaOverlayCellLines = 12;
+
+// Call from core 0, once, after the last fatalHalt can happen and after a frame has
+// been published: a zeroed LineState would render as text. No way back from here
+// to fatalHalt: errors after this have to go on the overlay or on Serial.
+void vgaBegin();
+// rows: kVgaOverlayCols * kVgaOverlayRows bytes in internal RAM, read during the
+// VGA interrupt until overlay is off. Stays yours; changing it can only tear.
+void vgaSetOverlay(const uint8_t* rows, bool on);
+// Colours of the given monitor; the picture may tear for a frame. RGB at start.
+void vgaSetMonitor(emu::MonitorType monitor);
+#ifdef VGA_STATS
+void vgaPrintStats();           // one line to Serial per second's worth of counters
+#endif
 
 // --- perf.cpp ---------------------------------------------------------------
 struct PerfStats {
