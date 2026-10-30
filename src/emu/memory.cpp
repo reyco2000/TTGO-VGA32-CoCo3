@@ -25,11 +25,14 @@ void Memory::remap(const MapState& s)
         const int blk = s.mmuEnable ? (s.mmu[(s.taskSelect ? 8 : 0) + p] & 0x3F) : (0x38 + p);
         const uint8_t* rom = nullptr;
         if (!s.allRam && blk >= 0x3C) {
-            const int off = (blk & 3) * 0x2000;
+            // ROM vs RAM and internal vs cart follow the translated block;
+            // the ROM page is pinned to the CPU slot p (MAME gime.cpp).
+            const int ioff = (p & 3) * 0x2000;
+            const int coff = (p & 1) * 0x2000; // 16K cart_ mirrored
             switch (s.romMode & 3) {
-            case 2:  rom = rom_ + off; break;
-            case 3:  rom = cart_ + (off & 0x2000); break; // 16K cart mirrored over 32K
-            default: rom = (blk < 0x3E) ? rom_ + off : cart_ + (off & 0x2000); break;
+            case 2:  rom = rom_ + ioff; break;
+            case 3:  rom = cart_ + coff; break;
+            default: rom = (blk < 0x3E) ? rom_ + ioff : cart_ + coff; break;
             }
         }
         if (rom) {
