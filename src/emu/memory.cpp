@@ -20,21 +20,22 @@ void Memory::loadRoms(const uint8_t* coco3_32k, const uint8_t* cart, size_t cart
 
 void Memory::remap(const MapState& s)
 {
+    // As in MAME gime.cpp update_memory(): ROM is decided on the MMU-translated block.
     for (int p = 0; p < 8; p++) {
+        const int blk = s.mmuEnable ? (s.mmu[(s.taskSelect ? 8 : 0) + p] & 0x3F) : (0x38 + p);
         const uint8_t* rom = nullptr;
-        if (!s.allRam && p >= 4) {
-            const int off = (p - 4) * 0x2000;
+        if (!s.allRam && blk >= 0x3C) {
+            const int off = (blk & 3) * 0x2000;
             switch (s.romMode & 3) {
             case 2:  rom = rom_ + off; break;
             case 3:  rom = cart_ + (off & 0x2000); break; // 16K cart mirrored over 32K
-            default: rom = (p < 6) ? rom_ + off : cart_ + (off - 0x4000); break;
+            default: rom = (blk < 0x3E) ? rom_ + off : cart_ + (off & 0x2000); break;
             }
         }
         if (rom) {
             rd_[p] = rom;
             wr_[p] = scratch_;
         } else {
-            int blk = s.mmuEnable ? (s.mmu[(s.taskSelect ? 8 : 0) + p] & 0x3F) : (0x38 + p);
             rd_[p] = wr_[p] = blocks_[blk];
         }
     }

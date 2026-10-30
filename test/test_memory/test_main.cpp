@@ -102,6 +102,52 @@ void test_all_ram()
     TEST_ASSERT_TRUE(g_mem.blockPtr(0x3C) == g_blocks[0x3C]);
 }
 
+void test_mmu_on_page4_low_block_is_ram()
+{
+    MapState s{};
+    s.mmuEnable = true; s.allRam = false; s.romMode = 0;
+    for (int i = 0; i < 8; i++) s.mmu[i] = 0x38 + i;
+    s.mmu[4] = 0x10;
+    g_mem.remap(s);
+    TEST_ASSERT_EQUAL_UINT8(0x10, g_mem.read(0x8000));
+    g_mem.write(0x8000, 0x66);
+    TEST_ASSERT_EQUAL_UINT8(0x66, g_blocks[0x10][0]);
+}
+
+void test_mmu_on_page0_rom_block_is_rom()
+{
+    MapState s{};
+    s.mmuEnable = true; s.allRam = false; s.romMode = 0;
+    s.mmu[0] = 0x3C;
+    g_mem.remap(s);
+    TEST_ASSERT_EQUAL_UINT8(0xA0, g_mem.read(0x0000));
+}
+
+void test_cart_16k_halves_and_8k_mirror()
+{
+    static uint8_t c16[0x4000];
+    memset(c16, 0xD0, 0x2000);
+    memset(c16 + 0x2000, 0xD1, 0x2000);
+    g_mem.loadRoms(g_rom, c16, sizeof c16);
+    MapState s{};
+    s.allRam = false; s.romMode = 0;
+    g_mem.remap(s);
+    TEST_ASSERT_EQUAL_UINT8(0xD0, g_mem.read(0xC000));
+    TEST_ASSERT_EQUAL_UINT8(0xD1, g_mem.read(0xE000));
+    s.romMode = 3;
+    g_mem.remap(s);
+    TEST_ASSERT_EQUAL_UINT8(0xD0, g_mem.read(0x8000));
+    TEST_ASSERT_EQUAL_UINT8(0xD1, g_mem.read(0xA000));
+    // 8K cart (from setUp semantics): mirrored
+    static uint8_t c8[0x2000];
+    memset(c8, 0xE0, sizeof c8);
+    g_mem.loadRoms(g_rom, c8, sizeof c8);
+    s.romMode = 0;
+    g_mem.remap(s);
+    TEST_ASSERT_EQUAL_UINT8(0xE0, g_mem.read(0xC000));
+    TEST_ASSERT_EQUAL_UINT8(0xE0, g_mem.read(0xE000));
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -112,5 +158,8 @@ int main()
     RUN_TEST(test_rom_mode_32_cart);
     RUN_TEST(test_rom_write_ignored);
     RUN_TEST(test_all_ram);
+    RUN_TEST(test_mmu_on_page4_low_block_is_ram);
+    RUN_TEST(test_mmu_on_page0_rom_block_is_rom);
+    RUN_TEST(test_cart_16k_halves_and_8k_mirror);
     return UNITY_END();
 }
