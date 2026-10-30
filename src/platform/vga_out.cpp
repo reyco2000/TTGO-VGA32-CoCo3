@@ -35,9 +35,9 @@ uint8_t s_raw[64];          // device pixel of each RRGGBB colour
 uint8_t s_lut64[64];        // from the last buildLut
 alignas(4) uint8_t s_out640[kWidth];     // renderLine writes it a word at a time
 uint8_t s_font[sizeof font_gime];   // the flash copy isn't for the interrupt
-uint8_t s_overlayFg, s_overlayBg;
+uint32_t s_overlayFg, s_overlayBg;      // the pixel in all 4 bytes of a word
+uint32_t s_overlayMask[4];              // from 2 font bits, leftmost highest: their 2 pixels each
 
-const LineState* s_frame;   // one pointer for a whole VGA frame
 std::atomic<const uint8_t*> s_overlay{nullptr};
 
 #ifdef VIDEO_PER_FRAME_STATE
@@ -46,47 +46,61 @@ LineState s_line0;          // the frame's mode and palette
 
 #ifdef VGA_STATS
 struct VgaStats {
-    uint32_t calls, sumCycles, maxCycles, late;
+    uint32_t calls, sumCycles, maxCycles, late, overrun;
     int core;
 };
 volatile VgaStats s_stats;
+constexpr uint32_t kCallbackLimit = 29000;
 #endif
 
 const uint8_t* rawColor(uint8_t rgb) { return &s_raw[rgb & 0x3F]; }
 
-// Text cells, drawn the way 40 columns are.
+// Text cells, drawn the way 40 columns are, a word at a time.
 IRAM_ATTR void drawOverlay(const uint8_t* cells, int line, uint8_t* out)
 {
     const unsigned row = unsigned(line) / kVgaOverlayCellLines;
     if (row >= kVgaOverlayRows) return;
     const unsigned inCell = unsigned(line) % kVgaOverlayCellLines;
     cells += row * kVgaOverlayCols;
-    for (int col = 0; col < kVgaOverlayCols; col++, out += 16) {
+    uint32_t* p = reinterpret_cast<uint32_t*>(out);
+    const uint32_t bg = s_overlayBg, diff = s_overlayFg ^ s_overlayBg;
+    for (int col = 0; col < kVgaOverlayCols; col++, p += 4) {
         const uint8_t c = cells[col];
         if (!c) continue;
         uint8_t bits = inCell < 11 ? s_font[(c & 0x7F) * 12u + inCell + 1] : 0;
         if (c & 0x80) bits = uint8_t(~bits);
-        for (int j = 0; j < 8; j++) {
-            const uint8_t p = (bits & (0x80 >> j)) ? s_overlayFg : s_overlayBg;
-            out[j * 2] = p;
-            out[j * 2 + 1] = p;
-        }
+        p[0] = bg ^ (diff & s_overlayMask[bits >> 6]);
+        p[1] = bg ^ (diff & s_overlayMask[(bits >> 4) & 3]);
+        p[2] = bg ^ (diff & s_overlayMask[(bits >> 2) & 3]);
+        p[3] = bg ^ (diff & s_overlayMask[bits & 3]);
     }
 }
 
+#ifdef VGA_STATS
+// late is the picture limit: the DMA engine was already fetching the line just
+// drawn, so its left part shows the previous contents. Measured: a VGA row is 2
+// descriptors, 12 bytes each, counted from the one that raised the interrupt. Line
+// 0's lines come after vblank and are not counted.
+constexpr uint32_t kDescsToFirstLine = 4 * 2, kDescsToSecondLine = 6 * 2;
+IRAM_ATTR void countLate(int scanLine, uint32_t eofDesc, uint32_t limit)
+{
+    if (scanLine != 0 && (I2S1.out_link_dscr - eofDesc) / 12 >= limit) s_stats.late = s_stats.late + 1;
+}
+#endif
+
 // One CoCo line to the buffer its two VGA lines share.
-IRAM_ATTR void drawLine(int line, uint8_t* dest)
+IRAM_ATTR void drawLine(const LineState* frame, int line, uint8_t* dest)
 {
 #ifdef VIDEO_PER_FRAME_STATE
     LineState ls = s_line0;
-    const LineState& own = s_frame[line];
+    const LineState& own = frame[line];
     ls.addr = own.addr;
     ls.rowInChar = own.rowInChar;
     ls.border = own.border;
     ls.blink = own.blink;
     renderLine(ls, g_machine.mem, s_out640, s_lut64);
 #else
-    renderLine(s_frame[line], g_machine.mem, s_out640, s_lut64);
+    renderLine(frame[line], g_machine.mem, s_out640, s_lut64);
 #endif
 
     const uint8_t* cells = s_overlay.load(std::memory_order_acquire);
@@ -102,11 +116,11 @@ IRAM_ATTR void drawLine(int line, uint8_t* dest)
     }
 }
 
-// FabGL calls this at the end of VGA line N, N a multiple of 4, with scanLine N+4
-// and that line's buffer, which the next 3 follow in memory. The DMA engine gets to
-// line N+4 about 3.2 VGA lines later, 24400 cycles. Two lines per callback would
-// leave 1.2 VGA lines for one CoCo line, 9150 cycles, and a line of 160 bytes in
-// PSRAM can take 11000. Line 0 has all of vblank.
+// FabGL calls this with scanLine N+4 and that line's buffer, which the next 3 follow
+// in memory; N, a multiple of 4, is the line whose DMA descriptor raised the
+// interrupt. Measured by polling the DMA register from here: the DMA engine starts
+// fetching line N+4 about 16500 cycles after this is entered and line N+6 about
+// 31700 after, and a callback past about 29000 starts losing interrupts.
 IRAM_ATTR void drawScanline(void*, uint8_t* dest, int scanLine)
 {
 #ifdef VGA_STATS
@@ -114,24 +128,30 @@ IRAM_ATTR void drawScanline(void*, uint8_t* dest, int scanLine)
     const uint32_t eofDesc = I2S1.out_eof_des_addr;
 #endif
 
-    if (scanLine == 0) {
-        s_frame = g_machine.video.frontLines();
+    // Per callback: core 1 rewrites the back buffer right after publishing, so a
+    // pointer held for a frame soon has lines being rewritten under it. A publish
+    // now only moves the picture to the next frame at a line boundary.
+    const LineState* frame = g_machine.video.frontLines();
 #ifdef VIDEO_PER_FRAME_STATE
-        s_line0 = s_frame[0];
+    if (scanLine == 0) s_line0 = frame[0];
 #endif
-    }
     const int line = scanLine >> 1;
-    drawLine(line, dest);
-    drawLine(line + 1, dest + 2 * kWidth);
+    drawLine(frame, line, dest);
 #ifdef VGA_STATS
-    // A row is 3 DMA descriptors of 12 bytes: the interrupt comes after line N's
-    // pixels, and line N+4's are 4 rows on.
-    const uint32_t desc = (I2S1.out_link_dscr - eofDesc) / 12;
-    if (scanLine != 0 && desc >= 12) s_stats.late = s_stats.late + 1;
+    countLate(scanLine, eofDesc, kDescsToFirstLine);
+#endif
+    drawLine(frame, line + 1, dest + 2 * kWidth);
+#ifdef VGA_STATS
+    countLate(scanLine, eofDesc, kDescsToSecondLine);
+#endif
+#ifdef VGA_STATS
     const uint32_t dt = ESP.getCycleCount() - t0;
     s_stats.calls = s_stats.calls + 2;
     s_stats.sumCycles = s_stats.sumCycles + dt;
     if (dt > s_stats.maxCycles) s_stats.maxCycles = dt;     // of the two lines
+    // overrun: the interrupt limit, measured by stretching the callback. Calls per
+    // second, about 14540 when healthy, begin to fall here and halve by 30000.
+    if (dt > kCallbackLimit) s_stats.overrun = s_stats.overrun + 1;
     s_stats.core = xPortGetCoreID();
 #endif
 }
@@ -157,8 +177,9 @@ void vgaBegin()
     // After setResolution: a raw pixel carries the sync levels of the mode.
     for (int rgb = 0; rgb < 64; rgb++)
         s_raw[rgb] = s_vga->createRawPixel(RGB222((rgb >> 4) & 3, (rgb >> 2) & 3, rgb & 3));
-    s_overlayFg = s_raw[kOverlayFg];
-    s_overlayBg = s_raw[kOverlayBg];
+    s_overlayFg = s_raw[kOverlayFg] * 0x01010101u;
+    s_overlayBg = s_raw[kOverlayBg] * 0x01010101u;
+    for (unsigned v = 0; v < 4; v++) s_overlayMask[v] = ((v & 2) ? 0x0000FFFFu : 0) | ((v & 1) ? 0xFFFF0000u : 0);
     vgaSetMonitor(MonitorType::RGB);
 
     // Odd lines share the even line's buffer: the doubled line needs no copy. Black
@@ -172,7 +193,6 @@ void vgaBegin()
         for (int x = 0; x < kWidth; x++) buf[x] = s_raw[0];
     }
 
-    s_frame = g_machine.video.frontLines();
     s_vga->run();
 
     // run() names core 0 the busy one. FabGL's quietCore() picks where its other
@@ -190,14 +210,16 @@ void vgaPrintStats()
 {
     portDISABLE_INTERRUPTS();
     const uint32_t calls = s_stats.calls, sum = s_stats.sumCycles, max = s_stats.maxCycles, late = s_stats.late;
+    const uint32_t overrun = s_stats.overrun;
     const int core = s_stats.core;
     s_stats.calls = 0;
     s_stats.sumCycles = 0;
     s_stats.maxCycles = 0;
     s_stats.late = 0;
+    s_stats.overrun = 0;
     portENABLE_INTERRUPTS();
-    Serial.printf("vga core=%d calls=%u avgCycles=%u maxCycles=%u late=%u core0Pct=%u\n", core, unsigned(calls),
-                  unsigned(calls ? sum / calls : 0), unsigned(max / 2), unsigned(late),
+    Serial.printf("vga core=%d calls=%u avgCycles=%u maxCallback=%u late=%u overrun=%u core0Pct=%u\n", core, unsigned(calls),
+                  unsigned(calls ? sum / calls : 0), unsigned(max), unsigned(late), unsigned(overrun),
                   unsigned(uint64_t(sum) * 100 / getCpuFrequencyMhz() / 1000000));
 }
 #endif

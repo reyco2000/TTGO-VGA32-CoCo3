@@ -2,6 +2,7 @@
 // copyright-holders:reyco
 #include <Arduino.h>
 #include "esp_heap_caps.h"
+#include "esp_system.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "platform/platform.h"
@@ -57,6 +58,8 @@ void sysTask(void*)
 {
     Serial.begin(115200);
     Serial.println("coco3 boot");
+    // GPIO15 is VSYNC and can silence the ROM's boot text, so this is the only record.
+    Serial.printf("reset reason %d\n", int(esp_reset_reason()));
     Serial.printf("chip %s rev %u, %u MHz, flash %u bytes\n", ESP.getChipModel(), unsigned(ESP.getChipRevision()),
                   unsigned(ESP.getCpuFreqMHz()), unsigned(ESP.getFlashChipSize()));
     Serial.printf("psram %u bytes\n", unsigned(ESP.getPsramSize()));

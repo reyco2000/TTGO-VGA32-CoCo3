@@ -1,13 +1,10 @@
 # The scanline path gets its own flags, without touching the rest of the firmware.
 #
 # -Os: the framework's flags put it after build_flags, so it beats our -O2.
-# -mfix-esp32-psram-cache-issue: a memw after every store, which is most of the cost
-# of writing a line pixel by pixel. What it protects against is a store to PSRAM
-# getting lost (sdkconfig CONFIG_SPIRAM_CACHE_WORKAROUND); these two files only ever
-# read PSRAM, and store to internal RAM.
+# -fstack-protector: a guard check in each call of a function run from an interrupt.
 Import("env")
 
-DROP = {"-Os", "-mfix-esp32-psram-cache-issue", "-fstack-protector"}
+DROP = {"-Os", "-fstack-protector"}
 
 
 def fast(build_env, node):
