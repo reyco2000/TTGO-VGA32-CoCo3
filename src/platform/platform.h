@@ -13,6 +13,9 @@ extern emu::Coco3 g_machine;
 // --- main.cpp ---------------------------------------------------------------
 // Set g_pauseRequest, then wait for g_paused: emuTask stops between frames and
 // stays stopped until the request is cleared. Time spent paused is not owed.
+// After clearing the request, wait for !g_paused before requesting again:
+// g_paused still reads true until emuTask has resumed, so it would not yet
+// acknowledge the new request.
 extern std::atomic<bool> g_pauseRequest, g_paused;
 void emuTask(void*);
 
@@ -36,8 +39,9 @@ bool sdMount();
 // roms holds nothing. On success release the buffers with freeRoms().
 RomError loadRoms(RomSet&, const char** failedName, size_t* expected);
 void freeRoms(RomSet&);
-// Shows msg on VGA and on Serial and never returns. Only for before emuTask
-// starts: it brings up FabGL's text controller, which holds the I2S peripheral.
+// Shows msg on VGA and on Serial and never returns. Only safe before emuTask and
+// before VGA output start: it brings up FabGL's text controller, which takes the
+// I2S peripheral and would clash with a running VGA driver.
 [[noreturn]] void fatalHalt(const char* msg);
 
 // --- perf.cpp ---------------------------------------------------------------

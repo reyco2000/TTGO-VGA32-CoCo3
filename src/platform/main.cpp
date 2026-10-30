@@ -14,6 +14,8 @@ namespace {
 
 constexpr size_t kMinPsram = 512 * 1024;
 constexpr int64_t kTickUs = 1000000 / configTICK_RATE_HZ;
+// Repaying debt makes audio faster than it drains: 2 frames is 524 samples, which fits the 1024-sample ring.
+constexpr int64_t kMaxBacklogUs = 2 * int64_t(kFramePeriodUs);
 
 constexpr int kSysCore = 0, kEmuCore = 1;
 constexpr uint32_t kSysStack = 8192, kEmuStack = 4096;
@@ -123,10 +125,15 @@ void emuTask(void*)
         const int64_t t1 = esp_timer_get_time();
 
         // From the start every time, so rounding never adds up. Behind schedule
-        // means no wait at all: no frame is dropped, and the backlog is worked
-        // off at full speed.
+        // means no wait at all: no frame is dropped, and a small backlog is worked
+        // off at full speed. Past the cap the debt is forgiven: the schedule
+        // restarts from now, and only wall-clock time is lost.
         const int64_t next = start + int64_t(++n) * kFramePeriodUs;
         const int64_t remain = next - t1;
+        if (remain < -kMaxBacklogUs) {
+            start = t1;
+            n = 0;
+        }
         if (remain > 2 * kTickUs) vTaskDelay(TickType_t(remain / kTickUs - 1));   // lets core 1's idle task run
         int64_t t2 = esp_timer_get_time();
         while (t2 < next) t2 = esp_timer_get_time();
