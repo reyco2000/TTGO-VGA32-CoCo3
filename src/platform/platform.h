@@ -9,6 +9,7 @@
 #include "emu/coco3.h"
 #include "emu/keymap.h"
 #include "emu/palette.h"
+#include "platform/menu_logic.h"
 
 extern emu::Coco3 g_machine;
 
@@ -44,15 +45,34 @@ void inputPrintStats();         // one line to Serial per call
 #endif
 
 // --- menu.cpp ---------------------------------------------------------------
-// Called from inputTask on F3. T21 builds it; a stub until then.
+// All from inputTask, which is what drives the menu: it keeps draining the keyboard and
+// mouse with the menu open, and KeyFeed and KeyMapper stay its own. A slow step (the
+// listing, a new disk, a mount) holds up only that task, and FabGL's queue keeps the keys
+// meanwhile.
+//
+// menuOpen pauses the machine at a frame boundary, holds the sound, flushes the disks and
+// shows the menu. The caller then clears its held keys. menuKey takes each key press
+// (first false for a typematic repeat), and when menuActive goes false the menu has shut:
+// the machine runs again with no time owed.
+//
+// The overlay: the menu covers the whole screen and wins while it is up. The perf overlay
+// keeps its on/off state underneath, F11 or the item changing it, and comes back on close.
+//
+// Swapping a disk: a write the machine has assembled but not yet sent to the disk service
+// lands on the image then in the drive, as it would on a real floppy with a disk changed
+// mid-write. No warning is given.
 void menuOpen();
+void menuKey(MenuKey key, bool first);
+bool menuActive();
 
 // --- audio_out.cpp ----------------------------------------------------------
 // Call from core 0, once, after vgaBegin: starts I2S0 on GPIO25 and audioTask, which
 // takes samples from the ring. No interrupts. Past fatalHalt, so a failure only logs.
 void audioBegin(emu::AudioRing<emu::kAudioRingSize>&);
 void audioTask(void*);
-// Any core: while on, the output sits at the midpoint and samples are still taken.
+// Any core: while on, the output holds its last level, so turning it on makes no thump, and
+// samples are still taken and thrown away. Meant for a paused machine: off again, it waits
+// for the ring to fill as it did at the start.
 void audioMute(bool on);
 #ifdef VGA_STATS
 void audioPrintStats(emu::AudioRing<emu::kAudioRingSize>&, uint32_t fillMin, uint32_t fillMax);
@@ -90,7 +110,8 @@ bool allocateCocoRam(emu::Coco3&, int* failedBlock = nullptr);
 // --- rom_loader.cpp ---------------------------------------------------------
 constexpr const char* kSdMountPath = "/sdcard";     // FAT volume, for stdio paths
 constexpr const char* kRomDir = "/coco/roms/";      // relative to the volume
-constexpr const char* kDiskDir = "/coco/disks/";    // relative to the volume
+constexpr const char* kCocoDir = "/coco/";          // relative to the volume: disks too
+constexpr const char* kDiskDir = "/coco/disks/";    // relative to the volume: and new blank disks
 
 struct RomSet { uint8_t* coco3; uint8_t* disk; };
 enum class RomError { Ok, NoCard, Missing, BadSize, NoMemory };
@@ -144,6 +165,9 @@ void perfPrint();               // one line to Serial; not from core 1
 // core 0, as the formatting must stay off core 1. T18 calls the toggle on F11.
 void perfToggleOverlay();
 void perfOverlayUpdate();       // about once a second; does nothing while it is off
+// inputTask. While suspended the toggle only changes the state: see menuOpen.
+bool perfOverlayOn();
+void perfOverlaySuspend(bool suspended);
 #ifdef VGA_STATS
 // Core 1, per frame: the ring around runFrame() and whether the backlog cap was hit.
 void perfNoteFill(size_t fill);

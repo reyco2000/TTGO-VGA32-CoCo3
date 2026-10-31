@@ -29,8 +29,7 @@ inline uint16_t keyIdentity(const uint8_t scancode[8], uint16_t vk)
 }
 
 // The key a US layout's shifted symbol sits on. KeyMapper's positional mode remaps by
-// the unshifted key and FabGL names the shifted symbol. 6 is missing: VK_CARET has no
-// PcKey, so it never gets here.
+// the unshifted key and FabGL names the shifted symbol.
 inline PcKey unshiftedIdentity(PcKey k)
 {
     switch (k) {
@@ -45,10 +44,13 @@ inline PcKey unshiftedIdentity(PcKey k)
     case PcKey::HASH:       return PcKey::D3;
     case PcKey::DOLLAR:     return PcKey::D4;
     case PcKey::PERCENT:    return PcKey::D5;
+    case PcKey::CARET:      return PcKey::D6;
     case PcKey::AMPERSAND:  return PcKey::D7;
     case PcKey::ASTERISK:   return PcKey::D8;
     case PcKey::LEFTPAREN:  return PcKey::D9;
     case PcKey::RIGHTPAREN: return PcKey::D0;
+    case PcKey::UNDERSCORE: return PcKey::MINUS;
+    case PcKey::LEFTBRACE:  return PcKey::LEFTBRACKET;
     default:                return k;
     }
 }
@@ -94,6 +96,16 @@ public:
                 return;
             }
         }
+    }
+
+    // For the menu: the matrix goes clear, and each key still held now does nothing more
+    // until it is released and pressed again, repeats included. So a key held across the
+    // menu can't come back stuck, the key that closed it isn't typed into the machine, and
+    // its release still finds its slot.
+    void releaseHeld()
+    {
+        for (Slot& s : slot_) s.key = PcKey::None;
+        mapper_.releaseAll();
     }
 
 private:

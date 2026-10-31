@@ -18,4 +18,8 @@ constexpr uint32_t kFramePeriodUs       = 16683;
 constexpr uint32_t kBlockSize           = 0x2000;
 constexpr uint32_t kBlockCount          = 64;
 constexpr uint32_t kAudioRingSize       = 1024;
+// What the speaker rests at with nothing playing, about mid-scale. Between MAME's silence
+// (0x80 on an unsigned scale) and where the ROM leaves the DAC (124), so a change between
+// them is a couple of steps and no click.
+constexpr uint8_t  kAudioIdle           = 0x7E;
 } // namespace emu

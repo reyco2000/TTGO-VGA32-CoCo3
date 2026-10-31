@@ -220,7 +220,8 @@ void vgaBegin()
     s_overlayFg = s_raw[kOverlayFg] * 0x01010101u;
     s_overlayBg = s_raw[kOverlayBg] * 0x01010101u;
     for (unsigned v = 0; v < 4; v++) s_overlayMask[v] = ((v & 2) ? 0x0000FFFFu : 0) | ((v & 1) ? 0xFFFF0000u : 0);
-    vgaSetMonitor(MonitorType::RGB);
+    vgaSetMonitor(MonitorType::RGB);    // after renderInit, which puts the renderer's own back
+    setArtifactMode(0);                 // no artifact colours on an RGB monitor: the menu's default
 
     // Odd lines share the even line's buffer: the doubled line needs no copy. Black
     // until the callback has been round once.

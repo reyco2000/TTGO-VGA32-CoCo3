@@ -26,6 +26,7 @@ uint64_t s_winEmuUs, s_winWaitUs, s_winCycles;
 // in the usual modes; the other rows stay 0 and let the picture through.
 uint8_t s_overlayCells[kVgaOverlayCols * kVgaOverlayRows];
 std::atomic<bool> s_overlayOn{false};
+bool s_overlaySuspended;        // inputTask's only, as are the toggle and the suspend
 
 #ifdef VGA_STATS
 std::atomic<uint32_t> s_worstEmuUs{0}, s_backlogCaps{0};
@@ -143,7 +144,18 @@ void perfToggleOverlay()
     const bool on = !s_overlayOn.load(std::memory_order_relaxed);
     if (on) formatOverlay();
     s_overlayOn.store(on, std::memory_order_relaxed);
-    vgaSetOverlay(s_overlayCells, on);
+    if (!s_overlaySuspended) vgaSetOverlay(s_overlayCells, on);
+}
+
+bool perfOverlayOn() { return s_overlayOn.load(std::memory_order_relaxed); }
+
+void perfOverlaySuspend(bool suspended)
+{
+    s_overlaySuspended = suspended;
+    if (!suspended && perfOverlayOn()) {
+        formatOverlay();
+        vgaSetOverlay(s_overlayCells, true);
+    }
 }
 
 void perfOverlayUpdate()

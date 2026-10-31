@@ -16,7 +16,7 @@ using namespace emu;
 
 namespace {
 
-constexpr uint32_t kInputStack = 4096;
+constexpr uint32_t kInputStack = 5120;       // the menu runs here: long file names go on the stack
 constexpr UBaseType_t kInputPriority = 2;   // over sysTask, under FabGL's two at 5
 constexpr int kInputCore = 0;
 // The mouse's packet queue holds one and the mouse sends one per 16 ms at FabGL's 60
@@ -86,7 +86,41 @@ PcKey toPcKey(fabgl::VirtualKey vk)
     case VK_SPACE:      return PcKey::SPACE;
     case VK_LSHIFT:     return PcKey::LSHIFT;
     case VK_RSHIFT:     return PcKey::RSHIFT;
+    case VK_CARET:      return PcKey::CARET;
+    case VK_UNDERSCORE: return PcKey::UNDERSCORE;
+    case VK_LEFTBRACKET: return PcKey::LEFTBRACKET;
+    case VK_LEFTBRACE:  return PcKey::LEFTBRACE;
     default:            return PcKey::None;
+    }
+}
+
+MenuKey toMenuKey(const fabgl::VirtualKeyItem& item)
+{
+    using namespace fabgl;
+    switch (item.vk) {
+    case VK_UP:
+    case VK_KP_UP:       return MenuKey::Up;
+    case VK_DOWN:
+    case VK_KP_DOWN:     return MenuKey::Down;
+    case VK_LEFT:
+    case VK_KP_LEFT:     return MenuKey::Left;
+    case VK_RIGHT:
+    case VK_KP_RIGHT:    return MenuKey::Right;
+    case VK_PAGEUP:
+    case VK_KP_PAGEUP:   return MenuKey::PageUp;
+    case VK_PAGEDOWN:
+    case VK_KP_PAGEDOWN: return MenuKey::PageDown;
+    case VK_HOME:
+    case VK_KP_HOME:     return MenuKey::Home;
+    case VK_END:
+    case VK_KP_END:      return MenuKey::End;
+    case VK_RETURN:
+    case VK_KP_ENTER:    return MenuKey::Enter;
+    case VK_ESCAPE:      return MenuKey::Esc;
+    case VK_F3:          return MenuKey::F3;
+    case VK_F11:         return MenuKey::F11;
+    case VK_F12:         return item.CTRL ? MenuKey::CtrlF12 : MenuKey::F12;
+    default:             return MenuKey::None;
     }
 }
 
@@ -94,7 +128,16 @@ void handleKey(KeyFeed& feed, const fabgl::VirtualKeyItem& item)
 {
     const uint16_t id = keyIdentity(item.scancode, uint16_t(item.vk));
     if (!item.down) {
-        feed.up(id);
+        feed.up(id);    // a key held from before the menu or pressed in it comes up the same
+        return;
+    }
+    // The menu has every key press while it is open. Tracked as None, its slot is what
+    // takes the repeats and the release, whenever they come. The menu never sees KeyFeed
+    // or KeyMapper, which belong to this task.
+    if (menuActive()) {
+        const bool first = feed.down(id, PcKey::None, item.SHIFT);
+        menuKey(toMenuKey(item), first);
+        if (!menuActive()) feed.releaseHeld();
         return;
     }
     // None here gets them tracked, so holding one acts only once.
@@ -103,6 +146,7 @@ void handleKey(KeyFeed& feed, const fabgl::VirtualKeyItem& item)
     switch (item.vk) {
     case fabgl::VK_F3:
         menuOpen();
+        feed.releaseHeld();
         break;
     case fabgl::VK_F11:
         perfToggleOverlay();
@@ -146,7 +190,9 @@ void inputTask(void*)
             fabgl::MouseDelta d;
             while (mouse->deltaAvailable()) {
                 if (!mouse->getNextDelta(&d, 0, false)) break;
-                stick.move(d.deltaX, d.deltaY, d.overflowX, d.overflowY);
+                // Moving it in the menu doesn't move the stick. Buttons always follow, so
+                // a release isn't lost.
+                if (!menuActive()) stick.move(d.deltaX, d.deltaY, d.overflowX, d.overflowY);
                 stick.buttons(d.buttons.left, d.buttons.right);
 #ifdef VGA_STATS
                 s_events.fetch_add(1, std::memory_order_relaxed);

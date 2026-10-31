@@ -166,11 +166,11 @@ void test_sound_other_mux_channels_are_silent()
     dacOut(0xFC);
     g_m.write(0xFF23, 0x3C);
     selectMux(true, false);     // cassette, none loaded
-    TEST_ASSERT_EQUAL_UINT8(0, oneFrameSample());
+    TEST_ASSERT_EQUAL_UINT8(kAudioIdle, oneFrameSample());
     selectMux(false, true);     // cartridge SND
-    TEST_ASSERT_EQUAL_UINT8(0, oneFrameSample());
+    TEST_ASSERT_EQUAL_UINT8(kAudioIdle, oneFrameSample());
     selectMux(true, true);      // grounded
-    TEST_ASSERT_EQUAL_UINT8(0, oneFrameSample());
+    TEST_ASSERT_EQUAL_UINT8(kAudioIdle, oneFrameSample());
 }
 
 void test_sound_inhibit_holds_last_value()
@@ -193,9 +193,16 @@ void test_single_bit_sound_ignores_enable_and_mux()
     g_m.write(0xFF22, 0x02);
     g_m.write(0xFF23, 0x34);
     g_m.write(0xFF22, 0x02);
-    TEST_ASSERT_EQUAL_UINT8(0xFC, oneFrameSample());
+    TEST_ASSERT_EQUAL_UINT8(0xFF, oneFrameSample());        // on top of the idle level, clipped
     g_m.write(0xFF22, 0x00);
-    TEST_ASSERT_EQUAL_UINT8(0x00, oneFrameSample());
+    TEST_ASSERT_EQUAL_UINT8(kAudioIdle, oneFrameSample());
+}
+
+// PA comes out of reset high, which is 0xFC on the DAC, but the mux is on a silent channel.
+void test_reset_is_at_the_idle_level()
+{
+    g_m.reset(false);
+    TEST_ASSERT_EQUAL_UINT8(kAudioIdle, oneFrameSample());
 }
 
 // --- bus decode ------------------------------------------------------------
@@ -1022,6 +1029,7 @@ int main(int, char**)
     RUN_TEST(test_sound_other_mux_channels_are_silent);
     RUN_TEST(test_sound_inhibit_holds_last_value);
     RUN_TEST(test_single_bit_sound_ignores_enable_and_mux);
+    RUN_TEST(test_reset_is_at_the_idle_level);
     RUN_TEST(test_vectors_always_internal_rom);
     RUN_TEST(test_reset_reads_vector_from_rom);
     RUN_TEST(test_hard_reset_clears_ram_soft_keeps_it);

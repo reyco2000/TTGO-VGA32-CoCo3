@@ -62,7 +62,9 @@ Map symbolMap(PcKey k)
 }
 
 // Positional: the PC key at a position acts as the CoCo key there, with the
-// real shift state. Keys not listed fall back to the symbol mapping.
+// real shift state. Keys not listed fall back to the symbol mapping. As MAME
+// coco12.cpp lays it out: the CoCo's number row ends 0 : -, so PC - is : (and shift
+// is *), PC = is - (and shift is =), and @ is on PC [.
 Map positionalMap(PcKey k)
 {
   switch (k) {
@@ -71,7 +73,9 @@ Map positionalMap(PcKey k)
     case PcKey::COMMA:     return {true, CocoKey::COMMA, S::Real};
     case PcKey::PERIOD:    return {true, CocoKey::PERIOD, S::Real};
     case PcKey::SLASH:     return {true, CocoKey::SLASH, S::Real};
-    case PcKey::MINUS:     return {true, CocoKey::MINUS, S::Real};
+    case PcKey::MINUS:     return {true, CocoKey::COLON, S::Real};
+    case PcKey::EQUALS:    return {true, CocoKey::MINUS, S::Real};
+    case PcKey::LEFTBRACKET: return {true, CocoKey::AT, S::Real};
     default:               return symbolMap(k);
   }
 }

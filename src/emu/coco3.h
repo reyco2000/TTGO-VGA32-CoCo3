@@ -75,7 +75,7 @@ private:
     int32_t accum_ = 0;                 // 16.16 cycles owed to the CPU
     uint8_t dac_ = 0;                   // 6 bits
     uint8_t muxAddr_ = 0;               // bit0 SEL1 (PIA0 CA2), bit1 SEL2 (PIA0 CB2)
-    uint8_t muxOut_ = 0;                // what the mux's sound selector last passed
+    uint8_t muxOut_ = kAudioIdle;       // what the mux's sound selector last passed
     bool    soundEnable_ = true;        // PIA1 CB2; low inhibits the sound selector
     bool    singleBit_ = false;         // PIA1 PB1
     bool    prevAnyPressed_ = false;

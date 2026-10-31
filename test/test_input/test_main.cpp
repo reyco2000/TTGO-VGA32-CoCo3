@@ -80,6 +80,9 @@ void test_unshifted_identity_table()
     TEST_ASSERT_TRUE(unshiftedIdentity(PcKey::ASTERISK) == PcKey::D8);
     TEST_ASSERT_TRUE(unshiftedIdentity(PcKey::LEFTPAREN) == PcKey::D9);
     TEST_ASSERT_TRUE(unshiftedIdentity(PcKey::RIGHTPAREN) == PcKey::D0);
+    TEST_ASSERT_TRUE(unshiftedIdentity(PcKey::CARET) == PcKey::D6);
+    TEST_ASSERT_TRUE(unshiftedIdentity(PcKey::UNDERSCORE) == PcKey::MINUS);
+    TEST_ASSERT_TRUE(unshiftedIdentity(PcKey::LEFTBRACE) == PcKey::LEFTBRACKET);
     TEST_ASSERT_TRUE(unshiftedIdentity(PcKey::A) == PcKey::A);
     TEST_ASSERT_TRUE(unshiftedIdentity(PcKey::QUOTE) == PcKey::QUOTE);
 }
@@ -117,6 +120,35 @@ void test_positional_shift_2_is_coco_shift_2()
     TEST_ASSERT_TRUE(down(CocoKey::SHIFT));
     TEST_ASSERT_FALSE(down(CocoKey::AT));
 }
+// Each is the CoCo key at that place on the keyboard, per MAME coco12.cpp: 0 : - in the
+// number row, @ next to P.
+static void checkPositional(uint16_t id, PcKey key, bool shift, CocoKey coco)
+{
+    feed->setMode(KeyMapMode::Positional);
+    if (shift) feed->down(kLShift, PcKey::LSHIFT, false);
+    feed->down(id, key, shift);
+    TEST_ASSERT_TRUE(down(coco));
+    TEST_ASSERT_EQUAL(shift, down(CocoKey::SHIFT));
+    TEST_ASSERT_EQUAL(shift ? 2 : 1, count());
+    feed->up(id);
+    if (shift) feed->up(kLShift);
+    TEST_ASSERT_EQUAL(0, count());
+}
+void test_positional_colon_is_the_minus_key() { checkPositional(0x4E, PcKey::MINUS, false, CocoKey::COLON); }
+void test_positional_star_is_shift_minus() { checkPositional(0x4E, PcKey::UNDERSCORE, true, CocoKey::COLON); }
+void test_positional_minus_is_the_equals_key() { checkPositional(0x55, PcKey::EQUALS, false, CocoKey::MINUS); }
+void test_positional_equals_is_shift_equals() { checkPositional(0x55, PcKey::PLUS, true, CocoKey::MINUS); }
+void test_positional_at_is_the_bracket_key() { checkPositional(0x54, PcKey::LEFTBRACKET, false, CocoKey::AT); }
+void test_positional_shift_at_is_shift_bracket() { checkPositional(0x54, PcKey::LEFTBRACE, true, CocoKey::AT); }
+void test_positional_ampersand_is_shift_6() { checkPositional(0x36, PcKey::CARET, true, CocoKey::K6); }
+void test_positional_plus_is_shift_semicolon() { checkPositional(0x4C, PcKey::COLON, true, CocoKey::SEMI); }
+void test_symbol_mode_has_no_caret_or_underscore_or_bracket()
+{
+    feed->down(0x36, PcKey::CARET, false);
+    feed->down(0x4E, PcKey::UNDERSCORE, false);
+    feed->down(0x54, PcKey::LEFTBRACKET, false);
+    TEST_ASSERT_EQUAL(0, count());
+}
 // The vkey at release may differ from the one at press; the key must still come up.
 void test_release_by_scancode_when_shift_went_first()
 {
@@ -148,6 +180,36 @@ void test_up_of_unknown_key_is_harmless()
 {
     feed->up(0x33);
     TEST_ASSERT_EQUAL(0, count());
+}
+// --- the menu's side of it ---------------------------------------------------
+
+void test_release_held_clears_the_matrix_and_mutes_the_key_until_its_release()
+{
+    feed->down(kLShift, PcKey::LSHIFT, false);
+    feed->down(0x1C, PcKey::A, true);
+    TEST_ASSERT_TRUE(down(CocoKey::A));
+    feed->releaseHeld();
+    TEST_ASSERT_EQUAL(0, count());
+    TEST_ASSERT_FALSE(feed->down(0x1C, PcKey::A, true));    // typematic, still the same press
+    TEST_ASSERT_EQUAL(0, count());
+    feed->up(0x1C);
+    TEST_ASSERT_EQUAL(0, count());
+    feed->up(kLShift);
+    TEST_ASSERT_EQUAL(0, count());
+    TEST_ASSERT_TRUE(feed->down(0x1C, PcKey::A, false));    // a new press counts again
+    TEST_ASSERT_TRUE(down(CocoKey::A));
+    TEST_ASSERT_FALSE(down(CocoKey::SHIFT));
+}
+void test_keys_pressed_in_the_menu_stay_out_of_the_matrix_after_it()
+{
+    constexpr uint16_t kEsc = 0x76;
+    TEST_ASSERT_TRUE(feed->down(kEsc, PcKey::None, false));     // closes the menu
+    feed->releaseHeld();
+    TEST_ASSERT_FALSE(feed->down(kEsc, PcKey::ESC, false));     // Esc still held, typematic
+    TEST_ASSERT_EQUAL(0, count());
+    feed->up(kEsc);
+    TEST_ASSERT_TRUE(feed->down(kEsc, PcKey::ESC, false));
+    TEST_ASSERT_TRUE(down(CocoKey::BREAK));
 }
 void test_more_keys_than_slots_leave_nothing_stuck()
 {
@@ -261,6 +323,17 @@ int main()
     RUN_TEST(test_symbol_shift_quote_gives_coco_double_quote);
     RUN_TEST(test_positional_shift_quote_is_the_key_at_that_position);
     RUN_TEST(test_positional_shift_2_is_coco_shift_2);
+    RUN_TEST(test_positional_colon_is_the_minus_key);
+    RUN_TEST(test_positional_star_is_shift_minus);
+    RUN_TEST(test_positional_minus_is_the_equals_key);
+    RUN_TEST(test_positional_equals_is_shift_equals);
+    RUN_TEST(test_positional_at_is_the_bracket_key);
+    RUN_TEST(test_positional_shift_at_is_shift_bracket);
+    RUN_TEST(test_positional_ampersand_is_shift_6);
+    RUN_TEST(test_positional_plus_is_shift_semicolon);
+    RUN_TEST(test_symbol_mode_has_no_caret_or_underscore_or_bracket);
+    RUN_TEST(test_release_held_clears_the_matrix_and_mutes_the_key_until_its_release);
+    RUN_TEST(test_keys_pressed_in_the_menu_stay_out_of_the_matrix_after_it);
     RUN_TEST(test_release_by_scancode_when_shift_went_first);
     RUN_TEST(test_repeat_after_shift_change_keeps_the_first_key);
     RUN_TEST(test_action_key_fires_once_while_held);

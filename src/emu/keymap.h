@@ -18,6 +18,9 @@ enum class PcKey : uint8_t {
   COMMA, MINUS, PERIOD, SLASH, LESS, GREATER, QUESTION, AT,
   ESC, HOME, LALT, LCTRL, F1, F2, F3, F12,
   BACKSPACE, UP, DOWN, LEFT, RIGHT, ENTER, SPACE, LSHIFT, RSHIFT,
+  // Nothing in symbol mode: the CoCo has no such keycaps. Positional mode needs them, as
+  // the keys they sit on.
+  CARET, UNDERSCORE, LEFTBRACKET, LEFTBRACE,
   Count
 };
 

@@ -45,7 +45,7 @@ void test_holds_midpoint_until_start_fill()
     pushN(r, kStart - 1);
     observe(f);
     f.fill(g_w, 8, false);
-    for (int i = 0; i < 8; i++) TEST_ASSERT_EQUAL_UINT8(0x80, played(i));
+    for (int i = 0; i < 8; i++) TEST_ASSERT_EQUAL_UINT8(kAudioIdle, played(i));
     TEST_ASSERT_EQUAL_size_t(kStart - 1, r.size());     // nothing taken yet
     TEST_ASSERT_EQUAL_UINT32(0, f.underruns());         // not an underrun: never had any
     TEST_ASSERT_EQUAL_UINT32(0, f.heldSamples());
@@ -59,7 +59,7 @@ void test_waits_while_fill_is_still_rising()
     f.fill(g_w, 8, false);
     r.push(1);
     f.fill(g_w, 8, false);
-    for (int i = 0; i < 8; i++) TEST_ASSERT_EQUAL_UINT8(0x80, played(i));
+    for (int i = 0; i < 8; i++) TEST_ASSERT_EQUAL_UINT8(kAudioIdle, played(i));
     TEST_ASSERT_EQUAL_size_t(kStart + 1, r.size());
 }
 
@@ -148,28 +148,53 @@ void test_over_high_fill_drops_one_sample_per_call()
     TEST_ASSERT_EQUAL_UINT32(1, f.dropped());
 }
 
-void test_mute_writes_midpoint_and_keeps_consuming()
+// The output doesn't move when the sound stops, so there is no thump, and the machine is
+// paused then, so what is queued is old.
+void test_mute_holds_the_last_output_and_discards_what_is_queued()
 {
     Ring r;
     Feed f(r, kStart, kHigh);
     pushN(r, kStart, 10);
     observe(f);
-    f.fill(g_w, 4, true);
-    for (int i = 0; i < 4; i++) TEST_ASSERT_EQUAL_UINT8(0x80, played(i));
-    TEST_ASSERT_EQUAL_size_t(kStart - 4, r.size());
     f.fill(g_w, 4, false);
-    TEST_ASSERT_EQUAL_UINT8(14, played(0));
+    const uint8_t last = played(3);
+    TEST_ASSERT_EQUAL_UINT8(13, last);
+    f.fill(g_w, 8, true);
+    for (int i = 0; i < 8; i++) TEST_ASSERT_EQUAL_UINT8(last, played(i));
+    TEST_ASSERT_EQUAL_size_t(0, r.size());
 }
 
-void test_mute_holds_midpoint_on_underrun()
+void test_mute_holds_through_an_empty_ring_uncounted()
 {
     Ring r;
     Feed f(r, kStart, kHigh);
-    pushN(r, kStart);
+    pushN(r, kStart, 10);
     observe(f);
     f.fill(g_w, 8, false);
-    f.fill(g_w, 8, true);
-    for (int i = 0; i < 8; i++) TEST_ASSERT_EQUAL_UINT8(0x80, played(i));
+    const uint8_t last = played(7);
+    for (int n = 0; n < 5; n++) f.fill(g_w, 8, true);
+    for (int i = 0; i < 8; i++) TEST_ASSERT_EQUAL_UINT8(last, played(i));
+    TEST_ASSERT_EQUAL_UINT32(0, f.underruns());
+    TEST_ASSERT_EQUAL_UINT32(0, f.heldSamples());
+}
+
+void test_unmute_holds_until_start_fill_then_plays()
+{
+    Ring r;
+    Feed f(r, kStart, kHigh);
+    pushN(r, kStart, 10);
+    observe(f);
+    f.fill(g_w, 4, false);
+    const uint8_t last = played(3);
+    f.fill(g_w, 4, true);
+    pushN(r, kStart - 1, 100);
+    f.fill(g_w, 4, false);
+    for (int i = 0; i < 4; i++) TEST_ASSERT_EQUAL_UINT8(last, played(i));
+    r.push(99);
+    observe(f);     // sees it
+    f.fill(g_w, 2, false);
+    TEST_ASSERT_TRUE(played(0) != last);
+    TEST_ASSERT_EQUAL_UINT32(0, f.underruns());
 }
 
 void test_restart_discards_what_was_queued()
@@ -215,8 +240,9 @@ int main()
     RUN_TEST(test_underrun_repeats_last_sample_and_counts_once);
     RUN_TEST(test_after_underrun_waits_for_start_fill_again);
     RUN_TEST(test_over_high_fill_drops_one_sample_per_call);
-    RUN_TEST(test_mute_writes_midpoint_and_keeps_consuming);
-    RUN_TEST(test_mute_holds_midpoint_on_underrun);
+    RUN_TEST(test_mute_holds_the_last_output_and_discards_what_is_queued);
+    RUN_TEST(test_mute_holds_through_an_empty_ring_uncounted);
+    RUN_TEST(test_unmute_holds_until_start_fill_then_plays);
     RUN_TEST(test_restart_discards_what_was_queued);
     RUN_TEST(test_slow_consumer_settles_at_high_mark);
     return UNITY_END();

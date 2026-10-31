@@ -286,6 +286,73 @@ image hashed the same across it, and `LOAD` and `RUN` worked.
 - FAT read-only: `f_stat` shows `AM_RDO`, `stat()` doesn't (`st_mode` 0100777 either way),
   and both `fopen "r+"` and `open(O_RDWR)` fail with errno 13. The backend relies on that.
 
+## With the menu (Task 21)
+
+Scratch build as in Task 20: the committed `VGA_STATS` counters plus a scratch file, not in
+the tree, injecting keys at FabGL's queue and reading the overlay cells back. One boot per
+mode, real card, the card's `/coco/` plus 151 scratch files in `/coco/disks/`, 166 names in
+the list, 148 of them 27 or more characters, program `A=A+1:GOTO 20` at 1.786 MHz, 60 s
+windows, no PS/2 traffic. Raw logs were kept with the task report, not in the tree.
+
+| Run | True calls/s | late | overrun | Worst callback | Core 0 total | Emulation us/frame | Idle | Fill | Underruns | Dropped |
+|---|---|---|---|---|---|---|---|---|---|---|
+| WIDTH 80, before the menu | 14385.7 | 0 | 0 | 21295 | 58.8-58.9% | 9592-9616 | 42% | 228-432 | 0 | 0 |
+| WIDTH 80, main screen | 14385.9 | 0 | 0 | 25096 | 70.6-70.8% | paused | - | - | 0 | 0 |
+| WIDTH 80, 166-name list | 14386.0 | 0 | 0 | 25360 | 70.6-70.9% | paused | - | - | 0 | 0 |
+| WIDTH 80, 8 s from closing | 14386.4 | 0 | 0 | 24997 | 58.9-63.7% | 9590-9592 | 42% | 0-561 | 0 | 35 |
+| WIDTH 80, after the menu | 14385.7 | 0 | 0 | 21407 | 58.8-59.1% | 9580-9592 | 42% | 296-501 | 0 | 4 |
+| HSCREEN 2, before the menu | 14385.7 | 0 | 0 | 16072 | 44.5-44.6% | 9589-9613 | 42% | 228-432 | 0 | 0 |
+| HSCREEN 2, main screen | 14385.3 | 1 | 0 | 20023 | 56.7-56.9% | paused | - | - | 0 | 0 |
+| HSCREEN 2, 166-name list | 14385.9 | 0 | 0 | 20023 | 56.7-57.2% | paused | - | - | 0 | 0 |
+| HSCREEN 2, 8 s from closing | 14456.9 | 0 | 0 | 19843 | 44.3-48.1% | 9569-9577 | 42% | 0-551 | 0 | 25 |
+| HSCREEN 2, after the menu | 14385.6 | 0 | 0 | 16030 | 44.3-44.4% | 9558-9571 | 42% | 295-502 | 0 | 4 |
+
+Emulated MHz was 1.786 and wall time per frame 16683 us (once 16682) in every window with
+the machine running, and backlog-cap hits were 0. The worst frame in each window ending at
+closing was 9611 us (WIDTH 80) and 9590 us (HSCREEN 2), so **closing makes no catch-up
+burst**: `emuTask` restarts its schedule on resume and nothing is owed. HSCREEN 2's 14456.9 in the 8 s
+window is one printed window's edge over 7.3 s (one window read 15562), not a rate.
+
+The whole-screen overlay adds about 4000 cycles to the callback and 12 points of core 0,
+because every line now also draws 40 cells over the picture it has rendered. 25360 is
+inside the last clean point of 28000. The core 0 load falls back on closing.
+
+Audio: mute holds the last level and throws away what is queued. The first output after
+resuming waits for the ring like the output at boot, reaching the high mark. Over the 43
+closes of the functional run that averaged about 350 samples (22 ms) of the last level,
+then about 60 dropped one at a time (4 ms in all) to come back under it. The fill
+then sits about 65 samples higher than before the menu, 296-501 against 228-432, with 4
+samples dropped per 60 s while it trims. That is the `AudioFeed` start behaviour Task 19
+recorded, not new. Underruns stayed 0 through everything: the menu doesn't count as one.
+
+Opening took 1-21 ms including the flush, with nothing dirty. The frame count stopped
+while open.
+
+### Memory
+
+| Internal RAM | Bytes free |
+|---|---|
+| With the scratch task's 4096-byte stack, at the end of boot | 20012, largest 12788 |
+| With 166 names listed | 12476, low-water 9968 |
+| After the list is dropped | 19812 |
+| Lowest in the long run, two drives mounted, 166 names listed | 8952 |
+
+The list took about 7.5 KB to hold and about 10 KB at its peak (the vector being copied as
+it grows). Mounting asks for no more, FATFS having allocated for `kSdMaxFiles` at card mount.
+The committed firmware has about 7.8 KB more than these, having neither the scratch task
+nor the stats: 27820 free after boot, largest 19444, where Task 20 had 29912. The input task's stack went from 4096 to 5120 for the listing; lowest free 1908.
+
+Listing 166 names took 75-125 ms, at priority 2, under audio and the card. Late and overrun
+above are in windows that exclude it, but the whole functional run including every listing
+and a 0.85 s blank disk totalled 4 late, overrun 0, in about 300 s.
+
+Past 256 names, or with the next name's heap taking the internal heap under 6 KB, the list stops and the
+screen says `List full`. So 1000 files on the card cost the same as 256; which 256 is
+directory order, `/coco/` before `/coco/disks/`. That is host-tested with 1000 files,
+not run on the board. Beyond 128 names the vector is over 4096 bytes and comes
+from PSRAM, written from core 0 only during the listing and sort: the Task 16 question
+about such stores applies there, with a wrong menu entry as the likely worst case.
+
 ## Host throughput (Task 11)
 
 These are HOST figures only. They say nothing about ESP32 speed; the on-device

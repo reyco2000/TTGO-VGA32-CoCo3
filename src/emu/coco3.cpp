@@ -60,7 +60,7 @@ void Coco3::reset(bool hard)
     pia1.setPaInput(0xFF);              // pia1_pa_r with no cassette
     dac_ = uint8_t(pia1.paOutput() >> 2);
     muxAddr_ = 0x01;
-    muxOut_ = 0;
+    muxOut_ = kAudioIdle;               // PA high is 0xFC on the DAC, but a1 = 0, a0 = 1 isn't the DAC
     soundEnable_ = true;
     singleBit_ = false;
     prevAnyPressed_ = false;
@@ -233,9 +233,11 @@ EMU_HOT void Coco3::pushSample()
 {
     // MAME coco12.cpp coco_sound(), mc14529.cpp: the DAC reaches the speaker
     // through channel 0 of the mux. Channels 1-3 are cassette, cartridge SND
-    // and ground: silent here. CB2 low inhibits the selector, which then holds
-    // its last value. The single-bit output is wired to the speaker directly.
-    if (soundEnable_) muxOut_ = muxAddr_ == 0 ? uint8_t(dac_ << 2) : 0;
+    // and ground: silent here, which is the idle level and not 0, or each change of
+    // channel would be a step of half the range. CB2 low inhibits the selector, which then
+    // holds its last value. The single-bit output is wired to the speaker directly, and from
+    // the idle level it clips, at half the swing it has on top of a DAC at 0.
+    if (soundEnable_) muxOut_ = muxAddr_ == 0 ? uint8_t(dac_ << 2) : kAudioIdle;
     const unsigned s = muxOut_ + (singleBit_ ? 0xFCu : 0u);
     audio.push(s > 0xFF ? 0xFF : uint8_t(s));             // dropped when full
 }

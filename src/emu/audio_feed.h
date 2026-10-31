@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include "emu/audio_ring.h"
+#include "emu/config.h"
 
 namespace emu {
 
@@ -18,7 +19,7 @@ namespace emu {
 template<size_t N>
 class AudioFeed {
 public:
-    static constexpr uint8_t kMidpoint = 0x80;
+    static constexpr uint8_t kMidpoint = kAudioIdle;
 
     AudioFeed(AudioRing<N>& ring, size_t startFill, size_t highFill)
         : ring_(ring), startFill_(startFill), highFill_(highFill) {}
@@ -34,9 +35,20 @@ public:
 
     // count even. Each word is for the built-in DAC, which plays its high byte, and the
     // I2S FIFO takes the two halves of each 32-bit word in the other order.
+    //
+    // muted: the output stays where it last was, so stopping makes no thump, and what is
+    // queued is thrown away. The machine is paused then, so once unmuted this starts as it
+    // does at power-on, none of which counts as running dry.
     void fill(uint16_t* words, int count, bool muted)
     {
         uint8_t v;
+        if (muted) {
+            while (ring_.pop(v)) {}
+            buffering_ = true;
+            lastHave_ = 0;
+            for (int i = 0; i < count; i++) words[i ^ 1] = uint16_t(uint16_t(last_) << 8);
+            return;
+        }
         size_t have = ring_.size();
         if (buffering_) {
             const bool settled = have >= startFill_ && have == lastHave_;
@@ -57,7 +69,7 @@ public:
                 underruns_++;
             }
             if (buffering_ && started_) held_++;
-            words[i ^ 1] = uint16_t(uint16_t(muted ? kMidpoint : last_) << 8);
+            words[i ^ 1] = uint16_t(uint16_t(last_) << 8);
             if (!buffering_) started_ = true;
         }
     }
