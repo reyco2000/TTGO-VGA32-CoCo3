@@ -63,7 +63,7 @@ cartridges later.
   and mouse, audio). FreeRTOS task pinning via `xTaskCreatePinnedToCore`.
 - **SD card layout:**
   - ROMs: `/coco/roms/` (user supplies; see §8.1)
-  - Disk images: `/coco/disks/` *(my call — not confirmed by user)*
+  - Disk images: any folder; the F3 menu browses the card, starting in `/coco/`. New blank disks go in `/coco/disks/`.
 - **Internal SRAM:** ~300 KB usable, shared with FabGL/VGA. 512K CoCo RAM cannot fit;
   PSRAM is required.
 
@@ -156,7 +156,7 @@ cartridges later.
 ### 6.8 F3 menu
 
 - Pauses emulation at frame boundary, mutes audio, draws a text overlay.
-- Lists `/coco/disks/*.dsk`; select → mount to drive 0 or 1; eject; reset (soft/hard);
+- Browses the card's folders for `.dsk`; select → mount to drive 0 or 1; eject; reset (soft/hard);
   toggle joystick left/right; show performance overlay. Esc closes.
 
 ## 7. MAME reuse map
