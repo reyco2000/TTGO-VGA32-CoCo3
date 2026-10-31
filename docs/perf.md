@@ -171,6 +171,16 @@ Audio takes bin 4, one bin later or about 2000 cycles, from about 0.3% of callba
 about 1%. That is the task waking 500 times a second through the scheduler. Nothing reached
 bin 5 in these runs, `late` stayed 0 over 590 s, and the idle hook made no difference.
 
+### One sample a line, the level averaged over it (Task 22a)
+
+`pushSample` used to take the DAC's level at the end of each line, which moved every tone
+edge to the 63.6 us grid. In `SOUND 100,50` that is energy outside the tone's harmonics and
+their 60 Hz sidebands of -15.7 dB, against -20.2 dB from MAME and -19.3 dB with the level
+averaged over the line. Below 3 kHz the bands now match MAME within 0.3 dB. Only lines with
+a write to the sound path divide. The position comes from a pending bit taken in the CPU's
+slow path, so there is no work per instruction: tone 6565 us a frame slow and 11673 us fast
+against 6585 and 11673 before, idle 60% and 30%. `.iram0.text` 122239, margin 8833, was 9001.
+
 ### Fast clock
 
 Samples are one per emulated line at either clock, so the sample rate doesn't move. Pitch

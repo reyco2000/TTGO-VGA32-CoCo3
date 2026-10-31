@@ -52,7 +52,7 @@ public:
         r.dp = 0;
         r.cc |= CC_I | CC_F;
         nmiArmed_ = false;
-        pend_ &= uint8_t(~(P_NMI | P_CWAI | P_SYNC));
+        pend_ &= uint16_t(~(P_NMI | P_CWAI | P_SYNC));
         r.pc = rd16(0xFFFE);
     }
 
@@ -77,33 +77,41 @@ public:
 
     // Input lines. IRQ/FIRQ/HALT are level-sensitive; NMI is an edge and is
     // ignored until S has been loaded (LDS, LEAS, TFR/EXG to S), as in MAME.
-    void setIrq(bool level) { pend_ = level ? uint8_t(pend_ | P_IRQ) : uint8_t(pend_ & ~P_IRQ); }
-    void setFirq(bool level) { pend_ = level ? uint8_t(pend_ | P_FIRQ) : uint8_t(pend_ & ~P_FIRQ); }
+    void setIrq(bool level) { pend_ = level ? uint16_t(pend_ | P_IRQ) : uint16_t(pend_ & ~P_IRQ); }
+    void setFirq(bool level) { pend_ = level ? uint16_t(pend_ | P_FIRQ) : uint16_t(pend_ & ~P_FIRQ); }
     void pulseNmi() { if (nmiArmed_) pend_ |= P_NMI; }
     void setHalt(bool level)
     {
-        pend_ = level ? uint8_t(pend_ | P_HALT) : uint8_t(pend_ & ~(P_HALT | P_HALT_NEXT | P_HALT_ARMED));
+        pend_ = level ? uint16_t(pend_ | P_HALT) : uint16_t(pend_ & ~(P_HALT | P_HALT_NEXT | P_HALT_ARMED));
     }
     // HALT as the cartridge slot delivers it: one more instruction finishes
     // first (MAME coco.cpp set_line_delay). setHalt(false) releases it.
     void setHaltAfterNext() { pend_ |= P_HALT_NEXT; }
     bool nmiArmed() const { return nmiArmed_; }
 
+    // For a bus that wants to know when in the budget a write fell, with no work per
+    // instruction: requestCycleNote() from the write, and the handler gets the cycles
+    // used in this run() so far, the instruction included, before the next one starts.
+    void setCycleNoteHandler(void (*fn)(void*, int), void* ctx) { noteFn_ = fn; noteCtx_ = ctx; }
+    void requestCycleNote() { pend_ |= P_NOTE; }
+
     Regs6809 r;
 
 private:
     // pend_: every condition that needs attention before the next opcode, so
     // the hot loop tests a single byte.
-    enum : uint8_t {
+    enum : uint16_t {
         P_IRQ = 1, P_FIRQ = 2, P_NMI = 4, P_HALT = 8, P_CWAI = 0x10, P_SYNC = 0x20,
-        P_HALT_NEXT = 0x40, P_HALT_ARMED = 0x80,
+        P_HALT_NEXT = 0x40, P_HALT_ARMED = 0x80, P_NOTE = 0x100,
     };
     enum { kIrqCycles = 19, kFirqCycles = 10, kNmiCycles = 19, kSyncWakeCycles = 1 };
 
     Bus&      bus_;
     uint16_t* idx_[4];
-    uint8_t   pend_ = 0;
+    uint16_t   pend_ = 0;
     bool      nmiArmed_ = false;
+    void    (*noteFn_)(void*, int) = nullptr;
+    void*     noteCtx_ = nullptr;
 
     // Slow path of run(): HALT, CWAI/SYNC waits, NMI/FIRQ/IRQ entry
     // (MAME m6809.lst MAIN / base6x09.lst NMI, FIRQ, IRQ, CWAI, SYNC).
@@ -111,16 +119,20 @@ private:
     // -1 if the CPU is halted or waiting (budget consumed).
     CPU6809_INLINE int service(int& used, int cycles)
     {
-        const uint8_t p = pend_;
+        if (pend_ & P_NOTE) {
+            pend_ &= uint16_t(~P_NOTE);
+            noteFn_(noteCtx_, used);
+        }
+        const uint16_t p = pend_;
         if (p & P_HALT) goto idle;
         if (p & P_HALT_ARMED) {
-            pend_ = uint8_t((pend_ & ~P_HALT_ARMED) | P_HALT);
+            pend_ = uint16_t((pend_ & ~P_HALT_ARMED) | P_HALT);
             goto idle;
         }
-        if (p & P_HALT_NEXT) pend_ = uint8_t((pend_ & ~P_HALT_NEXT) | P_HALT_ARMED);
+        if (p & P_HALT_NEXT) pend_ = uint16_t((pend_ & ~P_HALT_NEXT) | P_HALT_ARMED);
         if (p & P_SYNC) {                   // any request line ends SYNC, masked or not
             if (!(p & (P_IRQ | P_FIRQ | P_NMI))) goto idle;
-            pend_ &= uint8_t(~P_SYNC);
+            pend_ &= uint16_t(~P_SYNC);
             used += kSyncWakeCycles;
         }
         {
@@ -130,9 +142,9 @@ private:
             else if ((p & P_IRQ) && !(r.cc & CC_I)) vec = 0xFFF8;
             else if (p & P_CWAI) goto idle;
             else return 0;
-            pend_ &= uint8_t(~P_NMI);
+            pend_ &= uint16_t(~P_NMI);
             if (p & P_CWAI) {               // state already stacked by CWAI (its 20 cycles include the vector)
-                pend_ &= uint8_t(~P_CWAI);
+                pend_ &= uint16_t(~P_CWAI);
                 r.cc |= uint8_t(CC_I | (vec != 0xFFF8 ? CC_F : 0));
                 r.pc = rd16(vec);
             } else if (vec == 0xFFF6) {     // FIRQ: PC and CC only, E clear

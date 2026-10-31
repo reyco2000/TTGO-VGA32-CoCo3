@@ -29,6 +29,7 @@ Coco3::Coco3() : gime(mem), cpu(*this)
     pia1.onPaWrite = onPia1Pa;
     pia1.onPbWrite = onPia1Pb;
     pia1.onCb2 = onPia1Cb2;
+    cpu.setCycleNoteHandler(onSoundNote, this);
 }
 
 void Coco3::attachRam(int block, uint8_t* p) { mem.attachBlock(block, p); }
@@ -65,6 +66,9 @@ void Coco3::reset(bool hard)
     singleBit_ = false;
     prevAnyPressed_ = false;
     accum_ = 0;
+    soundNow_ = soundLevel();
+    soundAt_ = 0;
+    soundSum_ = 0;
     refreshPia0Inputs();
 
     // The cartridge lines first: the CPU keeps HALT's level through a reset.
@@ -141,6 +145,7 @@ void Coco3::onPia0Ca2(void* self, bool level)
 {
     auto* m = static_cast<Coco3*>(self);
     m->muxAddr_ = uint8_t((m->muxAddr_ & 2) | (level ? 1 : 0));
+    m->cpu.requestCycleNote();
     m->refreshComparator();
 }
 
@@ -148,6 +153,7 @@ void Coco3::onPia0Cb2(void* self, bool level)
 {
     auto* m = static_cast<Coco3*>(self);
     m->muxAddr_ = uint8_t((m->muxAddr_ & 1) | (level ? 2 : 0));
+    m->cpu.requestCycleNote();
     m->refreshComparator();
 }
 
@@ -155,11 +161,23 @@ void Coco3::onPia1Pa(void* self, uint8_t v)
 {
     auto* m = static_cast<Coco3*>(self);
     m->dac_ = uint8_t(v >> 2);
+    m->cpu.requestCycleNote();
     m->refreshComparator();
 }
 
-void Coco3::onPia1Pb(void* self, uint8_t v) { static_cast<Coco3*>(self)->singleBit_ = v & 0x02; }
-void Coco3::onPia1Cb2(void* self, bool level) { static_cast<Coco3*>(self)->soundEnable_ = level; }
+void Coco3::onPia1Pb(void* self, uint8_t v)
+{
+    auto* m = static_cast<Coco3*>(self);
+    m->singleBit_ = v & 0x02;
+    m->cpu.requestCycleNote();
+}
+
+void Coco3::onPia1Cb2(void* self, bool level)
+{
+    auto* m = static_cast<Coco3*>(self);
+    m->soundEnable_ = level;
+    m->cpu.requestCycleNote();
+}
 
 // --------------------------------------------------------------------------
 //  Bus: $FE00-$FFFF (MAME coco3.cpp coco3_mem)
@@ -229,7 +247,7 @@ EMU_HOT void Coco3::writeHigh(uint16_t a, uint8_t v)
 //  Frame
 // --------------------------------------------------------------------------
 
-EMU_HOT void Coco3::pushSample()
+EMU_HOT uint8_t Coco3::soundLevel()
 {
     // MAME coco12.cpp coco_sound(), mc14529.cpp: the DAC reaches the speaker
     // through channel 0 of the mux. Channels 1-3 are cassette, cartridge SND
@@ -239,7 +257,32 @@ EMU_HOT void Coco3::pushSample()
     // the idle level it clips, at half the swing it has on top of a DAC at 0.
     if (soundEnable_) muxOut_ = muxAddr_ == 0 ? uint8_t(dac_ << 2) : kAudioIdle;
     const unsigned s = muxOut_ + (singleBit_ ? 0xFCu : 0u);
-    audio.push(s > 0xFF ? 0xFF : uint8_t(s));             // dropped when full
+    return s > 0xFF ? 0xFF : uint8_t(s);
+}
+
+EMU_HOT void Coco3::onSoundNote(void* self, int cycle) { static_cast<Coco3*>(self)->noteSound(cycle); }
+
+EMU_HOT void Coco3::noteSound(int cycle)
+{
+    soundSum_ += soundNow_ * uint32_t(cycle - soundAt_);
+    soundAt_ = cycle;
+    soundNow_ = soundLevel();
+}
+
+// One sample a line, the level averaged over the line. A point sample would move every
+// edge of a tone to a line boundary, 64 us of jitter that repeats and folds high harmonics
+// down as inharmonic tones, heard as steady tics. The average keeps where in the line the
+// edge fell. Only lines with an edge in them do the division.
+EMU_HOT void Coco3::pushSample(int lineCycles)
+{
+    uint8_t s = soundNow_;
+    if (soundAt_ != 0) {
+        const uint32_t sum = soundSum_ + soundNow_ * uint32_t(lineCycles - soundAt_);
+        s = uint8_t((sum + uint32_t(lineCycles) / 2) / uint32_t(lineCycles));
+        soundSum_ = 0;
+        soundAt_ = 0;
+    }
+    audio.push(s);                                        // dropped when full
 }
 
 EMU_HOT void Coco3::runFrame()
@@ -248,8 +291,9 @@ EMU_HOT void Coco3::runFrame()
     for (int line = 0; line < kLinesPerFrame; line++) {
         accum_ += int32_t(gime.fastClock() ? kCyclesPerLineFast : kCyclesPerLineNormal);
         const int budget = accum_ >> 16;
+        int used = 0;
         if (budget > 0) {
-            const int used = runCoco3Cpu(cpu, budget);
+            used = runCoco3Cpu(cpu, budget);
             accum_ -= int32_t(used) * 0x10000;
             total += uint32_t(used);
         }
@@ -274,7 +318,7 @@ EMU_HOT void Coco3::runFrame()
             fdc->tick(kFdcCyclesPerLine);
             syncFdcLines();
         }
-        pushSample();
+        pushSample(used);
     }
     gime.newFrame();
     video.publish();

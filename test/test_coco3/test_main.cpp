@@ -3,6 +3,7 @@
 #include <unity.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cmath>
 #include <cstring>
 #include <initializer_list>
 #include <string>
@@ -734,6 +735,51 @@ void test_reset_releases_fdc_halt()
     TEST_ASSERT_EQUAL_HEX16(0x8000 + 0x0000, g_m.cpu.r.pc);     // BRA * at the reset address
 }
 
+// A DAC square wave of 791 cycles, 13.91 lines. Where each rising edge falls, read from
+// the samples: the part of a line above the old level says how far through the line it
+// came. One point sample per line can only say which line, a repeating jitter.
+void test_sound_edges_keep_their_place_inside_a_line()
+{
+    put(0x0000, {
+        0x86, 0xFC,                 // loop: LDA #$FC
+        0xB7, 0xFF, 0x20,           // STA $FF20
+        0xC6, 77,                   // LDB #77
+        0x5A, 0x26, 0xFD,           // DECB, BNE *-1
+        0x86, 0x00,                 // LDA #0
+        0xB7, 0xFF, 0x20,           // STA $FF20
+        0xC6, 77,                   // LDB #77
+        0x5A, 0x26, 0xFD,           // DECB, BNE *-1
+        0x20, 0xEA,                 // BRA loop
+    });
+    bootTiny();
+    selectMux(false, false);
+    dacOut(0x00);
+    g_m.write(0xFF23, 0x3C);
+    g_m.runFrame();
+    drainAudio();
+    std::vector<uint8_t> out;
+    uint8_t s;
+    for (int f = 0; f < 30; f++) {
+        g_m.runFrame();
+        while (g_m.audio.pop(s)) out.push_back(s);
+    }
+    std::vector<double> edges;
+    for (size_t i = 1; i + 1 < out.size(); i++)
+        if (out[i - 1] == 0 && out[i] != 0) edges.push_back(double(i) + 2.0 - (out[i] + out[i + 1]) / 252.0);
+    TEST_ASSERT_GREATER_THAN_size_t(400, edges.size());
+    double sum = 0, sq = 0;
+    const size_t n = edges.size() - 1;
+    for (size_t i = 0; i < n; i++) sum += edges[i + 1] - edges[i];
+    const double mean = sum / double(n);
+    for (size_t i = 0; i < n; i++) sq += (edges[i + 1] - edges[i] - mean) * (edges[i + 1] - edges[i] - mean);
+    const double rms = sqrt(sq / double(n));
+    char msg[80];
+    snprintf(msg, sizeof msg, "period %.3f lines, rms %.3f", mean, rms);
+    TEST_MESSAGE(msg);
+    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.02f, 791.0f / 56.875f, float(mean), msg);
+    TEST_ASSERT_TRUE_MESSAGE(rms < 0.05, msg);
+}
+
 // --- real ROMs -------------------------------------------------------------
 
 static bool readRom(const std::string& path, uint8_t* out, size_t len)
@@ -1049,6 +1095,7 @@ int main(int, char**)
     RUN_TEST(test_ram_size_sense_follows_pia0_pb6);
     RUN_TEST(test_reset_syncs_mux_and_dac);
     RUN_TEST(test_audio_ring_drop_when_full);
+    RUN_TEST(test_sound_edges_keep_their_place_inside_a_line);
     RUN_TEST(test_boot_to_ok);
     RUN_TEST(test_boot_type_print);
     RUN_TEST(test_scs_decode);

@@ -63,7 +63,10 @@ private:
     EMU_HOT void updateComparator();
     EMU_HOT void refreshPia0Inputs();
     EMU_HOT void refreshComparator();
-    EMU_HOT void pushSample();
+    EMU_HOT uint8_t soundLevel();
+    EMU_HOT void pushSample(int lineCycles);
+    EMU_HOT void noteSound(int cycle);
+    static EMU_HOT void onSoundNote(void* self, int cycle);
 
     static void onPia0Port(void* self, uint8_t);
     static void onPia0Ca2(void* self, bool level);
@@ -81,6 +84,9 @@ private:
     bool    prevAnyPressed_ = false;
     uint8_t comparatorBit_ = 0;
     uint8_t pia0PaScan_ = 0x7F;         // PA as of the last matrix scan, bit7 clear
+    uint8_t soundNow_ = kAudioIdle;     // the speaker's level since soundAt_
+    int     soundAt_ = 0;               // cycle of this line it took that level, 0 if none yet
+    uint32_t soundSum_ = 0;             // level x cycles, up to soundAt_
     bool    fdcNmi_ = false;            // last levels of the cartridge lines
     bool    fdcHalt_ = false;
 };
