@@ -47,6 +47,17 @@ void inputPrintStats();         // one line to Serial per call
 // Called from inputTask on F3. T21 builds it; a stub until then.
 void menuOpen();
 
+// --- audio_out.cpp ----------------------------------------------------------
+// Call from core 0, once, after vgaBegin: starts I2S0 on GPIO25 and audioTask, which
+// takes samples from the ring. No interrupts. Past fatalHalt, so a failure only logs.
+void audioBegin(emu::AudioRing<emu::kAudioRingSize>&);
+void audioTask(void*);
+// Any core: while on, the output sits at the midpoint and samples are still taken.
+void audioMute(bool on);
+#ifdef VGA_STATS
+void audioPrintStats(emu::AudioRing<emu::kAudioRingSize>&, uint32_t fillMin, uint32_t fillMax);
+#endif
+
 // --- ram_alloc.cpp ----------------------------------------------------------
 // Blocks 0x38-0x3F from internal RAM, the others from PSRAM. All or nothing: on
 // failure nothing stays allocated or attached and *failedBlock names the block.
@@ -108,3 +119,11 @@ void perfPrint();               // one line to Serial; not from core 1
 // core 0, as the formatting must stay off core 1. T18 calls the toggle on F11.
 void perfToggleOverlay();
 void perfOverlayUpdate();       // about once a second; does nothing while it is off
+#ifdef VGA_STATS
+// Core 1, per frame: the ring around runFrame() and whether the backlog cap was hit.
+void perfNoteFill(size_t fill);
+void perfNoteBacklogCap();
+// From before any load it should see: spins core 0's idle task to count its time.
+void perfStartIdleCount();
+void perfPrintStats();          // one line to Serial per call, and the fill range
+#endif

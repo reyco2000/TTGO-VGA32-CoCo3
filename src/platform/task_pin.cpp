@@ -23,10 +23,13 @@ extern "C" BaseType_t __wrap_xTaskCreatePinnedToCore(TaskFunction_t code, const 
                                                      UBaseType_t priority, TaskHandle_t* handle, BaseType_t core)
 {
     const bool forced = core == tskNO_AFFINITY;
-    TaskHandle_t created = nullptr;
-    const BaseType_t r = __real_xTaskCreatePinnedToCore(code, name, stack, arg, priority, &created, forced ? 0 : core);
-    if (handle) *handle = created;
+    // The caller's own, written before the new task can run: it may preempt this one and
+    // read the handle at once.
+    TaskHandle_t local = nullptr;
+    TaskHandle_t* const out = handle ? handle : &local;
+    const BaseType_t r = __real_xTaskCreatePinnedToCore(code, name, stack, arg, priority, out, forced ? 0 : core);
     if (forced && r == pdPASS) {
+        const TaskHandle_t created = *out;
         if (s_forcedCount < kMaxListed) s_forced[s_forcedCount] = created;
         s_forcedCount++;
     }

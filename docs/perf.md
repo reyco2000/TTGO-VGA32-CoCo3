@@ -80,6 +80,115 @@ core 0 should expect the same.
 updated about once a second from core 0: wall us/frame (`FRM`) and emulation us/frame
 (`EMU`). Task 18 wires it to F11.
 
+## With audio (Task 19)
+
+Every number here comes from a scratch build: the committed `VGA_STATS` counters, plus a
+scratch file that is not in the tree for key stuffing, the RTC interrupt timer, the
+sample capture and the pin readback. Except where noted, 60 s windows, one boot each,
+1.786 MHz, fast clock, 15 s after typing finished. No PS/2 traffic.
+
+Tone is `10 SOUND 100,10:GOTO 10` (or `PLAY "CDEFGAB"`), silent is `A=A+1:GOTO 10`.
+
+| Run | Calls/s | late | overrun | Worst callback | First / second line | Core 0 VGA | Core 0 total | Emulation us/frame | Worst frame | Idle |
+|---|---|---|---|---|---|---|---|---|---|---|
+| WIDTH 80, tone | 14852-14890 | 0 | 0 | 21202 | 10891 / 21173 | 51% | 57.5% | 11551-11566 | 11585 | 30% |
+| HSCREEN 2, tone | 14870-14890 | 0 | 0 | 16063 | 8157 / 16034 | 36% | 44.0% | 11576-11590 | 11612 | 30% |
+| WIDTH 80, PLAY | 14850-14884 | 0 | 0 | 21493 | 11014 / 21464 | 51% | 57.5% | 11820-11849 | 11859 | 28-29% |
+| WIDTH 80, silent | 14858-14888 | 0 | 0 | 21748 | 11350 / 21719 | 51% | 57.8% | 9487-9550 | 9582 | 42-43% |
+| HSCREEN 2, silent | 14870-14890 | 0 | 0 | 16132 | 8203 / 16103 | 36% | 44.1% | 9489-9547 | 9599 | 42-43% |
+| WIDTH 80, tone, 590 s | 14848-14894 | 0 | 0 | 22151 | 11107 / 22122 | 51% | 57.5% | 11545-11568 | 11588 | 30% |
+| WIDTH 80, tone, no audio task | 14850-14878 | 0 | 0 | 21184 | 11101 / 21155 | 51% | 56.3% | 11541-11556 | 11577 | 30% |
+| WIDTH 80, silent, no audio task | 14850-14892 | 0 | 0 | 21400 | 11188 / 21371 | 51% | 56.5% | 9473-9538 | 9574 | 42-43% |
+
+A tone costs emulation about 2 ms a frame whether audio output is on or not: it is the
+ROM's tight loop of DAC writes, each of which refreshes the joystick comparator. The
+output adds about 1.2 points of core 0 and nothing measurable on core 1.
+
+How each was measured:
+- Core 0 total: idle hook returning false, adding up the gaps under 800 cycles between its
+  calls as idle time; anything longer means a task or interrupt ran. Includes the stats
+  printing. Replaces waiti while it runs, which made no difference to the VGA figures
+  (see below). Run-time stats are compiled out of this sdkconfig.
+- Fill: core 1, either side of `runFrame()`, so the true bottom and top of each frame.
+- Underruns, drops, late refills: counters in `AudioFeed` and the audio task.
+- VGA: as in Task 17.
+
+### Ring and rate
+
+| Run | Fill | Underruns | Overflows | Dropped during the run | Late refills |
+|---|---|---|---|---|---|
+| WIDTH 80, tone | 231-407 | 0 | 0 | 0 | 0 |
+| HSCREEN 2, tone | 231-403 | 0 | 0 | 0 | 0 |
+| WIDTH 80, silent | 231-435 | 0 | 0 | 0 | 0 |
+| WIDTH 80, tone, 590 s | 231-407 | 0 | 0 | 0 | 0 |
+
+About 50-105 samples are dropped in the first second of each boot, the top reaching 569 then,
+and a few more over the next few seconds at the slow clock, whose top is the highest. None
+after that. This is before anything is playing. The cause, a backlog being repaid or
+otherwise, was not traced.
+
+Samples arrive at 262 per 16683 us, 15704.6 Hz, not the real machine's 15734. I2S divides
+80 MHz by (181 + 40/43) x 28, 15704.58 Hz, 0.14 ppm under, or one sample per 7.6 minutes
+by arithmetic. Pacing and I2S share a crystal, so that doesn't wander. Measured:
+15704.58 Hz from DMA wraps against `esp_timer` over 590 s, with the fill's range unmoved
+for the whole of it. The first fill slip this mismatch could cause is hours away, and then
+it is one sample. At 15734 Hz it would have run dry at 29 samples a second.
+
+### Stalling core 1 on purpose
+
+A busy wait after `runFrame()`, once each, tone playing, fill 231-407 to start.
+
+| Stall | Fill after | What happened |
+|---|---|---|
+| 8 ms | 201 at lowest | nothing |
+| 20 ms | 11 at lowest | nothing |
+| 30 ms | 0, then 798 | hold of 429 samples (27 ms), no overflow |
+| 60 ms | 0 | backlog cap hit, hold of 895 samples |
+| 200 ms | 0 | backlog cap hit, hold of 3121 samples |
+| Pause, 500 ms | 0 | hold of 7933 samples, then playing again |
+
+There was no overflow in any of them. After each stall from 30 ms up, the repaid backlog
+took the top back to the high mark and samples were dropped one at a time until it was
+under: 220 and 92 in the first two seconds after the 30 ms stall, 25 and 5 after the 60
+ms. A slow trickle remained, 6 in the last 25 s of the run. It was falling, but was not
+followed further, and each is one sample out of a tone whose period already varies by 2-3.
+
+### VGA entry delay
+
+There is no audio interrupt and no critical section of ours. Descriptors gone at callback
+entry, 60 s:
+
+| Run | Bin 3 | Bin 4 | Bin 4 share |
+|---|---|---|---|
+| WIDTH 80, silent, no audio, no idle hook | 448266 | 1485 | 0.33% |
+| WIDTH 80, silent, no audio, idle hook | 448376 | 1439 | 0.32% |
+| WIDTH 80, silent, audio, no idle hook | 445358 | 4692 | 1.04% |
+| WIDTH 80, silent, audio, idle hook | 446121 | 3762 | 0.84% |
+| WIDTH 80, tone, audio, idle hook | 444461 | 5405 | 1.20% |
+| HSCREEN 2, tone, audio, idle hook | 447594 | 2364 | 0.53% |
+
+Audio takes bin 4, one bin later or about 2000 cycles, from about 0.3% of callbacks to
+about 1%. That is the task waking 500 times a second through the scheduler. Nothing reached
+bin 5 in these runs, `late` stayed 0 over 590 s, and the idle hook made no difference.
+
+### Fast clock
+
+Samples are one per emulated line at either clock, so the sample rate doesn't move. Pitch
+does, as on the real machine: BASIC's SOUND and PLAY time their tones by counting CPU
+cycles and their lengths by the 60 Hz interrupt, so the fast clock doubles the pitch and
+leaves the length alone. Captured leaving the ring on the board:
+
+| | Slow | Fast |
+|---|---|---|
+| `SOUND 100` | 275.0 Hz | 552.4 Hz |
+| `SOUND 200` | 725.8 Hz | 1457.7 Hz |
+| `PLAY "L2A"` | 433.9 Hz | 870.9 Hz |
+| `PLAY "L2A"` length | 1.053 s | 1.048 s |
+
+Read back on GPIO25 itself through ADC2 channel 8, at the fast clock: `SOUND 100` is about
+555 Hz with three levels. A staircase at the slowest clock came back as 200 us steps in
+swapped pairs, which confirms the rate formula and the word order `AudioFeed` writes.
+
 ## Host throughput (Task 11)
 
 These are HOST figures only. They say nothing about ESP32 speed; the on-device

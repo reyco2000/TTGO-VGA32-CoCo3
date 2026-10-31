@@ -107,6 +107,13 @@ void sysTask(void*)
     vgaBegin();
     printHeap("running");
 
+#ifdef VGA_STATS
+    perfStartIdleCount();
+#endif
+    // Before inputBegin, which can take seconds with devices missing.
+    audioBegin(g_machine.audio);
+    printHeap("audio up");
+
     // After vgaBegin, so a missing keyboard or mouse, which takes seconds to give up on,
     // doesn't hold back the picture. FabGL's PS/2 side doesn't use quietCore(), so the
     // order isn't needed for that; see task_pin.cpp for what puts its tasks on core 0.
@@ -122,6 +129,7 @@ void sysTask(void*)
 #ifdef VGA_STATS
         vgaPrintStats();
         inputPrintStats();
+        perfPrintStats();
 #endif
     }
 }
@@ -149,7 +157,13 @@ void emuTask(void*)
             g_machine.reset(request == kResetHard);
         }
 
+#ifdef VGA_STATS
+        perfNoteFill(g_machine.audio.size());
+#endif
         g_machine.runFrame();
+#ifdef VGA_STATS
+        perfNoteFill(g_machine.audio.size());
+#endif
         const int64_t t1 = esp_timer_get_time();
 
         // From the start every time, so rounding never adds up. Behind schedule
@@ -159,6 +173,9 @@ void emuTask(void*)
         const int64_t next = start + int64_t(++n) * kFramePeriodUs;
         const int64_t remain = next - t1;
         if (remain < -kMaxBacklogUs) {
+#ifdef VGA_STATS
+            perfNoteBacklogCap();
+#endif
             start = t1;
             n = 0;
         }

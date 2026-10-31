@@ -845,6 +845,7 @@ static void typeText(const char* text)
         else if (c == '(') tapKey(CocoKey::K8, true);
         else if (c == ')') tapKey(CocoKey::K9, true);
         else if (c == '"') tapKey(CocoKey::K2, true);
+        else if (c == ',') tapKey(CocoKey::COMMA, false);
         else TEST_FAIL_MESSAGE("typeText: no key for that character");
     }
 }
@@ -936,6 +937,79 @@ void test_save_load_through_the_controller()
     TEST_ASSERT_TRUE_MESSAGE(screenAll().find("PROG") != std::string::npos, screenAll().c_str());
 }
 
+// --- Sound through the real ROM ---------------------------------------------
+
+struct Tone { int samples; double hz; int low, high; };
+
+// Enter on a typed line, then what leaves the ring until BASIC is back at OK. Hz by
+// midpoint crossings, over the part with the tone in it, at the 15704.6 Hz the board
+// plays samples at.
+static Tone captureLine(const char* line, std::vector<uint8_t>* keep = nullptr)
+{
+    typeText(line);
+    std::vector<uint8_t> out;
+    uint8_t s;
+    while (g_m.audio.pop(s)) {}
+    g_m.keys.press(CocoKey::ENTER);
+    for (int f = 0; f < 600; f++) {
+        if (f == 6) g_m.keys.release(CocoKey::ENTER);
+        g_m.runFrame();
+        TEST_ASSERT_LESS_THAN_size_t(1024, g_m.audio.size());
+        while (g_m.audio.pop(s)) out.push_back(s);
+        if (f > 12 && lastRow() == "OK") break;
+    }
+    if (keep) *keep = out;
+    Tone t{0, 0, 255, 0};
+    int first = -1, last = -1, rises = 0;
+    bool wasHigh = false;
+    for (size_t i = 0; i < out.size(); i++) {
+        const bool high = out[i] >= 0x80;
+        if (high && !wasHigh) {
+            if (first < 0) first = int(i);
+            last = int(i);
+            rises++;
+        }
+        wasHigh = high;
+        if (first >= 0) {
+            if (out[i] < t.low) t.low = out[i];
+            if (out[i] > t.high) t.high = out[i];
+        }
+    }
+    if (rises > 1) {
+        t.samples = last - first;
+        t.hz = (rises - 1) * (15704.6 / t.samples);
+    }
+    return t;
+}
+
+// BASIC's SOUND times its tone by counting CPU cycles and its duration by the 60 Hz
+// interrupt ($A951 on), so on the fast clock the pitch doubles and the length does not.
+// That is the machine's doing, the samples still leave at one a line.
+void test_sound_rom_tone_and_fast_clock()
+{
+    const char* dir = getenv("COCO_ROMS");
+    if (!dir) TEST_IGNORE_MESSAGE("COCO_ROMS not set");
+    static uint8_t coco3[0x8000], disk[0x2000];
+    TEST_ASSERT_TRUE(readRom(std::string(dir) + "/coco3.rom", coco3, sizeof coco3));
+    TEST_ASSERT_TRUE(readRom(std::string(dir) + "/disk11.rom", disk, sizeof disk));
+    g_m.loadRoms(coco3, disk);
+    g_m.reset(true);
+    for (int f = 0; f < 120; f++) g_m.runFrame();
+
+    const Tone slow = captureLine("SOUND 100,10");
+    TEST_ASSERT_TRUE(slow.hz > 0);
+    runLine("POKE 65497,0");
+    const Tone fast = captureLine("SOUND 100,10");
+    char msg[160];
+    snprintf(msg, sizeof msg, "slow %.1f Hz %d samples %d-%d, fast %.1f Hz %d samples %d-%d", slow.hz, slow.samples,
+             slow.low, slow.high, fast.hz, fast.samples, fast.low, fast.high);
+    TEST_MESSAGE(msg);
+    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(float(slow.hz) * 0.03f, float(slow.hz) * 2, float(fast.hz), msg);
+    TEST_ASSERT_INT_WITHIN_MESSAGE(slow.samples / 8, slow.samples, fast.samples, msg);
+    // Well clear of silence: the DAC is getting through the mux.
+    TEST_ASSERT_TRUE_MESSAGE(slow.high - slow.low > 0x80, msg);
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -977,5 +1051,6 @@ int main(int, char**)
     RUN_TEST(test_reset_releases_fdc_halt);
     RUN_TEST(test_dir_on_blank_disk);
     RUN_TEST(test_save_load_through_the_controller);
+    RUN_TEST(test_sound_rom_tone_and_fast_clock);
     return UNITY_END();
 }
