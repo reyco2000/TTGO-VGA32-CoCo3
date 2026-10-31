@@ -1,7 +1,7 @@
 // license:BSD-3-Clause
 // copyright-holders:reyco
 // The part of the F3 menu that knows nothing of the board, so the native tests can run it:
-// listing the disks, what each key does, what the screen says. menu.cpp does the rest.
+// listing a folder, what each key does, what the screen says. menu.cpp does the rest.
 #pragma once
 #include <dirent.h>
 #include <strings.h>
@@ -10,16 +10,15 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <string>
-#include <vector>
 
 constexpr int kMenuCols = 40, kMenuRows = 20;   // the overlay's, checked in menu.cpp
 constexpr int kMenuNameCols = 36;
-constexpr int kMenuListRows = kMenuRows - 3;    // title, then these, then a note and the help
-// The list costs 24 bytes a name, and about 17 plus its length more for a name over 15
-// characters, from an internal heap with under 30 KB free. See docs/perf.md. Past this the
-// list stops and the screen says so; nothing else limits what is on the card.
+constexpr int kMenuListRows = kMenuRows - 4;    // title and folder, then these, then a note and the help
+// The most names in one folder's list, folders and disks together. Past this, or past the
+// block menu.cpp gave it, the list stops and the screen says so. See docs/perf.md.
 constexpr size_t kMenuMaxDisks = 256;
+// A path on the volume with its NUL: what sd_disk.cpp's 128 bytes leave after /sdcard.
+constexpr size_t kMenuPathSize = 128 - 7;
 
 // 36 characters at most, the 36th then being ~.
 inline void menuDisplayName(const char* name, char out[kMenuNameCols + 1])
@@ -41,83 +40,137 @@ inline bool menuIsDiskName(const char* name)
     return n > 4 && name[0] != '.' && strcasecmp(name + n - 4, ".dsk") == 0;
 }
 
-inline bool menuNameLess(const std::string& a, const std::string& b)
+// What a card or a Mac keeps for itself, and on the host . and .., which FATFS doesn't give.
+inline bool menuIsHiddenName(const char* name)
 {
-    const int c = strcasecmp(a.c_str(), b.c_str());
-    return c != 0 ? c < 0 : a < b;
+    return name[0] == '.' || strcasecmp(name, "System Volume Information") == 0;
 }
 
-// The heap a name costs beyond its place in the vector: none if it fits in the string
-// itself, otherwise the block and the allocator's overhead.
-inline size_t menuNameHeapCost(size_t len)
+// folder, then name, then tail. False if that doesn't fit in size, NUL included.
+inline bool menuJoinPath(const char* folder, const char* name, const char* tail, char* out, size_t size)
 {
-    return len < sizeof(std::string) - sizeof(char*) - sizeof(size_t) ? 0 : len + 1 + 16;
+    return size_t(snprintf(out, size, "%s%s%s", folder, name, tail)) < size;
 }
 
-// The .dsk files directly in dir, no trailing slash wanted, sorted ignoring case. Stops once
-// it holds maxEntries, or when the next name would overdraw *heapBudget, which it
-// reduces. Returns false if it stopped with more to come.
-inline bool listDisks(const char* dir, std::vector<std::string>& out, size_t maxEntries = kMenuMaxDisks,
-                      size_t* heapBudget = nullptr)
+// A folder here always ends in /, and / is the root. Cuts the last one off folder and puts
+// its name in left, which is as big. At the root left is empty.
+inline void menuParentFolder(char* folder, char* left)
 {
-    out.clear();
-    DIR* d = opendir(dir);
-    if (!d) return true;
-    bool all = true;
-    while (dirent* e = readdir(d)) {
-        if (e->d_type == DT_DIR || !menuIsDiskName(e->d_name)) continue;
-        const size_t cost = menuNameHeapCost(strlen(e->d_name));
-        if (out.size() >= maxEntries || (heapBudget && cost > *heapBudget)) {
-            all = false;
-            break;
-        }
-        if (heapBudget) *heapBudget -= cost;
-        out.emplace_back(e->d_name);
+    left[0] = 0;
+    const size_t n = strlen(folder);
+    if (n < 2) return;
+    folder[n - 1] = 0;
+    char* slash = strrchr(folder, '/');
+    strcpy(left, slash + 1);
+    slash[1] = 0;
+}
+
+// The end of the path is the part that tells folders apart: ~ then the last 39 characters.
+inline void menuShortFolder(const char* folder, char out[kMenuCols + 1])
+{
+    const size_t n = strlen(folder);
+    if (n <= size_t(kMenuCols)) {
+        memcpy(out, folder, n + 1);
+        return;
     }
-    closedir(d);
-    std::sort(out.begin(), out.end(), menuNameLess);
-    return all;
+    out[0] = '~';
+    memcpy(out + 1, folder + n - (kMenuCols - 1), kMenuCols);
 }
 
-// What two folders hold, in one order. The first folder is read first and so is the one
-// that fits if the limit is reached.
-class DiskList {
+// One folder's rows: .. if asked for, the folders, the disks, each sorted ignoring case.
+// Everything is in the one block it is given, names from the end and their offsets from the
+// start, 2 bytes a name more than the name and its NUL, so where the caller got the block is
+// where all of it is. No std::string or vector: past a size, those are malloc's choice of RAM.
+class FolderList {
 public:
-    bool load(const char* first, const char* second, size_t maxEntries = kMenuMaxDisks, size_t heapBudget = SIZE_MAX)
-    {
-        clear();
-        bool all = listDisks(first, names_[0], maxEntries, &heapBudget);
-        all = listDisks(second, names_[1], maxEntries - names_[0].size(), &heapBudget) && all;
-        order_.reserve(names_[0].size() + names_[1].size());
-        size_t a = 0, b = 0;
-        while (a < names_[0].size() || b < names_[1].size()) {
-            const bool takeA = b == names_[1].size() ||
-                               (a < names_[0].size() && !menuNameLess(names_[1][b], names_[0][a]));
-            order_.push_back(takeA ? uint16_t(a++) : uint16_t(kSecond | b++));
-        }
-        full_ = !all;
-        return all;
-    }
+    enum class Kind : uint8_t { Up, Folder, Disk };
 
-    void clear()
+    // block aligned for a uint16_t. False if the folder can't be read, and then no rows.
+    // Folders are read in a pass of their own first, so the limits can't hide them behind
+    // disks, whatever the directory's order.
+    bool load(const char* dir, bool up, void* block, size_t size, size_t maxEntries = kMenuMaxDisks)
     {
-        std::vector<std::string>().swap(names_[0]);
-        std::vector<std::string>().swap(names_[1]);
-        std::vector<uint16_t>().swap(order_);
+        block_ = static_cast<uint8_t*>(block);
+        top_ = std::min(size, size_t(UINT16_MAX));
+        count_ = folders_ = 0;
+        up_ = false;
         full_ = false;
+        DIR* d = opendir(dir);
+        if (!d) return false;
+        up_ = up;
+        readNames(d, true, maxEntries);
+        folders_ = count_;
+        if (!full_) {
+            rewinddir(d);
+            readNames(d, false, maxEntries);
+        }
+        closedir(d);
+        const auto less = [this](uint16_t a, uint16_t b) {
+            const char* x = at(a);
+            const char* y = at(b);
+            const int c = strcasecmp(x, y);
+            return c != 0 ? c < 0 : strcmp(x, y) < 0;
+        };
+        if (count_) {
+            std::sort(offsets(), offsets() + folders_, less);
+            std::sort(offsets() + folders_, offsets() + count_, less);
+        }
+        return true;
     }
 
-    int size() const { return int(order_.size()); }
+    // Forgets the list. Returns the block for the caller to free, null if it had none.
+    void* clear()
+    {
+        void* block = block_;
+        block_ = nullptr;
+        count_ = folders_ = 0;
+        up_ = full_ = false;
+        return block;
+    }
+
+    int size() const { return int(count_) + (up_ ? 1 : 0); }
     bool full() const { return full_; }             // there was more than this holds
-    int folder(int i) const { return (order_[i] & kSecond) ? 1 : 0; }
-    const char* name(int i) const { return names_[folder(i)][order_[i] & ~kSecond].c_str(); }
-    size_t capacity() const { return names_[0].capacity() + names_[1].capacity() + order_.capacity(); }
+    Kind kind(int i) const
+    {
+        if (up_ && i == 0) return Kind::Up;
+        return size_t(i - (up_ ? 1 : 0)) < folders_ ? Kind::Folder : Kind::Disk;
+    }
+    const char* name(int i) const
+    {
+        if (up_ && i == 0) return "..";
+        return at(offsets()[i - (up_ ? 1 : 0)]);
+    }
+    // The row with this name, or -1.
+    int find(const char* name_) const
+    {
+        for (int i = 0; i < size(); i++)
+            if (strcmp(name(i), name_) == 0) return i;
+        return -1;
+    }
 
 private:
-    static constexpr uint16_t kSecond = 0x8000;
-    std::vector<std::string> names_[2];
-    std::vector<uint16_t> order_;
-    bool full_ = false;
+    void readNames(DIR* d, bool folders, size_t maxEntries)
+    {
+        while (dirent* e = readdir(d)) {
+            // FATFS says DT_DIR or DT_REG from the attribute, never DT_UNKNOWN: docs/perf.md.
+            if ((e->d_type == DT_DIR) != folders || menuIsHiddenName(e->d_name)) continue;
+            if (!folders && !menuIsDiskName(e->d_name)) continue;
+            const size_t len = strlen(e->d_name) + 1;
+            if (count_ >= maxEntries || (count_ + 1) * sizeof(uint16_t) + len > top_) {
+                full_ = true;
+                return;
+            }
+            top_ -= len;
+            memcpy(block_ + top_, e->d_name, len);
+            offsets()[count_++] = uint16_t(top_);
+        }
+    }
+    uint16_t* offsets() const { return reinterpret_cast<uint16_t*>(block_); }
+    const char* at(uint16_t offset) const { return reinterpret_cast<const char*>(block_ + offset); }
+
+    uint8_t* block_ = nullptr;
+    size_t top_ = 0, count_ = 0, folders_ = 0;
+    bool up_ = false, full_ = false;
 };
 
 // NEW000.dsk, NEW001.dsk... the first that exists(name) says isn't there yet.
@@ -138,7 +191,7 @@ enum class MenuItem : uint8_t { Drive0, Drive1, Eject0, Eject1, NewBlank, Joysti
                                 SoftReset, HardReset, Perf, Count };
 
 // What a key leaves for the caller to do. settings() already shows the new state.
-enum class MenuAct : uint8_t { None, Close, ListDisks, CloseList, Mount, Eject, NewBlank, Joystick, Keyboard, Monitor,
+enum class MenuAct : uint8_t { None, Close, ListDisks, ReadFolder, CloseList, Mount, Eject, NewBlank, Joystick, Keyboard, Monitor,
                                Artifact, Perf, SoftReset, HardReset };
 
 struct MenuSettings {
@@ -175,18 +228,50 @@ public:
     void hideList() { inList_ = false; }
     bool inList() const { return inList_; }
 
-    DiskList& list() { return list_; }
+    // Lists the current folder of the volume mounted at volume, into block, for ListDisks and
+    // ReadFolder. One that can't be read gives the nearest above it that can, said on the
+    // status line if the user went there on the list: a folder gone from the start isn't news.
+    void readFolder(const char* volume, void* block, size_t size)
+    {
+        status_[0] = 0;
+        char dir[kMenuPathSize + 32];
+        for (;;) {
+            const bool root = strcmp(folder_, "/") == 0;
+            snprintf(dir, sizeof dir, "%s%s", volume, folder_);
+            if (!root) dir[strlen(dir) - 1] = 0;
+            if (list_.load(dir, !root, block, size)) break;
+            if (root) {
+                setStatus("Cannot read the card");
+                break;
+            }
+            menuParentFolder(folder_, cameFrom_);
+            if (inList_ && !status_[0]) join(status_, "Cannot read ", cameFrom_);
+        }
+        listCursor_ = listTop_ = 0;
+        const int back = cameFrom_[0] ? list_.find(cameFrom_) : -1;
+        if (back > 0) moveCursor(back);
+        cameFrom_[0] = 0;
+    }
+    void setFolder(const char* folder) { menuJoinPath(folder, "", "", folder_, sizeof folder_); }
+    const char* folder() const { return folder_; }
+
+    // After Mount: the path on the volume of the disk under the cursor.
+    bool diskPath(char* out, size_t size) const
+    {
+        return menuJoinPath(folder_, list_.name(listCursor_), "", out, size);
+    }
+
+    FolderList& list() { return list_; }
     int listCursor() const { return listCursor_; }
     int actDrive() const { return drive_; }             // of the last ListDisks, Mount, Eject or NewBlank
     const MenuSettings& settings() const { return settings_; }
     void setPerfOn(bool on) { settings_.perfOn = on; }
 
-    // name null or empty: nothing in the drive. folder as DiskList's.
-    void setDrive(int d, const char* name, int folder)
+    // name null or empty: nothing in the drive.
+    void setDrive(int d, const char* name)
     {
         if (name) menuDisplayName(name, driveName_[d]);
         else driveName_[d][0] = 0;
-        driveFolder_[d] = folder;
     }
     bool driveEmpty(int d) const { return driveName_[d][0] == 0; }
 
@@ -206,7 +291,7 @@ public:
 
 private:
     static constexpr int kItems = int(MenuItem::Count);
-    static constexpr int kFirstItemRow = 2, kStatusRow = 17, kHelpRow = 19;
+    static constexpr int kFirstItemRow = 2, kStatusRow = 17, kFolderRow = 1, kFirstListRow = 2, kNoteRow = 18, kHelpRow = 19;
 
     MenuAct mainKey(MenuKey k)
     {
@@ -293,22 +378,51 @@ private:
     MenuAct listKey(MenuKey k)
     {
         const int last = list_.size() - 1;
-        int c = listCursor_;
         switch (k) {
-        case MenuKey::Up:       c--; break;
-        case MenuKey::Down:     c++; break;
-        case MenuKey::PageUp:   c -= kMenuListRows; break;
-        case MenuKey::PageDown: c += kMenuListRows; break;
-        case MenuKey::Home:     c = 0; break;
-        case MenuKey::End:      c = last; break;
+        case MenuKey::Up:       moveCursor(listCursor_ - 1); break;
+        case MenuKey::Down:     moveCursor(listCursor_ + 1); break;
+        case MenuKey::PageUp:   moveCursor(listCursor_ - kMenuListRows); break;
+        case MenuKey::PageDown: moveCursor(listCursor_ + kMenuListRows); break;
+        case MenuKey::Home:     moveCursor(0); break;
+        case MenuKey::End:      moveCursor(last); break;
         case MenuKey::Esc:      return MenuAct::CloseList;
-        case MenuKey::Enter:    return last >= 0 ? MenuAct::Mount : MenuAct::None;
-        default:                return MenuAct::None;
+        case MenuKey::Enter:    return last >= 0 ? enterRow() : MenuAct::None;
+        default:                break;
         }
-        listCursor_ = std::max(0, std::min(c, last));
+        return MenuAct::None;
+    }
+
+    void moveCursor(int c)
+    {
+        listCursor_ = std::max(0, std::min(c, list_.size() - 1));
         if (listCursor_ < listTop_) listTop_ = listCursor_;
         if (listCursor_ >= listTop_ + kMenuListRows) listTop_ = listCursor_ - kMenuListRows + 1;
-        return MenuAct::None;
+    }
+
+    MenuAct enterRow()
+    {
+        switch (list_.kind(listCursor_)) {
+        case FolderList::Kind::Up:
+            menuParentFolder(folder_, cameFrom_);
+            return MenuAct::ReadFolder;
+        case FolderList::Kind::Folder: {
+            char next[kMenuPathSize];
+            if (!menuJoinPath(folder_, list_.name(listCursor_), "/", next, sizeof next)) {
+                setStatus("Folder path too long");
+                return MenuAct::None;
+            }
+            strcpy(folder_, next);
+            return MenuAct::ReadFolder;
+        }
+        default: {
+            char path[kMenuPathSize];
+            if (!diskPath(path, sizeof path)) {
+                setStatus("Path too long");
+                return MenuAct::None;
+            }
+            return MenuAct::Mount;
+        }
+        }
     }
 
     // Up to the width, and bytes the font hasn't got as ?. Spaces the rest.
@@ -336,15 +450,6 @@ private:
         out[n + m] = 0;
     }
 
-    // Right-hand column, for a name from the second folder.
-    static void tagRow(char* out, int folder)
-    {
-        size_t n = strlen(out);
-        while (n < size_t(kMenuCols)) out[n++] = ' ';
-        out[kMenuCols - 1] = folder ? 'D' : ' ';
-        out[kMenuCols] = 0;
-    }
-
     void itemText(MenuItem item, char* t) const
     {
         static const char* const kArtifact[3] = {"Off", "A", "B"};
@@ -353,7 +458,6 @@ private:
         case MenuItem::Drive1: {
             const int d = item == MenuItem::Drive1 ? 1 : 0;
             join(t, d ? "1: " : "0: ", driveEmpty(d) ? "(empty)" : driveName_[d]);
-            if (!driveEmpty(d)) tagRow(t, driveFolder_[d]);
             break;
         }
         case MenuItem::Eject0:   strcpy(t, "Eject drive 0"); break;
@@ -381,7 +485,7 @@ private:
         }
         for (int r = kFirstItemRow + kItems; r < kStatusRow; r++) putRow(cells, r, "");
         putRow(cells, kStatusRow, status_);
-        putRow(cells, kStatusRow + 1, driveFolder_[0] || driveFolder_[1] ? "D = /coco/disks/, others /coco/" : "");
+        putRow(cells, kNoteRow, "");
         putRow(cells, kHelpRow, "Up Down Enter <- ->   Esc or F3 close");
     }
 
@@ -396,26 +500,31 @@ private:
         while (len < kMenuCols - strlen(pos)) t[len++] = ' ';
         strcpy(t + len, pos);
         putRow(cells, 0, t);
+        menuShortFolder(folder_, t);
+        putRow(cells, kFolderRow, t);
         for (int r = 0; r < kMenuListRows; r++) {
             const int i = listTop_ + r;
             if (i < n) {
                 menuDisplayName(list_.name(i), t);
-                tagRow(t, list_.folder(i));
-                putRow(cells, 1 + r, t, i == listCursor_);
+                if (list_.kind(i) == FolderList::Kind::Folder) strcat(t, "/");
+                putRow(cells, kFirstListRow + r, t, i == listCursor_);
             } else {
-                putRow(cells, 1 + r, !n && r == 0 ? "No .dsk files in /coco/ or /coco/disks/" : "");
+                putRow(cells, kFirstListRow + r, "");
             }
         }
-        putRow(cells, kMenuListRows + 1, list_.full() ? "List full: not every disk is shown" : "D = /coco/disks/, others /coco/");
+        const bool empty = n == 0 || (n == 1 && list_.kind(0) == FolderList::Kind::Up);
+        putRow(cells, kNoteRow, status_[0] ? status_ : list_.full() ? "List full: not every disk is shown"
+                                         : empty ? "No .dsk files or folders here" : "");
         putRow(cells, kHelpRow, "Up Down PgUp PgDn Enter   Esc back");
     }
 
-    DiskList list_;
+    FolderList list_;
     MenuSettings settings_;
     int cursor_ = 0, drive_ = 0, blankDrive_ = 0;
     bool inList_ = false;
     int listCursor_ = 0, listTop_ = 0;
+    char folder_[kMenuPathSize] = "/coco/";
+    char cameFrom_[kMenuPathSize] = {};    // a name in the new folder to put the cursor on
     char driveName_[2][kMenuNameCols + 1] = {};
-    int driveFolder_[2] = {};
     char status_[kMenuCols + 1] = {};
 };

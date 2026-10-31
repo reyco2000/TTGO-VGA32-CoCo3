@@ -346,12 +346,74 @@ Listing 166 names took 75-125 ms, at priority 2, under audio and the card. Late 
 above are in windows that exclude it, but the whole functional run including every listing
 and a 0.85 s blank disk totalled 4 late, overrun 0, in about 300 s.
 
-Past 256 names, or with the next name's heap taking the internal heap under 6 KB, the list stops and the
-screen says `List full`. So 1000 files on the card cost the same as 256; which 256 is
-directory order, `/coco/` before `/coco/disks/`. That is host-tested with 1000 files,
-not run on the board. Beyond 128 names the vector is over 4096 bytes and comes
-from PSRAM, written from core 0 only during the listing and sort: the Task 16 question
-about such stores applies there, with a wrong menu entry as the likely worst case.
+Task 21a replaced that list: next section.
+
+## Browsing the card (Task 21a)
+
+The menu lists one folder at a time. The rows of the Task 21 tables above were the merged
+`/coco/` and `/coco/disks/` list; that list is gone, and with it what follows on PSRAM.
+
+**PSRAM.** In this build (`CONFIG_SPIRAM_USE_MALLOC`, `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096`)
+`malloc` gives PSRAM to anything of 4096 bytes or more, and to anything at all once internal RAM
+can't serve it. `std::vector<std::string>` at 24 bytes a name doubled from 128 names (3072 bytes)
+to 256 (6144), so the 129th name moved the whole vector into PSRAM, with every string's size,
+pointer and short text in it, and core 0 stored to it through the listing and the sort. The
+list is now one block, taken with `heap_caps_malloc(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)`.
+That can't be PSRAM. Names and offsets are all inside it, which a host test checks name by name,
+so the Task 16 question doesn't arise for the list. On the board PSRAM free read 3720835 before,
+during and after listing.
+
+**The figures in the Memory table above overstate.** `MALLOC_CAP_INTERNAL` counts the IRAM left
+over as well, which takes only 32-bit accesses and so can't hold a name: 7580 bytes in the
+committed firmware (27552 internal, `dma free` 19972) and 6768 in the scratch build. So the 8952
+"lowest" of Task 21 was about 2 KB of byte-usable RAM, and its 6 KB floor was not the floor it
+meant. The floor and the log now use the 8-bit figure.
+
+| Byte-usable internal RAM | Free | Largest | Lowest so far |
+|---|---|---|---|
+| Committed firmware, after boot | 19972 | 19444 | - |
+| Scratch build without stats, 3 KB task, before the menu | 15740 | 14836 | 15624 |
+| The same, 21, 151 and 203 rows listed | 6128 | 5364 | 5368 |
+| The same, list dropped | 15740 | 14836 | 5368 |
+| Scratch build with stats, 5 KB task, 151 rows | 6128 | 5876 | 5340 |
+
+The block is 10 KB, or what is there if that would leave under 6 KB: on the committed firmware
+that should be the full 10 KB, leaving about 9.7 KB. Those numbers are arithmetic; the committed
+firmware has no way to drive the menu without hands. The block is taken whole and at once, so
+there is no peak from a vector growing, and it is freed before the next folder is read. A name
+costs its length plus 3 bytes, so 10 KB holds the 256-name limit up to names of 37 characters on
+average. A list that stops says `List full`; it was seen at 197 names in a 5.5 KB block.
+
+Folders are read in a pass of their own before the disks, so neither limit can hide one. A
+host test covers that with 300 files and with a small block; on the board both subfolders of the
+`List full` folder were there, but they were also made first. If no block can be had the list
+holds only `..` and says it is full, also host-tested only.
+
+**FATFS file types.** `vfs_fat_readdir_r` (libfatfs.a, disassembled) sets `d_type` from the
+`AM_DIR` attribute: `DT_DIR` or `DT_REG`, never `DT_UNKNOWN`. The card's listing agreed, on 36
+entries. So the list uses `d_type` and makes no `stat` for each name.
+
+**Paths.** `sd_disk.cpp` holds 128 bytes with `/sdcard` in front, which leaves 120 characters on
+the volume. A folder or a disk past that is refused on a status line, before anything happens to
+the drive. Seen: `Folder path too long` at 121 and `Path too long` on a file in a folder of 120,
+and a mount at 97.
+
+**Time and stack.** Reading a folder takes 3-27 ms for up to 21 rows, 81-143 ms for 151 rows
+and 107-111 ms for about 200, at priority 2. `inputTask` lowest free was 2336 of 5120 through listing and
+mounting (New blank was not run on it here; Task 21 had 1908 with it, and that path changed
+by nothing that uses more stack). `readFolder` takes 153 bytes for the path, and
+FATFS takes about 512 more for a long name as it is built with `CONFIG_FATFS_LFN_STACK`.
+`diskTask` lowest free 1636 of 4096, with the longest path mounted.
+
+**Video.** One boot in WIDTH 80 at 0.893 MHz, `A=A+1:GOTO 10`, no PS/2 traffic, 150 files in the folder:
+
+| Window | True calls/s | late | overrun | Worst callback | Underruns |
+|---|---|---|---|---|---|
+| 60 s before the menu | 14385.8 | 0 | 0 | 21469 | 0 |
+| 30 s on the 151-row list, reached by 4 folder reads | 14385.0 | 0 | 0 | 25099 | 0 |
+| 60 s after closing | 14385.6 | 0 | 0 | 24949 (the closing edge) | 0 |
+
+IRAM: `.iram0.text` 122071, margin 9001; it was 9081.
 
 ## Host throughput (Task 11)
 

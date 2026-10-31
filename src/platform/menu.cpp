@@ -4,10 +4,13 @@
 // priority on core 0: VGA and audio, in their interrupt and higher-priority task, go on
 // through whatever the card is doing here. All the VGA interrupt sees of it is the cells.
 #include <Arduino.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
+#include <string>
 #include "esp_heap_caps.h"
 #include "emu/jvc.h"
 #include "emu/render.h"
@@ -19,11 +22,15 @@ using namespace emu;
 namespace {
 
 static_assert(kMenuCols == kVgaOverlayCols && kMenuRows == kVgaOverlayRows, "the menu is drawn on the overlay");
+static_assert(std::char_traits<char>::length(kSdMountPath) + kMenuPathSize == 128, "sd_disk.cpp's kMaxPath");
 
-// What the list leaves of the internal heap while it exists. A mount asks for no more:
+// The list's block: 256 names of 37 characters. RAM a byte can be stored to, as plain
+// MALLOC_CAP_INTERNAL also means the IRAM left over, which takes 32-bit accesses only.
+constexpr size_t kListBlock = 10 * 1024;
+constexpr uint32_t kListCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+// What the list leaves of that heap while it exists. A mount asks for no more:
 // FATFS allocates its file buffers for kSdMaxFiles at card mount.
 constexpr size_t kHeapFloor = 6 * 1024;
-constexpr size_t kMaxPath = 128;
 constexpr int kBlankTracks = 35, kBlankSides = 1;
 
 // Internal RAM, as vgaSetOverlay wants.
@@ -37,14 +44,16 @@ void show() { s_model.render(s_cells); }
 void logHeap(const char* what)
 {
     Serial.printf("menu: %s, internal free=%u low-water=%u largest=%u\n", what,
-                  unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
-                  unsigned(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)),
-                  unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
+                  unsigned(heap_caps_get_free_size(kListCaps)),
+                  unsigned(heap_caps_get_minimum_free_size(kListCaps)),
+                  unsigned(heap_caps_get_largest_free_block(kListCaps)));
 }
+
+void freeList() { heap_caps_free(s_model.list().clear()); }
 
 void close()
 {
-    s_model.list().clear();
+    freeList();
     s_model.hideList();
     vgaSetOverlay(s_cells, false);
     perfOverlaySuspend(false);
@@ -62,36 +71,38 @@ void reset(int kind)
     close();
 }
 
-void openList(int drive)
+// The list on the screen stays there until this has the next one: the old one is freed
+// first, but the cells keep what they showed.
+void readFolder()
 {
     s_model.setStatus("Reading the card...");
     show();
-    char coco[32], disks[32];
-    snprintf(coco, sizeof coco, "%s/coco", kSdMountPath);
-    snprintf(disks, sizeof disks, "%s/coco/disks", kSdMountPath);
-    const size_t heap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    freeList();
+    const size_t heap = heap_caps_get_free_size(kListCaps);
+    size_t size = std::min({kListBlock, heap_caps_get_largest_free_block(kListCaps),
+                            heap > kHeapFloor ? heap - kHeapFloor : size_t(0)});
+    void* block = size ? heap_caps_malloc(size, kListCaps) : nullptr;
+    if (!block) size = 0;       // the list says it is full, and .. still works
     const uint32_t t0 = millis();
-    s_model.list().load(coco, disks, kMenuMaxDisks, heap > kHeapFloor ? heap - kHeapFloor : 0);
-    s_model.setStatus("");
-    s_model.showList(drive);
+    s_model.readFolder(kSdMountPath, block, size);
 
     char what[48];
-    snprintf(what, sizeof what, "%d disks%s in %u ms", s_model.list().size(), s_model.list().full() ? " (list full)" : "",
+    snprintf(what, sizeof what, "%d rows%s in %u ms", s_model.list().size(), s_model.list().full() ? " (list full)" : "",
              unsigned(millis() - t0));
     logHeap(what);
 }
 
 // Whatever happens, the drive ends up showing what it holds.
-void mountPath(int drive, const char* path, const char* name, int folder)
+void mountPath(int drive, const char* path, const char* name)
 {
     s_model.setStatus("Mounting...");
     show();
     char err[kMenuCols + 1];
     if (diskMount(drive, path, err, sizeof err)) {
-        s_model.setDrive(drive, name, folder);
+        s_model.setDrive(drive, name);
         s_model.setStatus("");
     } else {
-        s_model.setDrive(drive, nullptr, 0);
+        s_model.setDrive(drive, nullptr);
         s_model.setStatus(err);
         Serial.printf("menu: %s: %s\n", path, err);
     }
@@ -99,19 +110,13 @@ void mountPath(int drive, const char* path, const char* name, int folder)
 
 void mountFromList()
 {
-    const int i = s_model.listCursor();
-    const int folder = s_model.list().folder(i);
     const int drive = s_model.actDrive();
-    char path[kMaxPath], name[kMenuNameCols + 1];
-    const int n = snprintf(path, sizeof path, "%s%s", folder ? kDiskDir : kCocoDir, s_model.list().name(i));
-    menuDisplayName(s_model.list().name(i), name);
-    s_model.list().clear();
+    char path[kMenuPathSize], name[kMenuNameCols + 1];
+    s_model.diskPath(path, sizeof path);    // it asked for the mount, having seen that it fits
+    menuDisplayName(s_model.list().name(s_model.listCursor()), name);
+    freeList();
     s_model.hideList();
-    if (n >= int(sizeof path)) {
-        s_model.setStatus("Path too long");
-        return;
-    }
-    mountPath(drive, path, name, folder);
+    mountPath(drive, path, name);
 }
 
 bool exists(const char* volumePath)
@@ -129,14 +134,15 @@ bool blankExists(const char* name)
 
 // Two mounted drives and this use all of kSdMaxFiles (rom_loader.cpp), one file at a time
 // here. Anything wrong removes what was made: a half-written image must not look like a disk.
+// O_EXCL as blankExists only knows what stat said: a stat that failed must not cost an image.
 bool createBlank(const char* full, char* err, size_t errLen)
 {
-    FILE* f = fopen(full, "wb");
-    if (!f) {
+    const int fd = open(full, O_CREAT | O_EXCL | O_WRONLY, 0666);
+    if (fd < 0) {
         snprintf(err, errLen, "Cannot create the file");
         return false;
     }
-    fclose(f);
+    ::close(fd);
 
     bool ok;
     {
@@ -175,7 +181,7 @@ void newBlank(int drive)
         return;
     }
     Serial.printf("menu: made %s in %u ms\n", path, unsigned(millis() - t0));
-    mountPath(drive, path, name, 1);
+    mountPath(drive, path, name);
     if (!s_model.driveEmpty(drive)) {
         char msg[kMenuCols + 1];
         snprintf(msg, sizeof msg, "Made %s: DSKINI it to format", name);
@@ -216,10 +222,14 @@ void menuKey(MenuKey key, bool first)
         close();
         return;
     case MenuAct::ListDisks:
-        openList(s_model.actDrive());
+        readFolder();
+        s_model.showList(s_model.actDrive());
+        break;
+    case MenuAct::ReadFolder:
+        readFolder();
         break;
     case MenuAct::CloseList:
-        s_model.list().clear();
+        freeList();
         s_model.hideList();
         break;
     case MenuAct::Mount:
@@ -229,7 +239,7 @@ void menuKey(MenuKey key, bool first)
         s_model.setStatus("Ejecting...");
         show();
         diskUnmount(s_model.actDrive());
-        s_model.setDrive(s_model.actDrive(), nullptr, 0);
+        s_model.setDrive(s_model.actDrive(), nullptr);
         s_model.setStatus("");
         break;
     case MenuAct::NewBlank:

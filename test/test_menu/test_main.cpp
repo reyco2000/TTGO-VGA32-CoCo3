@@ -15,6 +15,7 @@
 
 static char g_root[64], g_a[96], g_b[96];
 static uint8_t g_cells[kMenuCols * kMenuRows];
+alignas(4) static uint8_t g_block[16 * 1024];   // what menu.cpp gets from internal RAM
 
 static void touch(const char* dir, const std::string& name)
 {
@@ -76,6 +77,46 @@ static int findRow(const char* text)
     return -1;
 }
 
+static bool load(FolderList& l, const char* dir, bool up = false, size_t maxEntries = kMenuMaxDisks,
+                 size_t size = sizeof g_block)
+{
+    return l.load(dir, up, g_block, size, maxEntries);
+}
+static bool has(const FolderList& l, const char* name)
+{
+    return l.find(name) >= 0;
+}
+static std::string volumePath(const char* folder)
+{
+    return std::string(g_root) + folder;
+}
+static void makeDir(const char* folder)
+{
+    TEST_ASSERT_EQUAL_INT(0, mkdir(volumePath(folder).c_str(), 0700));
+}
+// A model on this folder of the test's volume, listed the way menu.cpp does it.
+static void browse(MenuModel& m, const char* folder)
+{
+    m.setFolder(folder);
+    m.readFolder(g_root, g_block, sizeof g_block);
+    m.showList(0);
+}
+static void moveCursorTo(MenuModel& m, const char* name)
+{
+    m.key(MenuKey::Home, true);
+    const int i = m.list().find(name);
+    TEST_ASSERT_TRUE_MESSAGE(i >= 0, name);
+    for (int n = 0; n < i; n++) m.key(MenuKey::Down, true);
+}
+// Enter on this row, and the reading of the folder if that is what it asks for.
+static MenuAct enterOn(MenuModel& m, const char* name)
+{
+    moveCursorTo(m, name);
+    const MenuAct act = m.key(MenuKey::Enter, true);
+    if (act == MenuAct::ReadFolder) m.readFolder(g_root, g_block, sizeof g_block);
+    return act;
+}
+
 // --- names ------------------------------------------------------------------
 
 void test_display_name_truncation()
@@ -113,29 +154,121 @@ void test_is_disk_name()
     TEST_ASSERT_FALSE(menuIsDiskName("dsk"));
     TEST_ASSERT_FALSE(menuIsDiskName("a.ds"));
 }
+void test_hidden_names()
+{
+    TEST_ASSERT_TRUE(menuIsHiddenName("."));
+    TEST_ASSERT_TRUE(menuIsHiddenName(".."));
+    TEST_ASSERT_TRUE(menuIsHiddenName(".Trashes"));
+    TEST_ASSERT_TRUE(menuIsHiddenName("System Volume Information"));
+    TEST_ASSERT_TRUE(menuIsHiddenName("SYSTEM VOLUME INFORMATION"));
+    TEST_ASSERT_FALSE(menuIsHiddenName("System"));
+    TEST_ASSERT_FALSE(menuIsHiddenName("a.b"));
+}
+
+// --- paths ------------------------------------------------------------------
+
+void test_join_path_within_and_past_the_limit()
+{
+    char out[8];
+    TEST_ASSERT_TRUE(menuJoinPath("/a/", "b", "/", out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("/a/b/", out);
+    TEST_ASSERT_TRUE(menuJoinPath("/", "123456", "", out, sizeof out));     // exactly fits
+    TEST_ASSERT_EQUAL_STRING("/123456", out);
+    TEST_ASSERT_FALSE(menuJoinPath("/", "1234567", "", out, sizeof out));
+    TEST_ASSERT_FALSE(menuJoinPath("/", "123456", "/", out, sizeof out));
+}
+void test_parent_folder_keeps_what_it_left()
+{
+    char f[32] = "/coco/disks/", left[32];
+    menuParentFolder(f, left);
+    TEST_ASSERT_EQUAL_STRING("/coco/", f);
+    TEST_ASSERT_EQUAL_STRING("disks", left);
+    menuParentFolder(f, left);
+    TEST_ASSERT_EQUAL_STRING("/", f);
+    TEST_ASSERT_EQUAL_STRING("coco", left);
+    menuParentFolder(f, left);      // nothing above the root
+    TEST_ASSERT_EQUAL_STRING("/", f);
+    TEST_ASSERT_EQUAL_STRING("", left);
+}
+void test_folder_is_shortened_from_the_left()
+{
+    char out[kMenuCols + 1];
+    menuShortFolder("/coco/", out);
+    TEST_ASSERT_EQUAL_STRING("/coco/", out);
+    const std::string exact = "/" + std::string(38, 'x') + "/";
+    menuShortFolder(exact.c_str(), out);
+    TEST_ASSERT_EQUAL_STRING(exact.c_str(), out);
+    const std::string more = "/first/" + std::string(50, 'y') + "/end/";
+    menuShortFolder(more.c_str(), out);
+    TEST_ASSERT_EQUAL_size_t(kMenuCols, strlen(out));
+    TEST_ASSERT_EQUAL_CHAR('~', out[0]);
+    TEST_ASSERT_EQUAL_STRING(more.c_str() + more.size() - (kMenuCols - 1), out + 1);
+}
 
 // --- listing ----------------------------------------------------------------
 
 void test_list_sorts_ignoring_case_and_filters()
 {
     for (const char* n : {"zeta.dsk", "ALPHA.DSK", "beta.Dsk", "notes.txt", "Gamma.dsk", "._ALPHA.DSK"}) touch(g_a, n);
-    char sub[128];
-    snprintf(sub, sizeof sub, "%s/folder.dsk", g_a);
-    mkdir(sub, 0700);
-
-    std::vector<std::string> v;
-    TEST_ASSERT_TRUE(listDisks(g_a, v));
-    TEST_ASSERT_EQUAL_size_t(4, v.size());
-    TEST_ASSERT_EQUAL_STRING("ALPHA.DSK", v[0].c_str());
-    TEST_ASSERT_EQUAL_STRING("beta.Dsk", v[1].c_str());
-    TEST_ASSERT_EQUAL_STRING("Gamma.dsk", v[2].c_str());
-    TEST_ASSERT_EQUAL_STRING("zeta.dsk", v[3].c_str());
+    FolderList l;
+    TEST_ASSERT_TRUE(load(l, g_a));
+    TEST_ASSERT_EQUAL_INT(4, l.size());
+    TEST_ASSERT_EQUAL_STRING("ALPHA.DSK", l.name(0));
+    TEST_ASSERT_EQUAL_STRING("beta.Dsk", l.name(1));
+    TEST_ASSERT_EQUAL_STRING("Gamma.dsk", l.name(2));
+    TEST_ASSERT_EQUAL_STRING("zeta.dsk", l.name(3));
 }
-void test_list_of_a_missing_folder_is_empty()
+void test_up_then_folders_then_disks_each_sorted()
 {
-    std::vector<std::string> v{"stale"};
-    TEST_ASSERT_TRUE(listDisks("/tmp/no/such/folder", v));
-    TEST_ASSERT_EQUAL_size_t(0, v.size());
+    for (const char* n : {"zed.dsk", "Able.DSK"}) touch(g_a, n);
+    char sub[128];
+    for (const char* n : {"yak", "Bear", "ape.dsk"}) {  // a folder may be called anything
+        snprintf(sub, sizeof sub, "%s/%s", g_a, n);
+        mkdir(sub, 0700);
+    }
+    FolderList l;
+    TEST_ASSERT_TRUE(load(l, g_a, true));
+    const char* want[] = {"..", "ape.dsk", "Bear", "yak", "Able.DSK", "zed.dsk"};
+    const FolderList::Kind kinds[] = {FolderList::Kind::Up, FolderList::Kind::Folder, FolderList::Kind::Folder,
+                                      FolderList::Kind::Folder, FolderList::Kind::Disk, FolderList::Kind::Disk};
+    TEST_ASSERT_EQUAL_INT(6, l.size());
+    for (int i = 0; i < 6; i++) {
+        TEST_ASSERT_EQUAL_STRING(want[i], l.name(i));
+        TEST_ASSERT_TRUE_MESSAGE(l.kind(i) == kinds[i], want[i]);
+    }
+}
+void test_no_up_row_when_not_asked()
+{
+    touch(g_a, "a.dsk");
+    FolderList l;
+    load(l, g_a, false);
+    TEST_ASSERT_EQUAL_INT(1, l.size());
+    TEST_ASSERT_TRUE(l.kind(0) == FolderList::Kind::Disk);
+}
+void test_hidden_folders_and_files_do_not_list()
+{
+    char sub[128];
+    for (const char* n : {".Spotlight-V100", "System Volume Information", "system volume information.d", "seen"}) {
+        snprintf(sub, sizeof sub, "%s/%s", g_a, n);
+        mkdir(sub, 0700);
+    }
+    touch(g_a, ".hidden.dsk");
+    FolderList l;
+    TEST_ASSERT_TRUE(load(l, g_a));
+    TEST_ASSERT_EQUAL_INT(2, l.size());
+    TEST_ASSERT_TRUE(has(l, "seen"));
+    TEST_ASSERT_TRUE(has(l, "system volume information.d"));
+    TEST_ASSERT_FALSE(has(l, ".."));    // the real one, as the host's readdir gives it
+    TEST_ASSERT_FALSE(has(l, "."));
+}
+void test_list_of_a_missing_folder_fails_and_is_empty()
+{
+    touch(g_a, "a.dsk");
+    FolderList l;
+    load(l, g_a);
+    TEST_ASSERT_FALSE(load(l, "/tmp/no/such/folder", true));
+    TEST_ASSERT_EQUAL_INT(0, l.size());
+    TEST_ASSERT_FALSE(l.full());
 }
 void test_list_stops_at_the_cap_and_says_so()
 {
@@ -144,71 +277,328 @@ void test_list_stops_at_the_cap_and_says_so()
         snprintf(n, sizeof n, "f%04d.dsk", i);
         touch(g_a, n);
     }
-    std::vector<std::string> v;
-    TEST_ASSERT_FALSE(listDisks(g_a, v, 256));
-    TEST_ASSERT_EQUAL_size_t(256, v.size());
+    FolderList l;
+    TEST_ASSERT_TRUE(load(l, g_a, true, 256));
+    TEST_ASSERT_TRUE(l.full());
+    TEST_ASSERT_EQUAL_INT(257, l.size());   // .. isn't a name it holds
 }
-void test_list_stops_when_names_would_cost_too_much_heap()
+void test_exactly_the_cap_is_not_full()
+{
+    for (int i = 0; i < 20; i++) touch(g_a, "f" + std::to_string(i) + ".dsk");
+    FolderList l;
+    load(l, g_a, false, 20);
+    TEST_ASSERT_FALSE(l.full());
+    TEST_ASSERT_EQUAL_INT(20, l.size());
+}
+void test_folders_survive_the_cap()
+{
+    char n[32], sub[128];
+    for (int i = 0; i < 300; i++) {
+        snprintf(n, sizeof n, "a%04d.dsk", i);      // sort and likely read before the folders
+        touch(g_a, n);
+    }
+    for (int i = 0; i < 5; i++) {
+        snprintf(sub, sizeof sub, "%s/zfolder%d", g_a, i);
+        mkdir(sub, 0700);
+    }
+    FolderList l;
+    TEST_ASSERT_TRUE(load(l, g_a, false, 256));
+    TEST_ASSERT_TRUE(l.full());
+    TEST_ASSERT_EQUAL_INT(256, l.size());
+    for (int i = 0; i < 5; i++) {
+        snprintf(n, sizeof n, "zfolder%d", i);
+        TEST_ASSERT_TRUE_MESSAGE(has(l, n), n);
+        TEST_ASSERT_TRUE(l.kind(l.find(n)) == FolderList::Kind::Folder);
+    }
+    TEST_ASSERT_TRUE(l.kind(5) == FolderList::Kind::Disk);
+}
+void test_folders_survive_a_small_block()
+{
+    char n[80], sub[128];
+    for (int i = 0; i < 200; i++) {
+        snprintf(n, sizeof n, "a_name_long_enough_to_fill_the_block_%04d.dsk", i);
+        touch(g_a, n);
+    }
+    for (int i = 0; i < 5; i++) {
+        snprintf(sub, sizeof sub, "%s/zfolder%d", g_a, i);
+        mkdir(sub, 0700);
+    }
+    FolderList l;
+    TEST_ASSERT_TRUE(load(l, g_a, false, kMenuMaxDisks, 400));
+    TEST_ASSERT_TRUE(l.full());
+    TEST_ASSERT_TRUE(l.size() > 5 && l.size() < 205);
+    for (int i = 0; i < 5; i++) {
+        snprintf(n, sizeof n, "zfolder%d", i);
+        TEST_ASSERT_TRUE_MESSAGE(has(l, n), n);
+    }
+}
+void test_list_stops_when_the_block_is_used_up()
 {
     char n[80];
     for (int i = 0; i < 20; i++) {
-        snprintf(n, sizeof n, "a_name_long_enough_to_need_the_heap_%04d.dsk", i);
+        snprintf(n, sizeof n, "a_name_long_enough_to_use_the_block_%04d.dsk", i);
         touch(g_a, n);
     }
-    std::vector<std::string> v;
-    size_t budget = 300;
-    TEST_ASSERT_FALSE(listDisks(g_a, v, 256, &budget));
-    TEST_ASSERT_TRUE(v.size() > 0 && v.size() < 20);
-    TEST_ASSERT_TRUE(budget < 300);
+    FolderList l;
+    TEST_ASSERT_TRUE(load(l, g_a, false, kMenuMaxDisks, 300));
+    TEST_ASSERT_TRUE(l.full());
+    TEST_ASSERT_TRUE(l.size() > 0 && l.size() < 20);
 }
-void test_short_names_cost_no_budget()
-{
-    for (int i = 0; i < 20; i++) touch(g_a, "s" + std::to_string(i) + ".dsk");
-    std::vector<std::string> v;
-    size_t budget = 0;
-    TEST_ASSERT_TRUE(listDisks(g_a, v, 256, &budget));
-    TEST_ASSERT_EQUAL_size_t(20, v.size());
-}
-
-void test_two_folders_merge_in_order_and_keep_their_paths()
-{
-    touch(g_a, "MIDDLE.DSK");
-    touch(g_a, "same.dsk");
-    touch(g_b, "first.dsk");
-    touch(g_b, "same.dsk");
-    touch(g_b, "zlast.dsk");
-    DiskList l;
-    TEST_ASSERT_TRUE(l.load(g_a, g_b));
-    TEST_ASSERT_EQUAL_INT(5, l.size());
-    TEST_ASSERT_EQUAL_STRING("first.dsk", l.name(0));
-    TEST_ASSERT_EQUAL_INT(1, l.folder(0));
-    TEST_ASSERT_EQUAL_STRING("MIDDLE.DSK", l.name(1));
-    TEST_ASSERT_EQUAL_INT(0, l.folder(1));
-    TEST_ASSERT_EQUAL_STRING("same.dsk", l.name(2));
-    TEST_ASSERT_EQUAL_INT(0, l.folder(2));
-    TEST_ASSERT_EQUAL_STRING("same.dsk", l.name(3));
-    TEST_ASSERT_EQUAL_INT(1, l.folder(3));
-    TEST_ASSERT_EQUAL_STRING("zlast.dsk", l.name(4));
-}
-void test_cap_covers_both_folders_and_the_first_folder_comes_first()
-{
-    for (int i = 0; i < 10; i++) touch(g_a, "a" + std::to_string(i) + ".dsk");
-    for (int i = 0; i < 10; i++) touch(g_b, "b" + std::to_string(i) + ".dsk");
-    DiskList l;
-    TEST_ASSERT_FALSE(l.load(g_a, g_b, 15));
-    TEST_ASSERT_EQUAL_INT(15, l.size());
-    int fromA = 0;
-    for (int i = 0; i < l.size(); i++) fromA += l.folder(i) == 0;
-    TEST_ASSERT_EQUAL_INT(10, fromA);
-}
-void test_clear_gives_the_memory_back()
+void test_without_a_block_only_up_shows_and_it_says_so()
 {
     touch(g_a, "a.dsk");
-    DiskList l;
-    l.load(g_a, g_b);
-    l.clear();
+    FolderList l;
+    TEST_ASSERT_TRUE(l.load(g_a, true, nullptr, 0));
+    TEST_ASSERT_TRUE(l.full());
+    TEST_ASSERT_EQUAL_INT(1, l.size());
+    TEST_ASSERT_TRUE(l.kind(0) == FolderList::Kind::Up);
+}
+// All of it, or std::vector and std::string would bring back the malloc that goes to PSRAM.
+void test_every_name_is_inside_the_block()
+{
+    char sub[128];
+    snprintf(sub, sizeof sub, "%s/folder", g_a);
+    mkdir(sub, 0700);
+    for (int i = 0; i < 200; i++) touch(g_a, "file_" + std::to_string(i) + ".dsk");
+    FolderList l;
+    load(l, g_a);
+    TEST_ASSERT_EQUAL_INT(201, l.size());
+    for (int i = 0; i < l.size(); i++) {
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(l.name(i));
+        TEST_ASSERT_TRUE(p >= g_block && p + strlen(l.name(i)) < g_block + sizeof g_block);
+    }
+}
+void test_a_list_costs_two_bytes_more_than_its_names()
+{
+    std::string n(40, 'x');
+    for (int i = 0; i < 10; i++) touch(g_a, n + char('0' + i) + ".dsk");
+    FolderList l;
+    const size_t need = 10 * (45 + 1 + 2);
+    TEST_ASSERT_TRUE(load(l, g_a, false, kMenuMaxDisks, need));
+    TEST_ASSERT_FALSE(l.full());
+    TEST_ASSERT_EQUAL_INT(10, l.size());
+    TEST_ASSERT_TRUE(load(l, g_a, false, kMenuMaxDisks, need - 1));
+    TEST_ASSERT_TRUE(l.full());
+    TEST_ASSERT_EQUAL_INT(9, l.size());
+}
+void test_clear_gives_the_block_back()
+{
+    touch(g_a, "a.dsk");
+    FolderList l;
+    load(l, g_a);
+    TEST_ASSERT_EQUAL_PTR(g_block, l.clear());
     TEST_ASSERT_EQUAL_INT(0, l.size());
-    TEST_ASSERT_EQUAL_size_t(0, l.capacity());
+    TEST_ASSERT_NULL(l.clear());
+}
+void test_a_failed_load_still_gives_its_block_back()
+{
+    FolderList l;
+    l.load("/tmp/no/such/folder", true, g_block, sizeof g_block);
+    TEST_ASSERT_EQUAL_PTR(g_block, l.clear());
+}
+
+// --- browsing ---------------------------------------------------------------
+
+void test_starts_in_coco()
+{
+    MenuModel m;
+    TEST_ASSERT_EQUAL_STRING("/coco/", m.folder());
+}
+void test_going_in_and_up_builds_the_paths()
+{
+    makeDir("/a/deep");
+    touch(volumePath("/a/deep").c_str(), "D.DSK");
+    MenuModel m;
+    browse(m, "/");
+    TEST_ASSERT_FALSE(has(m.list(), ".."));     // none at the root
+    TEST_ASSERT_TRUE(enterOn(m, "a") == MenuAct::ReadFolder);
+    TEST_ASSERT_EQUAL_STRING("/a/", m.folder());
+    TEST_ASSERT_TRUE(m.list().kind(0) == FolderList::Kind::Up);
+    TEST_ASSERT_TRUE(enterOn(m, "deep") == MenuAct::ReadFolder);
+    TEST_ASSERT_EQUAL_STRING("/a/deep/", m.folder());
+    TEST_ASSERT_TRUE(enterOn(m, "D.DSK") == MenuAct::Mount);
+    char path[kMenuPathSize];
+    TEST_ASSERT_TRUE(m.diskPath(path, sizeof path));
+    TEST_ASSERT_EQUAL_STRING("/a/deep/D.DSK", path);
+    TEST_ASSERT_TRUE(enterOn(m, "..") == MenuAct::ReadFolder);
+    TEST_ASSERT_EQUAL_STRING("/a/", m.folder());
+    TEST_ASSERT_TRUE(enterOn(m, "..") == MenuAct::ReadFolder);
+    TEST_ASSERT_EQUAL_STRING("/", m.folder());
+    TEST_ASSERT_FALSE(has(m.list(), ".."));
+}
+void test_a_disk_at_the_root_has_one_slash()
+{
+    touch(g_root, "R.DSK");
+    MenuModel m;
+    browse(m, "/");
+    TEST_ASSERT_TRUE(enterOn(m, "R.DSK") == MenuAct::Mount);
+    char path[kMenuPathSize];
+    TEST_ASSERT_TRUE(m.diskPath(path, sizeof path));
+    TEST_ASSERT_EQUAL_STRING("/R.DSK", path);
+}
+void test_same_name_in_two_folders_gives_two_paths()
+{
+    touch(g_a, "GAME.DSK");
+    touch(g_b, "GAME.DSK");
+    char one[kMenuPathSize], two[kMenuPathSize];
+    MenuModel m;
+    browse(m, "/a/");
+    TEST_ASSERT_TRUE(enterOn(m, "GAME.DSK") == MenuAct::Mount);
+    TEST_ASSERT_TRUE(m.diskPath(one, sizeof one));
+    browse(m, "/b/");
+    TEST_ASSERT_TRUE(enterOn(m, "GAME.DSK") == MenuAct::Mount);
+    TEST_ASSERT_TRUE(m.diskPath(two, sizeof two));
+    TEST_ASSERT_EQUAL_STRING("/a/GAME.DSK", one);
+    TEST_ASSERT_EQUAL_STRING("/b/GAME.DSK", two);
+}
+void test_cursor_returns_to_the_folder_it_came_from()
+{
+    char name[32], sub[128];
+    for (int i = 0; i < 40; i++) {
+        snprintf(name, sizeof name, "f%02d", i);
+        snprintf(sub, sizeof sub, "%s/%s", g_a, name);
+        mkdir(sub, 0700);
+    }
+    MenuModel m;
+    browse(m, "/a/");
+    TEST_ASSERT_TRUE(enterOn(m, "f30") == MenuAct::ReadFolder);
+    TEST_ASSERT_EQUAL_INT(0, m.listCursor());
+    TEST_ASSERT_TRUE(enterOn(m, "..") == MenuAct::ReadFolder);
+    TEST_ASSERT_EQUAL_STRING("f30", m.list().name(m.listCursor()));
+    render(m);
+    TEST_ASSERT_TRUE(inverse(findRow("f30/")));     // and on the screen
+}
+void test_a_new_folder_starts_at_the_top()
+{
+    makeDir("/a/sub");
+    touch(g_a, "x.dsk");
+    MenuModel m;
+    browse(m, "/a/");
+    TEST_ASSERT_TRUE(enterOn(m, "sub") == MenuAct::ReadFolder);
+    TEST_ASSERT_EQUAL_INT(0, m.listCursor());
+    render(m);
+    TEST_ASSERT_TRUE(inverse(findRow("..")));
+}
+void test_the_folder_is_remembered_between_lists()
+{
+    MenuModel m;
+    browse(m, "/");
+    enterOn(m, "b");
+    m.key(MenuKey::Esc, true);
+    m.hideList();
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
+    TEST_ASSERT_EQUAL_STRING("/b/", m.folder());
+}
+// The nearest that exists, saying nothing: /coco/ not being there is no error.
+void test_a_start_folder_that_is_not_there_falls_back_quietly()
+{
+    MenuModel m;
+    m.setFolder("/coco/");
+    m.readFolder(g_root, g_block, sizeof g_block);
+    TEST_ASSERT_EQUAL_STRING("/", m.folder());
+    m.showList(0);
+    TEST_ASSERT_TRUE(has(m.list(), "a"));
+    render(m);
+    TEST_ASSERT_EQUAL_INT(-1, findRow("Cannot"));
+}
+void test_a_folder_that_cannot_be_read_says_so_and_stays_usable()
+{
+    makeDir("/a/gone");
+    touch(g_a, "here.dsk");
+    MenuModel m;
+    browse(m, "/a/");
+    moveCursorTo(m, "gone");
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ReadFolder);
+    removeDir(volumePath("/a/gone").c_str());
+    m.readFolder(g_root, g_block, sizeof g_block);
+    TEST_ASSERT_EQUAL_STRING("/a/", m.folder());
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Cannot read gone") >= 0);
+    TEST_ASSERT_TRUE(findRow("here.dsk") >= 0);
+    TEST_ASSERT_TRUE(enterOn(m, "here.dsk") == MenuAct::Mount);
+}
+void test_a_card_that_cannot_be_read_says_so_and_esc_leaves()
+{
+    MenuModel m;
+    m.setFolder("/");
+    m.readFolder("/tmp/no/such/card", g_block, sizeof g_block);
+    m.showList(0);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Cannot read the card") >= 0);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::CloseList);
+}
+void test_the_card_failing_on_open_is_on_the_status_line()
+{
+    MenuModel m;
+    m.readFolder("/tmp/no/such/card", g_block, sizeof g_block);
+    TEST_ASSERT_EQUAL_STRING("/", m.folder());
+    TEST_ASSERT_EQUAL_INT(0, m.list().size());
+    m.showList(0);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Cannot read the card") >= 0);
+}
+
+// With the slashes 82 long; kMenuPathSize leaves room for 120, so a further 40 won't go.
+static std::string longFolder(const char* a, const char* b)
+{
+    return "/" + std::string(a) + "/" + b + "/";
+}
+void test_a_folder_too_long_is_refused_and_nothing_moves()
+{
+    const std::string n40(40, 'x'), n39(39, 'y'), n40b(40, 'z');
+    std::string f = longFolder(n40.c_str(), n39.c_str());
+    makeDir(("/" + n40).c_str());
+    makeDir(f.c_str());
+    makeDir((f + n40b).c_str());
+    MenuModel m;
+    browse(m, f.c_str());
+    TEST_ASSERT_TRUE(enterOn(m, n40b.c_str()) == MenuAct::None);
+    TEST_ASSERT_EQUAL_STRING(f.c_str(), m.folder());
+    TEST_ASSERT_EQUAL_STRING(n40b.c_str(), m.list().name(m.listCursor()));
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Folder path too long") >= 0);
+}
+void test_the_longest_folder_that_fits_goes_in()
+{
+    // kMenuPathSize - 1 with the last slash.
+    const std::string n40(40, 'x'), n39(39, 'y'), last(kMenuPathSize - 1 - 82 - 1, 'z');
+    std::string f = longFolder(n40.c_str(), n39.c_str());
+    makeDir(("/" + n40).c_str());
+    makeDir(f.c_str());
+    makeDir((f + last).c_str());
+    MenuModel m;
+    browse(m, f.c_str());
+    TEST_ASSERT_TRUE(enterOn(m, last.c_str()) == MenuAct::ReadFolder);
+    TEST_ASSERT_EQUAL_size_t(kMenuPathSize - 1, strlen(m.folder()));
+    TEST_ASSERT_TRUE(enterOn(m, "..") == MenuAct::ReadFolder);
+    TEST_ASSERT_EQUAL_STRING(f.c_str(), m.folder());
+}
+void test_a_disk_path_too_long_is_refused_and_the_list_stays()
+{
+    const std::string n40(40, 'x'), n39(39, 'y'), last(kMenuPathSize - 1 - 82 - 1, 'z');
+    const std::string f = longFolder(n40.c_str(), n39.c_str()) + last + "/";
+    makeDir(("/" + n40).c_str());
+    makeDir(longFolder(n40.c_str(), n39.c_str()).c_str());
+    makeDir(f.c_str());
+    touch(volumePath(f.c_str()).c_str(), "A.DSK");
+    MenuModel m;
+    browse(m, f.c_str());
+    TEST_ASSERT_TRUE(enterOn(m, "A.DSK") == MenuAct::None);
+    TEST_ASSERT_TRUE(m.inList());
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Path too long") >= 0);
+}
+void test_a_folder_at_the_limit_shows_shortened_from_the_left()
+{
+    const std::string f = "/" + std::string(40, 'x') + "/end/";
+    makeDir(("/" + std::string(40, 'x')).c_str());
+    makeDir(f.c_str());
+    MenuModel m;
+    browse(m, f.c_str());
+    render(m);
+    TEST_ASSERT_EQUAL_CHAR('~', row(1)[0]);
+    TEST_ASSERT_TRUE(trimmed(1).size() == kMenuCols && trimmed(1).find("/end/") == kMenuCols - 5);
 }
 
 // --- blank names ------------------------------------------------------------
@@ -292,7 +682,7 @@ void test_eject_only_with_something_in_the_drive()
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
     render(m);
     TEST_ASSERT_TRUE(findRow("Drive 1 is empty") >= 0);
-    m.setDrive(1, "GAME.DSK", 0);
+    m.setDrive(1, "GAME.DSK");
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Eject);
     TEST_ASSERT_EQUAL_INT(1, m.actDrive());
 }
@@ -398,7 +788,7 @@ static void fill(MenuModel& m, int n)
         snprintf(name, sizeof name, "f%03d.dsk", i);
         touch(g_a, name);
     }
-    TEST_ASSERT_TRUE(m.list().load(g_a, g_b));
+    TEST_ASSERT_TRUE(load(m.list(), g_a));
 }
 void test_scrolling_reaches_the_last_of_150_files()
 {
@@ -470,37 +860,63 @@ void test_truncated_names_show_with_a_tilde_and_stay_apart_by_cursor()
     touch(g_a, base + "ONE.dsk");
     touch(g_a, base + "TWO.dsk");
     MenuModel m;
-    m.list().load(g_a, g_b);
+    load(m.list(), g_a);
     m.showList(0);
     render(m);
-    TEST_ASSERT_EQUAL_CHAR('~', row(1)[35]);
     TEST_ASSERT_EQUAL_CHAR('~', row(2)[35]);
+    TEST_ASSERT_EQUAL_CHAR('~', row(3)[35]);
     m.key(MenuKey::Down, true);
     TEST_ASSERT_TRUE(base + "TWO.dsk" == m.list().name(m.listCursor()));
 }
-void test_same_name_in_both_folders_is_told_apart_on_screen()
+void test_same_name_in_two_folders_is_told_apart_by_the_folder_row()
 {
     touch(g_a, "GAME.DSK");
     touch(g_b, "GAME.DSK");
     MenuModel m;
-    m.list().load(g_a, g_b);
-    m.showList(0);
+    browse(m, "/a/");
     render(m);
-    TEST_ASSERT_TRUE(row(1) != row(2));
-    TEST_ASSERT_TRUE(row(1).find("GAME.DSK") == 0);
-    TEST_ASSERT_TRUE(row(2).find("GAME.DSK") == 0);
-    TEST_ASSERT_TRUE(findRow("D = /coco/disks/") >= 0);
-    TEST_ASSERT_EQUAL_CHAR(' ', row(1)[kMenuCols - 1]);
-    TEST_ASSERT_EQUAL_CHAR('D', row(2)[kMenuCols - 1]);
+    const std::string inA = row(findRow("GAME.DSK"));
+    TEST_ASSERT_TRUE(findRow("/a/") == 1);
+    browse(m, "/b/");
+    render(m);
+    TEST_ASSERT_TRUE(findRow("/b/") == 1);
+    TEST_ASSERT_TRUE(inA == row(findRow("GAME.DSK")));  // nothing on the row itself: no tag
+    TEST_ASSERT_EQUAL_CHAR(' ', inA[kMenuCols - 1]);
 }
-void test_mounted_drive_shows_its_folder_too()
+void test_folder_rows_end_in_a_slash_and_disk_rows_do_not()
+{
+    makeDir("/a/sub");
+    touch(g_a, "x.dsk");
+    MenuModel m;
+    browse(m, "/a/");
+    render(m);
+    TEST_ASSERT_TRUE(findRow("..") >= 0);
+    TEST_ASSERT_EQUAL_STRING("sub/", trimmed(findRow("sub")).c_str());
+    TEST_ASSERT_EQUAL_STRING("x.dsk", trimmed(findRow("x.dsk")).c_str());
+}
+void test_a_long_folder_name_keeps_its_slash()
+{
+    const std::string n(50, 'n');
+    makeDir(("/a/" + n).c_str());
+    MenuModel m;
+    browse(m, "/a/");
+    render(m);
+    const std::string r = trimmed(findRow("nnnn"));
+    TEST_ASSERT_EQUAL_size_t(kMenuNameCols + 1, r.size());
+    TEST_ASSERT_EQUAL_CHAR('~', r[kMenuNameCols - 1]);
+    TEST_ASSERT_EQUAL_CHAR('/', r[kMenuNameCols]);
+}
+void test_mounted_drive_shows_the_name_and_no_folder_note()
 {
     MenuModel m;
-    m.setDrive(0, "GAME.DSK", 1);
-    m.setDrive(1, "GAME.DSK", 0);
+    m.setDrive(0, "GAME.DSK");
+    m.setDrive(1, "GAME.DSK");
     render(m);
-    TEST_ASSERT_EQUAL_CHAR('D', row(findRow("0: GAME.DSK"))[kMenuCols - 1]);
-    TEST_ASSERT_EQUAL_CHAR(' ', row(findRow("1: GAME.DSK"))[kMenuCols - 1]);
+    TEST_ASSERT_EQUAL_STRING("0: GAME.DSK", trimmed(findRow("0: GAME.DSK")).c_str());
+    TEST_ASSERT_EQUAL_STRING("1: GAME.DSK", trimmed(findRow("1: GAME.DSK")).c_str());
+    TEST_ASSERT_EQUAL_INT(-1, findRow("/coco/"));
+    m.setDrive(0, nullptr);
+    TEST_ASSERT_TRUE(m.driveEmpty(0));
 }
 void test_full_list_says_so()
 {
@@ -510,15 +926,15 @@ void test_full_list_says_so()
         touch(g_a, n);
     }
     MenuModel m;
-    TEST_ASSERT_FALSE(m.list().load(g_a, g_b, 10));
+    TEST_ASSERT_TRUE(load(m.list(), g_a, false, 10));
     m.showList(0);
     render(m);
     TEST_ASSERT_TRUE(findRow("List full") >= 0);
 }
-void test_empty_list_says_so_and_enter_does_nothing()
+void test_empty_root_says_so_and_enter_does_nothing()
 {
     MenuModel m;
-    m.list().load(g_a, g_b);
+    load(m.list(), g_a);
     m.showList(0);
     render(m);
     TEST_ASSERT_TRUE(findRow("No .dsk files") >= 0);
@@ -527,16 +943,27 @@ void test_empty_list_says_so_and_enter_does_nothing()
     m.key(MenuKey::End, true);
     TEST_ASSERT_EQUAL_INT(0, m.listCursor());
 }
+void test_empty_folder_says_so_and_up_still_works()
+{
+    MenuModel m;
+    browse(m, "/a/");
+    TEST_ASSERT_EQUAL_INT(1, m.list().size());
+    render(m);
+    TEST_ASSERT_TRUE(findRow("No .dsk files") >= 0);
+    TEST_ASSERT_TRUE(inverse(findRow("..")));
+    TEST_ASSERT_TRUE(enterOn(m, "..") == MenuAct::ReadFolder);
+    TEST_ASSERT_EQUAL_STRING("/", m.folder());
+}
 void test_odd_characters_cannot_reach_the_overlay_as_codes()
 {
     touch(g_a, "caf\xC3\xA9.dsk");
     MenuModel m;
-    m.list().load(g_a, g_b);
+    load(m.list(), g_a);
     m.showList(0);
     render(m);
-    TEST_ASSERT_EQUAL_CHAR('?', row(1)[3]);
+    TEST_ASSERT_EQUAL_CHAR('?', row(2)[3]);
     for (int c = 0; c < kMenuCols; c++) {
-        const uint8_t v = g_cells[kMenuCols + c] & 0x7F;
+        const uint8_t v = g_cells[2 * kMenuCols + c] & 0x7F;
         TEST_ASSERT_TRUE(v >= 0x20 && v < 0x7F);
     }
 }
@@ -548,14 +975,40 @@ int main(int, char**)
     RUN_TEST(test_display_name_of_exactly_36_is_whole);
     RUN_TEST(test_display_name_of_37_is_cut);
     RUN_TEST(test_is_disk_name);
+    RUN_TEST(test_hidden_names);
+    RUN_TEST(test_join_path_within_and_past_the_limit);
+    RUN_TEST(test_parent_folder_keeps_what_it_left);
+    RUN_TEST(test_folder_is_shortened_from_the_left);
     RUN_TEST(test_list_sorts_ignoring_case_and_filters);
-    RUN_TEST(test_list_of_a_missing_folder_is_empty);
+    RUN_TEST(test_up_then_folders_then_disks_each_sorted);
+    RUN_TEST(test_no_up_row_when_not_asked);
+    RUN_TEST(test_hidden_folders_and_files_do_not_list);
+    RUN_TEST(test_list_of_a_missing_folder_fails_and_is_empty);
     RUN_TEST(test_list_stops_at_the_cap_and_says_so);
-    RUN_TEST(test_list_stops_when_names_would_cost_too_much_heap);
-    RUN_TEST(test_short_names_cost_no_budget);
-    RUN_TEST(test_two_folders_merge_in_order_and_keep_their_paths);
-    RUN_TEST(test_cap_covers_both_folders_and_the_first_folder_comes_first);
-    RUN_TEST(test_clear_gives_the_memory_back);
+    RUN_TEST(test_exactly_the_cap_is_not_full);
+    RUN_TEST(test_folders_survive_the_cap);
+    RUN_TEST(test_folders_survive_a_small_block);
+    RUN_TEST(test_list_stops_when_the_block_is_used_up);
+    RUN_TEST(test_without_a_block_only_up_shows_and_it_says_so);
+    RUN_TEST(test_every_name_is_inside_the_block);
+    RUN_TEST(test_a_list_costs_two_bytes_more_than_its_names);
+    RUN_TEST(test_clear_gives_the_block_back);
+    RUN_TEST(test_a_failed_load_still_gives_its_block_back);
+    RUN_TEST(test_starts_in_coco);
+    RUN_TEST(test_going_in_and_up_builds_the_paths);
+    RUN_TEST(test_a_disk_at_the_root_has_one_slash);
+    RUN_TEST(test_same_name_in_two_folders_gives_two_paths);
+    RUN_TEST(test_cursor_returns_to_the_folder_it_came_from);
+    RUN_TEST(test_a_new_folder_starts_at_the_top);
+    RUN_TEST(test_the_folder_is_remembered_between_lists);
+    RUN_TEST(test_a_start_folder_that_is_not_there_falls_back_quietly);
+    RUN_TEST(test_a_folder_that_cannot_be_read_says_so_and_stays_usable);
+    RUN_TEST(test_a_card_that_cannot_be_read_says_so_and_esc_leaves);
+    RUN_TEST(test_the_card_failing_on_open_is_on_the_status_line);
+    RUN_TEST(test_a_folder_too_long_is_refused_and_nothing_moves);
+    RUN_TEST(test_the_longest_folder_that_fits_goes_in);
+    RUN_TEST(test_a_disk_path_too_long_is_refused_and_the_list_stays);
+    RUN_TEST(test_a_folder_at_the_limit_shows_shortened_from_the_left);
     RUN_TEST(test_blank_name_skips_what_exists);
     RUN_TEST(test_main_screen_lists_every_item_within_the_overlay);
     RUN_TEST(test_cursor_moves_inverts_and_wraps);
@@ -575,10 +1028,13 @@ int main(int, char**)
     RUN_TEST(test_enter_mounts_the_entry_under_the_cursor);
     RUN_TEST(test_esc_leaves_the_list_and_keeps_the_place_on_main);
     RUN_TEST(test_truncated_names_show_with_a_tilde_and_stay_apart_by_cursor);
-    RUN_TEST(test_same_name_in_both_folders_is_told_apart_on_screen);
-    RUN_TEST(test_mounted_drive_shows_its_folder_too);
+    RUN_TEST(test_same_name_in_two_folders_is_told_apart_by_the_folder_row);
+    RUN_TEST(test_folder_rows_end_in_a_slash_and_disk_rows_do_not);
+    RUN_TEST(test_a_long_folder_name_keeps_its_slash);
+    RUN_TEST(test_mounted_drive_shows_the_name_and_no_folder_note);
     RUN_TEST(test_full_list_says_so);
-    RUN_TEST(test_empty_list_says_so_and_enter_does_nothing);
+    RUN_TEST(test_empty_root_says_so_and_enter_does_nothing);
+    RUN_TEST(test_empty_folder_says_so_and_up_still_works);
     RUN_TEST(test_odd_characters_cannot_reach_the_overlay_as_codes);
     return UNITY_END();
 }

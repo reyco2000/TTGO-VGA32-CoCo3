@@ -110,8 +110,7 @@ bool allocateCocoRam(emu::Coco3&, int* failedBlock = nullptr);
 // --- rom_loader.cpp ---------------------------------------------------------
 constexpr const char* kSdMountPath = "/sdcard";     // FAT volume, for stdio paths
 constexpr const char* kRomDir = "/coco/roms/";      // relative to the volume
-constexpr const char* kCocoDir = "/coco/";          // relative to the volume: disks too
-constexpr const char* kDiskDir = "/coco/disks/";    // relative to the volume: and new blank disks
+constexpr const char* kDiskDir = "/coco/disks/";    // relative to the volume: new blank disks
 
 struct RomSet { uint8_t* coco3; uint8_t* disk; };
 enum class RomError { Ok, NoCard, Missing, BadSize, NoMemory };
