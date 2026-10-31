@@ -983,6 +983,50 @@ void test_async_force_interrupt_while_pending()
     r.f.write(R_STATUS, C_FI);
 }
 
+// A reset with a request in flight: the old answer must not land in the fresh state, and
+// the buffer stays the port's until it has answered, even for a command after the reset.
+void test_async_reset_while_pending_drops_the_answer()
+{
+    AsyncPort ap;
+    ap.imgs[0] = &img;
+    ap.latency = 1000;
+    Wd1793 f(ap);
+    f.setDrive(0, &img);
+    waitIdle(f);
+    f.read(R_STATUS);
+    f.writeLatch(L_RUN);
+    f.write(R_SECTOR, 1);
+    f.write(R_STATUS, C_READ);
+    for (int i = 0; i < 200 && !ap.pending; i++) f.tick(kLine);
+    TEST_ASSERT_TRUE(ap.pending);
+    uint8_t* const portBuf = ap.cur.buf;
+    const int submits = ap.submits;
+
+    f.reset();
+    waitIdle(f);                        // the restore needs no buffer
+    f.read(R_STATUS);
+    TEST_ASSERT_FALSE(f.drq());
+    TEST_ASSERT_FALSE(f.intrq());
+    TEST_ASSERT_TRUE(ap.pending);
+
+    f.writeLatch(L_RUN);
+    f.write(R_SECTOR, 2);
+    f.write(R_STATUS, C_READ);
+    ticks(f, 200);
+    TEST_ASSERT_EQUAL(submits, ap.submits);
+    TEST_ASSERT_FALSE(f.drq());
+
+    // The old request ends, its data seen by no one, and only then does the new one start.
+    ap.latency = 1;
+    waitDrq(f, 2000);
+    TEST_ASSERT_EQUAL(submits + 1, ap.submits);
+    TEST_ASSERT_EQUAL_PTR(portBuf, ap.cur.buf);
+    TEST_ASSERT_EQUAL(2, ap.cur.sector);
+    for (int i = 0; i < 256; i++) TEST_ASSERT_EQUAL_HEX8(patByte(0, 0, 2, i), f.read(R_DATA));
+    waitIdle(f);
+    TEST_ASSERT_EQUAL_HEX8(0, f.read(R_STATUS) & (S_LOST | S_RNF));
+}
+
 void test_async_late_completion_after_abort_changes_nothing()
 {
     AsyncRig r;
@@ -1089,6 +1133,7 @@ int main(int, char**)
     RUN_TEST(test_async_submit_refused_is_retried);
     RUN_TEST(test_async_force_interrupt_while_pending);
     RUN_TEST(test_async_late_completion_after_abort_changes_nothing);
+    RUN_TEST(test_async_reset_while_pending_drops_the_answer);
     RUN_TEST(test_async_multi_sector_each_pending);
     RUN_TEST(test_async_write_track_holds_during_each_sector);
     return UNITY_END();

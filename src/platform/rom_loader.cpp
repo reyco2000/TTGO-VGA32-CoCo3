@@ -9,6 +9,13 @@
 namespace {
 
 constexpr int kSdMiso = 2, kSdMosi = 12, kSdClk = 14, kSdCs = 13;
+// FabGL's default of 19000 is under the lowest speed sdmmc_init_host_frequency picks,
+// SDMMC_FREQ_DEFAULT, which leaves the card at the 400 kHz it was probed at: 12 ms for a
+// sector. See docs/perf.md.
+constexpr int kSdMaxKHz = 20000;
+// Each costs about 4.1 KB of internal RAM, as FATFS is built for 4096-byte sectors and
+// its buffers stay internal (sd_disk.cpp). Two for the menu's drives, one to make a disk.
+constexpr int kSdMaxFiles = 3;
 
 // What the machine's ROMs have to be; see Coco3::loadRoms().
 constexpr size_t kCoco3RomSize = 0x8000, kDiskRomSize = 0x2000;
@@ -43,8 +50,9 @@ RomError loadOne(const char* name, size_t size, uint8_t** out)
 
 bool sdMount()
 {
+    fabgl::FileBrowser::setSDCardMaxFreqKHz(kSdMaxKHz);
     static const bool mounted = fabgl::FileBrowser::mountSDCard(
-        false, kSdMountPath, 4, 16 * 1024, kSdMiso, kSdMosi, kSdClk, kSdCs);
+        false, kSdMountPath, kSdMaxFiles, 16 * 1024, kSdMiso, kSdMosi, kSdClk, kSdCs);
     return mounted;
 }
 

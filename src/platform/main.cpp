@@ -90,6 +90,8 @@ void sysTask(void*)
 
     g_machine.loadRoms(roms.coco3, roms.disk);
     freeRoms(roms);
+    // Still early enough for fatalHalt; the reset is what starts the controller.
+    diskBegin(g_machine);
     g_machine.reset(true);
 
     // emuTask may never yield when behind, so core 1's idle task may starve. The
@@ -130,6 +132,7 @@ void sysTask(void*)
         vgaPrintStats();
         inputPrintStats();
         perfPrintStats();
+        diskPrintStats();
 #endif
     }
 }
@@ -146,7 +149,10 @@ void emuTask(void*)
     for (;;) {
         if (g_pauseRequest.load(std::memory_order_acquire)) {
             g_paused.store(true, std::memory_order_release);
-            while (g_pauseRequest.load(std::memory_order_acquire)) vTaskDelay(1);
+            while (g_pauseRequest.load(std::memory_order_acquire)) {
+                diskCore1Service();
+                vTaskDelay(1);
+            }
             g_paused.store(false, std::memory_order_release);
             t0 = start = esp_timer_get_time();
             n = 0;
@@ -156,6 +162,7 @@ void emuTask(void*)
             const int request = g_resetRequest.exchange(kResetNone, std::memory_order_acquire);
             g_machine.reset(request == kResetHard);
         }
+        diskCore1Service();
 
 #ifdef VGA_STATS
         perfNoteFill(g_machine.audio.size());

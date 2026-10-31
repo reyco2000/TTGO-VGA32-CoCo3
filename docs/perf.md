@@ -189,6 +189,103 @@ Read back on GPIO25 itself through ADC2 channel 8, at the fast clock: `SOUND 100
 555 Hz with three levels. A staircase at the slowest clock came back as 200 us steps in
 swapped pairs, which confirms the rate formula and the word order `AudioFeed` writes.
 
+## With disk I/O (Task 20)
+
+Every number in the tables comes from a scratch build: the committed `VGA_STATS` counters
+plus a scratch file, not in the tree, for key stuffing and image handling. One boot per
+run, real card, 1.786 MHz, 60 s windows, no PS/2 traffic in any window. The committed
+firmware boots with no drive mounted, so these need a mount that only the scratch had.
+
+The disk load is a BASIC loop: `SAVEM` of 8 KB, `LOADM` with a check on both ends, `DIR`,
+`KILL`. 29 passes in 60 s, no check failed. The base runs are `A=A+1:GOTO 20`.
+
+| Run | True calls/s | late | overrun | Worst callback | Entry bins 3 / 4 / 5 / 6 | Core 0 total | Emulation us/frame | Worst frame | Idle | Fill | Underruns | Dropped |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| WIDTH 80, base | 14385.7 | 0 | 0 | 21162 | 425725 / 2450 / 0 / 0 | 58.0-58.1% | 9593-9617 | 9633 | 42% | 227-431 | 0 | 0 |
+| WIDTH 80, disk | 14385.6 | 27 | 0 | 23315 | 422476 / 3746 / 12 / 0 | 60.4-62.9% | 7733-9783 | 13307 | 41-53% | 201-509 | 0 | 3 |
+| HSCREEN 2, base | 14385.7 | 0 | 0 | 16101 | 425962 / 2329 / 0 / 0 | 44.0-44.2% | 9589-9614 | 9629 | 42% | 226-430 | 0 | 0 |
+| HSCREEN 2, disk | 14388.0 | 2 | 0 | 17405 | 429781 / 3545 / 69 / 7 | 49.1-52.5% | 7519-9832 | 11641 | 41-54% | 191-515 | 0 | 10 |
+| WIDTH 80, disk, SPI interrupt on core 1 | 14385.6 | 0 | 0 | 23033 | 422184 / 3896 / 0 / 0 | 60.4-63.5% | 7759-9782 | 11771 | 41-53% | 201-527 | 0 | 4 |
+
+Overflows, late refills and backlog-cap hits were 0 in every run, and wall time per frame
+stayed 16682-16683 us.
+
+True calls/s is calls over `esp_timer` time. Calls per printed window went up under disk
+load (14958-15284 against 14872-14916), because the printing task's windows stretched to
+at most 1.062 s under the higher-priority disk task. No interrupt was lost.
+
+Latency in us, submit on core 1 to completion on core 0, then to core 1 noticing:
+
+| Run | Cache hit | Read | Write | Flush | Seen by core 1 |
+|---|---|---|---|---|---|
+| WIDTH 80 | 18 / 60 / 245 | 671 / 1557 / 18033 | 394 / 2818 / 19833 | 1969 / 4028 / 19370 | 21 / 3765 / 31708 |
+| HSCREEN 2 | 21 / 72 / 246 | 939 / 1817 / 14060 | 751 / 3026 / 23582 | 1817 / 4142 / 23198 | 24 / 3905 / 31741 |
+
+Each cell is min / mean / max, over 189-191 hits, 972-978 reads, 1053-1084 writes and
+81-83 flushes per run. "Seen" counts all three kinds. It includes the wait for the next
+frame's burst, as polling only happens while a frame is running: writes took about 40 a
+second and reads about 80, which is about one floppy's speed.
+
+**No card access stalled a frame.** The worst request was 31.7 ms and the worst frame
+13307 us against the 16683 us budget, with the CPU running or HALTed by the controller as
+on the real machine. Core 1 touches only an atomic flag and a zero-timeout queue send. Refused
+sends were 0. If the queue were full, `submit()` would say no and `Wd1793` would retry on
+the next emulated line, with nothing lost.
+
+### Clock
+
+FabGL's default limit of 19000 kHz is under the lowest speed `sdmmc_init_host_frequency`
+chooses from, 20000 kHz, which left the card at its 400 kHz probing clock. The SPI2
+clock register read back 20000 kHz after the change. A read took about 12 ms and a write
+about 25 ms before it, about 0.8 ms and 3.4 ms after on an idle 32-column screen. FabGL's comment
+says it slowed the card because core 2.0.0 may crash with VGA and Wi-Fi on; Wi-Fi isn't used,
+and 20 MHz ran every test here with no crash or failed request, the hashes matching.
+
+### `late` and the SPI interrupt
+
+Disk I/O brings `late` back: 27 in 60 s in WIDTH 80 and 2 in HSCREEN 2, the callback entered
+one or two bins late with a first line of about 10000 cycles. That leaves the left of one
+line showing old pixels for one frame, if the register reading is the real limit. Nobody
+has looked for that on a monitor.
+
+The cause is the SPI driver's interrupt on core 0, which `CONFIG_SPI_MASTER_ISR_IN_IRAM`
+leaves in flash. Mounting from a task pinned to core 1 moves only that interrupt, and `late`
+goes to 0 and bins 5 and 6 empty, as in the table's last row (also in a second run, 50 s).
+Core 1 is meant to be emulation only, so **the committed mount stays on core 0**; moving
+it is a ruling for whoever owns that rule. It would be a few lines in `sdMount()`.
+
+### What is and isn't on the card
+
+Writes reach the file at once and FATFS's per-file sector at once, and the card when FATFS
+moves off that sector or at a flush. A flush comes within 500 ms of the first write since
+the last one, and immediately on unmount or `diskFlushAll()`. So a power cut can lose up to
+about 500 ms of answered writes, and DECB's own multi-sector updates can be cut in the
+middle, as on a real floppy. Everything before a successful flush is on the card, as far as
+the card's own write cache allows. A flush updates the directory entry, so a cut during one
+could tear that sector. A failed flush is logged on Serial, drops the drive's cached
+sectors, and fails later writes; the guest can't be told about the writes already answered.
+
+A true power cycle has not been run. The check here was a reset over the serial lines: an
+image hashed the same across it, and `LOAD` and `RUN` worked.
+
+### Memory and interrupts
+
+- FATFS's buffers would be in PSRAM (`FATFS_ALLOC_PREFER_EXTRAM`), so core 0 would store to
+  PSRAM on each sector. `--wrap=ff_memalloc` keeps them internal: 18659 bytes, 0 PSRAM, and
+  PSRAM free unchanged through the runs. The request buffer, cache and FATFS buffers are all internal, so
+  the disk path makes no PSRAM stores and the open question from Task 16 doesn't arise
+  for it. That question stays unanswered in general.
+- Cost: the committed firmware has 29912 bytes of internal RAM free after boot, largest
+  block 21492. `kSdMaxFiles` went from 4 to 3 to save 4.1 KB, since FATFS is built for
+  4096-byte sectors, so at most 3 images can be open.
+- SD doesn't disable the flash cache: `libsdmmc`, `libdriver` and the FATFS mount path don't
+  reference `spi_flash`, and the VGA interrupt read PSRAM all through the runs with no
+  cache-disabled panic.
+- Disk task: priority 3, under audio (6) and FabGL's PS/2 (5), over input (2). Lowest
+  stack free 1572 of 4096 bytes.
+- FAT read-only: `f_stat` shows `AM_RDO`, `stat()` doesn't (`st_mode` 0100777 either way),
+  and both `fopen "r+"` and `open(O_RDWR)` fail with errno 13. The backend relies on that.
+
 ## Host throughput (Task 11)
 
 These are HOST figures only. They say nothing about ESP32 speed; the on-device

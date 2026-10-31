@@ -58,6 +58,30 @@ void audioMute(bool on);
 void audioPrintStats(emu::AudioRing<emu::kAudioRingSize>&, uint32_t fillMin, uint32_t fillMax);
 #endif
 
+// --- sd_disk.cpp ------------------------------------------------------------
+// Call from core 0, once, after the card is mounted and before machine.reset(): starts
+// diskTask on core 0 and gives the machine its floppy controller, all drives empty.
+void diskBegin(emu::Coco3& machine);
+void diskTask(void*);
+// emuTask calls this between frames and while paused: drive changes reach the controller
+// here. Costs one atomic load when there are none.
+void diskCore1Service();
+// These three: from core 0, not from diskTask, with emuTask started, and paused or not.
+// They wait for the request in flight, then the card, and for mount and unmount also for
+// the next frame boundary or pause tick, so up to about a frame plus the card's time.
+// A request still queued for the old image finishes on it first.
+//
+// path is relative to the volume, like kDiskDir + name. On failure the drive is left empty
+// and errMsg has one line for the user. An image in two drives at once is refused. At most
+// kSdMaxFiles (rom_loader.cpp) images can be open.
+bool diskMount(int drive, const char* path, char* errMsg, size_t errLen);
+void diskUnmount(int drive);    // flush + close
+// Writes are flushed within 500 ms of the first one since the last flush.
+void diskFlushAll();
+#ifdef VGA_STATS
+void diskPrintStats();          // one line to Serial per call
+#endif
+
 // --- ram_alloc.cpp ----------------------------------------------------------
 // Blocks 0x38-0x3F from internal RAM, the others from PSRAM. All or nothing: on
 // failure nothing stays allocated or attached and *failedBlock names the block.
@@ -66,6 +90,7 @@ bool allocateCocoRam(emu::Coco3&, int* failedBlock = nullptr);
 // --- rom_loader.cpp ---------------------------------------------------------
 constexpr const char* kSdMountPath = "/sdcard";     // FAT volume, for stdio paths
 constexpr const char* kRomDir = "/coco/roms/";      // relative to the volume
+constexpr const char* kDiskDir = "/coco/disks/";    // relative to the volume
 
 struct RomSet { uint8_t* coco3; uint8_t* disk; };
 enum class RomError { Ok, NoCard, Missing, BadSize, NoMemory };
