@@ -1,0 +1,452 @@
+# Performance notes
+
+## On the board (Task 17)
+
+TTGO-VGA32, 240 MHz. Task 11's loop, `10 POKE65497,0:A=A+1:GOTO10`, typed through the
+key matrix by a scratch task that is not in the tree. Checked running: variable `A`
+read back and growing. Criterion: at least 1.78 MHz and at least 10% idle. **Met, with no
+step of the optimisation ladder used.**
+
+### BASIC loop, 60 s, fast clock, no VGA_STATS
+
+| Mode | MHz | Idle | Emulation us/frame | Wall us/frame |
+|---|---|---|---|---|
+| 32 columns | 1.786 | 45% | 9025-9040 | 16683 |
+| 32 columns, perf overlay | 1.786 | 45% | 9034-9049 | 16683 |
+| WIDTH 80 | 1.786 | 45% | 9110-9124 | 16683 |
+| WIDTH 80, perf overlay | 1.786 | 45% | 9118-9133 | 16682-16683 |
+| HSCREEN 2 | 1.786 | 45% | 9082-9099 | 16683 |
+| HSCREEN 2, perf overlay | 1.786 | 45% | 9089-9104 | 16683 |
+
+Ranges are per-second windows; the first two windows of each run are left out. Each run
+had one boot. Not included: PS/2, audio and SD,
+which do not exist yet.
+
+### VGA callback, BASIC loop, 15-20 s each, VGA_STATS build
+
+Cycles at 240 MHz, from callback entry. `first` is when the callback's first line was
+done, `callback` when both were.
+
+| Mode | Worst first | Worst callback | Core 0 |
+|---|---|---|---|
+| HSCREEN 2 | 8312 | 15911 | 35% |
+| HSCREEN 2, full overlay | 10559 | 20567 | 49% |
+| HSCREEN 2, scroll | 9726 | 17495 | 39% |
+| HSCREEN 2, scroll, full overlay | 11933 | 21947 | 53% |
+| HSCREEN 2, base +80, no scroll | 7985 | 15893 | 35% |
+| HSCREEN 2, base +160, scroll | 9686 | 17467 | 39% |
+| HSCREEN 2, base +240, scroll, full overlay | 11708 | 21593 | 53% |
+| WIDTH 80, full overlay | **12353** | **24841** | 64% |
+
+"Full overlay" is all 800 cells, which no real screen fills; the perf overlay is one row.
+
+Limits these are measured against:
+- Callback: 28000 is the last point where stretching it lost no interrupts; by 29000
+  calls per second had fallen. Worst measured 24841, 11% under.
+- First line: about 16500 by the DMA register's reading, not seen at the pins. The
+  descriptor model suggests the true limit could be as late as about 24400. Worst
+  measured 12353, 25% under the stricter figure. **These counts start at callback entry
+  and leave out the delay in getting there**, see `late` below.
+
+### Worst HSCREEN 2 callback
+
+It was scanLine 252, CoCo lines 126 and 127, at about 22600 cycles. A line was copied
+if a 257-byte window crossed a block, so at a 160-byte pitch two lines in a row were
+copied, per byte through the block table, each taking about 11-12k cycles against 5.9k.
+That happens at each block edge (lines 75/76, 126/127, 177/178), and only 126/127 share a
+callback. Now only the bytes shown are asked for (the window only with a horizontal
+offset) and the copy is a memcpy. HSCREEN 2 with full overlay went from 27476 to 20567.
+With a scroll two lines still copy, and a callback holding both is the worst of that
+mode, which is the scroll rows above.
+
+### `late`
+
+It is not render time. Under VGA_STATS with serial commands going to a scratch task, 8
+of 60 commands gave one late count, each at 2900-7436 cycles after entry, at various
+lines. In all 8 the DMA engine was already at descriptor 6 or 7 on entry, so the callback
+was entered late: by the Task 16 register trace, 6 is reached roughly 9000 cycles after a
+normal entry and 7 roughly 15000. The usual value on entry was not recorded. In 220 s of two runs
+with only the per-second stats printing and no commands mid-run, there were none. So
+something in serial handling on core 0 delays the interrupt; which part was not isolated.
+
+A delay this size leaves 1500-7500 cycles for the first line, under any line's cost. If
+the register reading is the real limit, the left of one line shows old pixels for one
+frame. Nobody has looked for that on a monitor. Later work holding interrupts off on
+core 0 should expect the same.
+
+### Reading the overlay
+
+`perfToggleOverlay()` shows `MHZ 1.786 FRM 16683 EMU 9090 IDLE 45%` on the top row,
+updated about once a second from core 0: wall us/frame (`FRM`) and emulation us/frame
+(`EMU`). Task 18 wires it to F11.
+
+## With audio (Task 19)
+
+Every number here comes from a scratch build: the committed `VGA_STATS` counters, plus a
+scratch file that is not in the tree for key stuffing, the RTC interrupt timer, the
+sample capture and the pin readback. Except where noted, 60 s windows, one boot each,
+1.786 MHz, fast clock, 15 s after typing finished. No PS/2 traffic.
+
+Tone is `10 SOUND 100,10:GOTO 10` (or `PLAY "CDEFGAB"`), silent is `A=A+1:GOTO 10`.
+
+| Run | Calls/s | late | overrun | Worst callback | First / second line | Core 0 VGA | Core 0 total | Emulation us/frame | Worst frame | Idle |
+|---|---|---|---|---|---|---|---|---|---|---|
+| WIDTH 80, tone | 14852-14890 | 0 | 0 | 21202 | 10891 / 21173 | 51% | 57.5% | 11551-11566 | 11585 | 30% |
+| HSCREEN 2, tone | 14870-14890 | 0 | 0 | 16063 | 8157 / 16034 | 36% | 44.0% | 11576-11590 | 11612 | 30% |
+| WIDTH 80, PLAY | 14850-14884 | 0 | 0 | 21493 | 11014 / 21464 | 51% | 57.5% | 11820-11849 | 11859 | 28-29% |
+| WIDTH 80, silent | 14858-14888 | 0 | 0 | 21748 | 11350 / 21719 | 51% | 57.8% | 9487-9550 | 9582 | 42-43% |
+| HSCREEN 2, silent | 14870-14890 | 0 | 0 | 16132 | 8203 / 16103 | 36% | 44.1% | 9489-9547 | 9599 | 42-43% |
+| WIDTH 80, tone, 590 s | 14848-14894 | 0 | 0 | 22151 | 11107 / 22122 | 51% | 57.5% | 11545-11568 | 11588 | 30% |
+| WIDTH 80, tone, no audio task | 14850-14878 | 0 | 0 | 21184 | 11101 / 21155 | 51% | 56.3% | 11541-11556 | 11577 | 30% |
+| WIDTH 80, silent, no audio task | 14850-14892 | 0 | 0 | 21400 | 11188 / 21371 | 51% | 56.5% | 9473-9538 | 9574 | 42-43% |
+
+A tone costs emulation about 2 ms a frame whether audio output is on or not: it is the
+ROM's tight loop of DAC writes, each of which refreshes the joystick comparator. The
+output adds about 1.2 points of core 0 and nothing measurable on core 1.
+
+How each was measured:
+- Core 0 total: idle hook returning false, adding up the gaps under 800 cycles between its
+  calls as idle time; anything longer means a task or interrupt ran. Includes the stats
+  printing. Replaces waiti while it runs, which made no difference to the VGA figures
+  (see below). Run-time stats are compiled out of this sdkconfig.
+- Fill: core 1, either side of `runFrame()`, so the true bottom and top of each frame.
+- Underruns, drops, late refills: counters in `AudioFeed` and the audio task.
+- VGA: as in Task 17.
+
+### Ring and rate
+
+| Run | Fill | Underruns | Overflows | Dropped during the run | Late refills |
+|---|---|---|---|---|---|
+| WIDTH 80, tone | 231-407 | 0 | 0 | 0 | 0 |
+| HSCREEN 2, tone | 231-403 | 0 | 0 | 0 | 0 |
+| WIDTH 80, silent | 231-435 | 0 | 0 | 0 | 0 |
+| WIDTH 80, tone, 590 s | 231-407 | 0 | 0 | 0 | 0 |
+
+About 50-105 samples are dropped in the first second of each boot, the top reaching 569 then,
+and a few more over the next few seconds at the slow clock, whose top is the highest. None
+after that. This is before anything is playing. The cause, a backlog being repaid or
+otherwise, was not traced.
+
+Samples arrive at 262 per 16683 us, 15704.6 Hz, not the real machine's 15734. I2S divides
+80 MHz by (181 + 40/43) x 28, 15704.58 Hz, 0.14 ppm under, or one sample per 7.6 minutes
+by arithmetic. Pacing and I2S share a crystal, so that doesn't wander. Measured:
+15704.58 Hz from DMA wraps against `esp_timer` over 590 s, with the fill's range unmoved
+for the whole of it. The first fill slip this mismatch could cause is hours away, and then
+it is one sample. At 15734 Hz it would have run dry at 29 samples a second.
+
+### Stalling core 1 on purpose
+
+A busy wait after `runFrame()`, once each, tone playing, fill 231-407 to start.
+
+| Stall | Fill after | What happened |
+|---|---|---|
+| 8 ms | 201 at lowest | nothing |
+| 20 ms | 11 at lowest | nothing |
+| 30 ms | 0, then 798 | hold of 429 samples (27 ms), no overflow |
+| 60 ms | 0 | backlog cap hit, hold of 895 samples |
+| 200 ms | 0 | backlog cap hit, hold of 3121 samples |
+| Pause, 500 ms | 0 | hold of 7933 samples, then playing again |
+
+There was no overflow in any of them. After each stall from 30 ms up, the repaid backlog
+took the top back to the high mark and samples were dropped one at a time until it was
+under: 220 and 92 in the first two seconds after the 30 ms stall, 25 and 5 after the 60
+ms. A slow trickle remained, 6 in the last 25 s of the run. It was falling, but was not
+followed further, and each is one sample out of a tone whose period already varies by 2-3.
+
+### VGA entry delay
+
+There is no audio interrupt and no critical section of ours. Descriptors gone at callback
+entry, 60 s:
+
+| Run | Bin 3 | Bin 4 | Bin 4 share |
+|---|---|---|---|
+| WIDTH 80, silent, no audio, no idle hook | 448266 | 1485 | 0.33% |
+| WIDTH 80, silent, no audio, idle hook | 448376 | 1439 | 0.32% |
+| WIDTH 80, silent, audio, no idle hook | 445358 | 4692 | 1.04% |
+| WIDTH 80, silent, audio, idle hook | 446121 | 3762 | 0.84% |
+| WIDTH 80, tone, audio, idle hook | 444461 | 5405 | 1.20% |
+| HSCREEN 2, tone, audio, idle hook | 447594 | 2364 | 0.53% |
+
+Audio takes bin 4, one bin later or about 2000 cycles, from about 0.3% of callbacks to
+about 1%. That is the task waking 500 times a second through the scheduler. Nothing reached
+bin 5 in these runs, `late` stayed 0 over 590 s, and the idle hook made no difference.
+
+### One sample a line, the level averaged over it (Task 22a)
+
+`pushSample` used to take the DAC's level at the end of each line, which moved every tone
+edge to the 63.6 us grid. In `SOUND 100,50` that is energy outside the tone's harmonics and
+their 60 Hz sidebands of -15.7 dB, against -20.2 dB from MAME and -19.3 dB with the level
+averaged over the line. Below 3 kHz the bands now match MAME within 0.3 dB. Only lines with
+a write to the sound path divide. The position comes from a pending bit taken in the CPU's
+slow path, so there is no work per instruction: tone 6565 us a frame slow and 11673 us fast
+against 6585 and 11673 before, idle 60% and 30%. `.iram0.text` 122239, margin 8833, was 9001.
+
+### Fast clock
+
+Samples are one per emulated line at either clock, so the sample rate doesn't move. Pitch
+does, as on the real machine: BASIC's SOUND and PLAY time their tones by counting CPU
+cycles and their lengths by the 60 Hz interrupt, so the fast clock doubles the pitch and
+leaves the length alone. Captured leaving the ring on the board:
+
+| | Slow | Fast |
+|---|---|---|
+| `SOUND 100` | 275.0 Hz | 552.4 Hz |
+| `SOUND 200` | 725.8 Hz | 1457.7 Hz |
+| `PLAY "L2A"` | 433.9 Hz | 870.9 Hz |
+| `PLAY "L2A"` length | 1.053 s | 1.048 s |
+
+Read back on GPIO25 itself through ADC2 channel 8, at the fast clock: `SOUND 100` is about
+555 Hz with three levels. A staircase at the slowest clock came back as 200 us steps in
+swapped pairs, which confirms the rate formula and the word order `AudioFeed` writes.
+
+The Task 22c refill check (`coco3-audio.md`, fix 2) ran on a scratch build whose descriptors
+had eof=1, since it read `out_eof_des_addr`, while the committed firmware's have eof=0; that
+production build passed acceptance D on the board ([`acceptance.md`](acceptance.md)).
+
+## With disk I/O (Task 20)
+
+Every number in the tables comes from a scratch build: the committed `VGA_STATS` counters
+plus a scratch file, not in the tree, for key stuffing and image handling. One boot per
+run, real card, 1.786 MHz, 60 s windows, no PS/2 traffic in any window. The committed
+firmware boots with no drive mounted, so these need a mount that only the scratch had.
+
+The disk load is a BASIC loop: `SAVEM` of 8 KB, `LOADM` with a check on both ends, `DIR`,
+`KILL`. 29 passes in 60 s, no check failed. The base runs are `A=A+1:GOTO 20`.
+
+| Run | True calls/s | late | overrun | Worst callback | Entry bins 3 / 4 / 5 / 6 | Core 0 total | Emulation us/frame | Worst frame | Idle | Fill | Underruns | Dropped |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| WIDTH 80, base | 14385.7 | 0 | 0 | 21162 | 425725 / 2450 / 0 / 0 | 58.0-58.1% | 9593-9617 | 9633 | 42% | 227-431 | 0 | 0 |
+| WIDTH 80, disk | 14385.6 | 27 | 0 | 23315 | 422476 / 3746 / 12 / 0 | 60.4-62.9% | 7733-9783 | 13307 | 41-53% | 201-509 | 0 | 3 |
+| HSCREEN 2, base | 14385.7 | 0 | 0 | 16101 | 425962 / 2329 / 0 / 0 | 44.0-44.2% | 9589-9614 | 9629 | 42% | 226-430 | 0 | 0 |
+| HSCREEN 2, disk | 14388.0 | 2 | 0 | 17405 | 429781 / 3545 / 69 / 7 | 49.1-52.5% | 7519-9832 | 11641 | 41-54% | 191-515 | 0 | 10 |
+| WIDTH 80, disk, SPI interrupt on core 1 | 14385.6 | 0 | 0 | 23033 | 422184 / 3896 / 0 / 0 | 60.4-63.5% | 7759-9782 | 11771 | 41-53% | 201-527 | 0 | 4 |
+
+Overflows, late refills and backlog-cap hits were 0 in every run, and wall time per frame
+stayed 16682-16683 us.
+
+True calls/s is calls over `esp_timer` time. Calls per printed window went up under disk
+load (14958-15284 against 14872-14916), because the printing task's windows stretched to
+at most 1.062 s under the higher-priority disk task. No interrupt was lost.
+
+Latency in us, submit on core 1 to completion on core 0, then to core 1 noticing:
+
+| Run | Cache hit | Read | Write | Flush | Seen by core 1 |
+|---|---|---|---|---|---|
+| WIDTH 80 | 18 / 60 / 245 | 671 / 1557 / 18033 | 394 / 2818 / 19833 | 1969 / 4028 / 19370 | 21 / 3765 / 31708 |
+| HSCREEN 2 | 21 / 72 / 246 | 939 / 1817 / 14060 | 751 / 3026 / 23582 | 1817 / 4142 / 23198 | 24 / 3905 / 31741 |
+
+Each cell is min / mean / max, over 189-191 hits, 972-978 reads, 1053-1084 writes and
+81-83 flushes per run. "Seen" counts all three kinds. It includes the wait for the next
+frame's burst, as polling only happens while a frame is running: writes took about 40 a
+second and reads about 80, which is about one floppy's speed.
+
+**No card access stalled a frame.** The worst request was 31.7 ms and the worst frame
+13307 us against the 16683 us budget, with the CPU running or HALTed by the controller as
+on the real machine. Core 1 touches only an atomic flag and a zero-timeout queue send. Refused
+sends were 0. If the queue were full, `submit()` would say no and `Wd1793` would retry on
+the next emulated line, with nothing lost.
+
+### Clock
+
+FabGL's default limit of 19000 kHz is under the lowest speed `sdmmc_init_host_frequency`
+chooses from, 20000 kHz, which left the card at its 400 kHz probing clock. The SPI2
+clock register read back 20000 kHz after the change. A read took about 12 ms and a write
+about 25 ms before it, about 0.8 ms and 3.4 ms after on an idle 32-column screen. FabGL's comment
+says it slowed the card because core 2.0.0 may crash with VGA and Wi-Fi on; Wi-Fi isn't used,
+and 20 MHz ran every test here with no crash or failed request, the hashes matching.
+
+### `late` and the SPI interrupt
+
+Disk I/O brings `late` back: 27 in 60 s in WIDTH 80 and 2 in HSCREEN 2, the callback entered
+one or two bins late with a first line of about 10000 cycles. That leaves the left of one
+line showing old pixels for one frame, if the register reading is the real limit. Nobody
+has looked for that on a monitor.
+
+The cause is the SPI driver's interrupt on core 0, which `CONFIG_SPI_MASTER_ISR_IN_IRAM`
+leaves in flash. Mounting from a task pinned to core 1 moves only that interrupt, and `late`
+goes to 0 and bins 5 and 6 empty, as in the table's last row (also in a second run, 50 s).
+Core 1 is meant to be emulation only, so **the committed mount stays on core 0**; moving
+it is a ruling for whoever owns that rule. It would be a few lines in `sdMount()`.
+
+### What is and isn't on the card
+
+Writes reach the file at once and FATFS's per-file sector at once, and the card when FATFS
+moves off that sector or at a flush. A flush comes within 500 ms of the first write since
+the last one, and immediately on unmount or `diskFlushAll()`. So a power cut can lose up to
+about 500 ms of answered writes, and DECB's own multi-sector updates can be cut in the
+middle, as on a real floppy. Everything before a successful flush is on the card, as far as
+the card's own write cache allows. A flush updates the directory entry, so a cut during one
+could tear that sector. A failed flush is logged on Serial, drops the drive's cached
+sectors, and fails later writes; the guest can't be told about the writes already answered.
+
+A true power cycle has not been run. The check here was a reset over the serial lines: an
+image hashed the same across it, and `LOAD` and `RUN` worked.
+
+### Memory and interrupts
+
+- FATFS's buffers would be in PSRAM (`FATFS_ALLOC_PREFER_EXTRAM`), so core 0 would store to
+  PSRAM on each sector. `--wrap=ff_memalloc` keeps them internal: 18659 bytes, 0 PSRAM, and
+  PSRAM free unchanged through the runs. The request buffer, cache and FATFS buffers are all internal, so
+  the disk path makes no PSRAM stores and the open question from Task 16 doesn't arise
+  for it. That question stays unanswered in general.
+- Cost: the committed firmware has 29912 bytes of internal RAM free after boot, largest
+  block 21492. `kSdMaxFiles` went from 4 to 3 to save 4.1 KB, since FATFS is built for
+  4096-byte sectors, so at most 3 images can be open.
+- SD doesn't disable the flash cache: `libsdmmc`, `libdriver` and the FATFS mount path don't
+  reference `spi_flash`, and the VGA interrupt read PSRAM all through the runs with no
+  cache-disabled panic.
+- Disk task: priority 3, under audio (6) and FabGL's PS/2 (5), over input (2). Lowest
+  stack free 1572 of 4096 bytes.
+- FAT read-only: `f_stat` shows `AM_RDO`, `stat()` doesn't (`st_mode` 0100777 either way),
+  and both `fopen "r+"` and `open(O_RDWR)` fail with errno 13. The backend relies on that.
+
+## With the menu (Task 21)
+
+Scratch build as in Task 20: the committed `VGA_STATS` counters plus a scratch file, not in
+the tree, injecting keys at FabGL's queue and reading the overlay cells back. One boot per
+mode, real card, the card's `/coco/` plus 151 scratch files in `/coco/disks/`, 166 names in
+the list, 148 of them 27 or more characters, program `A=A+1:GOTO 20` at 1.786 MHz, 60 s
+windows, no PS/2 traffic. Raw logs were kept with the task report, not in the tree.
+
+| Run | True calls/s | late | overrun | Worst callback | Core 0 total | Emulation us/frame | Idle | Fill | Underruns | Dropped |
+|---|---|---|---|---|---|---|---|---|---|---|
+| WIDTH 80, before the menu | 14385.7 | 0 | 0 | 21295 | 58.8-58.9% | 9592-9616 | 42% | 228-432 | 0 | 0 |
+| WIDTH 80, main screen | 14385.9 | 0 | 0 | 25096 | 70.6-70.8% | paused | - | - | 0 | 0 |
+| WIDTH 80, 166-name list | 14386.0 | 0 | 0 | 25360 | 70.6-70.9% | paused | - | - | 0 | 0 |
+| WIDTH 80, 8 s from closing | 14386.4 | 0 | 0 | 24997 | 58.9-63.7% | 9590-9592 | 42% | 0-561 | 0 | 35 |
+| WIDTH 80, after the menu | 14385.7 | 0 | 0 | 21407 | 58.8-59.1% | 9580-9592 | 42% | 296-501 | 0 | 4 |
+| HSCREEN 2, before the menu | 14385.7 | 0 | 0 | 16072 | 44.5-44.6% | 9589-9613 | 42% | 228-432 | 0 | 0 |
+| HSCREEN 2, main screen | 14385.3 | 1 | 0 | 20023 | 56.7-56.9% | paused | - | - | 0 | 0 |
+| HSCREEN 2, 166-name list | 14385.9 | 0 | 0 | 20023 | 56.7-57.2% | paused | - | - | 0 | 0 |
+| HSCREEN 2, 8 s from closing | 14456.9 | 0 | 0 | 19843 | 44.3-48.1% | 9569-9577 | 42% | 0-551 | 0 | 25 |
+| HSCREEN 2, after the menu | 14385.6 | 0 | 0 | 16030 | 44.3-44.4% | 9558-9571 | 42% | 295-502 | 0 | 4 |
+
+Emulated MHz was 1.786 and wall time per frame 16683 us (once 16682) in every window with
+the machine running, and backlog-cap hits were 0. The worst frame in each window ending at
+closing was 9611 us (WIDTH 80) and 9590 us (HSCREEN 2), so **closing makes no catch-up
+burst**: `emuTask` restarts its schedule on resume and nothing is owed. HSCREEN 2's 14456.9 in the 8 s
+window is one printed window's edge over 7.3 s (one window read 15562), not a rate.
+
+The whole-screen overlay adds about 4000 cycles to the callback and 12 points of core 0,
+because every line now also draws 40 cells over the picture it has rendered. 25360 is
+inside the last clean point of 28000. The core 0 load falls back on closing.
+
+Audio: mute holds the last level and throws away what is queued. The first output after
+resuming waits for the ring like the output at boot, reaching the high mark. Over the 43
+closes of the functional run that averaged about 350 samples (22 ms) of the last level,
+then about 60 dropped one at a time (4 ms in all) to come back under it. The fill
+then sits about 65 samples higher than before the menu, 296-501 against 228-432, with 4
+samples dropped per 60 s while it trims. That is the `AudioFeed` start behaviour Task 19
+recorded, not new. Underruns stayed 0 through everything: the menu doesn't count as one.
+
+Opening took 1-21 ms including the flush, with nothing dirty. The frame count stopped
+while open.
+
+### Memory
+
+| Internal RAM | Bytes free |
+|---|---|
+| With the scratch task's 4096-byte stack, at the end of boot | 20012, largest 12788 |
+| With 166 names listed | 12476, low-water 9968 |
+| After the list is dropped | 19812 |
+| Lowest in the long run, two drives mounted, 166 names listed | 8952 |
+
+The list took about 7.5 KB to hold and about 10 KB at its peak (the vector being copied as
+it grows). Mounting asks for no more, FATFS having allocated for `kSdMaxFiles` at card mount.
+The committed firmware has about 7.8 KB more than these, having neither the scratch task
+nor the stats: 27820 free after boot, largest 19444, where Task 20 had 29912. The input task's stack went from 4096 to 5120 for the listing; lowest free 1908.
+
+Listing 166 names took 75-125 ms, at priority 2, under audio and the card. Late and overrun
+above are in windows that exclude it, but the whole functional run including every listing
+and a 0.85 s blank disk totalled 4 late, overrun 0, in about 300 s.
+
+Task 21a replaced that list: next section.
+
+## Browsing the card (Task 21a)
+
+The menu lists one folder at a time. The rows of the Task 21 tables above were the merged
+`/coco/` and `/coco/disks/` list; that list is gone, and with it what follows on PSRAM.
+
+**PSRAM.** In this build (`CONFIG_SPIRAM_USE_MALLOC`, `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096`)
+`malloc` gives PSRAM to anything of 4096 bytes or more, and to anything at all once internal RAM
+can't serve it. `std::vector<std::string>` at 24 bytes a name doubled from 128 names (3072 bytes)
+to 256 (6144), so the 129th name moved the whole vector into PSRAM, with every string's size,
+pointer and short text in it, and core 0 stored to it through the listing and the sort. The
+list is now one block, taken with `heap_caps_malloc(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)`.
+That can't be PSRAM. Names and offsets are all inside it, which a host test checks name by name,
+so the Task 16 question doesn't arise for the list. On the board PSRAM free read 3720835 before,
+during and after listing.
+
+**The figures in the Memory table above overstate.** `MALLOC_CAP_INTERNAL` counts the IRAM left
+over as well, which takes only 32-bit accesses and so can't hold a name: 7580 bytes in the
+committed firmware (27552 internal, `dma free` 19972) and 6768 in the scratch build. So the 8952
+"lowest" of Task 21 was about 2 KB of byte-usable RAM, and its 6 KB floor was not the floor it
+meant. The floor and the log now use the 8-bit figure.
+
+| Byte-usable internal RAM | Free | Largest | Lowest so far |
+|---|---|---|---|
+| Committed firmware, after boot | 19972 | 19444 | - |
+| Scratch build without stats, 3 KB task, before the menu | 15740 | 14836 | 15624 |
+| The same, 21, 151 and 203 rows listed | 6128 | 5364 | 5368 |
+| The same, list dropped | 15740 | 14836 | 5368 |
+| Scratch build with stats, 5 KB task, 151 rows | 6128 | 5876 | 5340 |
+
+The block is 10 KB, or what is there if that would leave under 6 KB: on the committed firmware
+that should be the full 10 KB, leaving about 9.7 KB. Those numbers are arithmetic; the committed
+firmware has no way to drive the menu without hands. The block is taken whole and at once, so
+there is no peak from a vector growing, and it is freed before the next folder is read. A name
+costs its length plus 3 bytes, so 10 KB holds the 256-name limit up to names of 37 characters on
+average. A list that stops says `List full`; it was seen at 197 names in a 5.5 KB block.
+
+Folders are read in a pass of their own before the disks, so neither limit can hide a folder
+behind disks. The limits still apply to folders themselves: past 256 names, or past what the
+block holds, the folders read after that point are dropped and the list says `List full`. A
+host test covers that with 300 files and with a small block; on the board both subfolders of the
+`List full` folder were there, but they were also made first. If no block can be had the list
+holds only `..` and says it is full, also host-tested only.
+
+**FATFS file types.** `vfs_fat_readdir_r` (libfatfs.a, disassembled) sets `d_type` from the
+`AM_DIR` attribute: `DT_DIR` or `DT_REG`, never `DT_UNKNOWN`. The card's listing agreed, on 36
+entries. So the list uses `d_type` and makes no `stat` for each name.
+
+**Paths.** `sd_disk.cpp` holds 128 bytes with `/sdcard` in front, which leaves 120 characters on
+the volume. A folder or a disk past that is refused on a status line, before anything happens to
+the drive. Seen: `Folder path too long` at 121 and `Path too long` on a file in a folder of 120,
+and a mount at 97.
+
+**Time and stack.** Reading a folder takes 3-27 ms for up to 21 rows, 81-143 ms for 151 rows
+and 107-111 ms for about 200, at priority 2. `inputTask` lowest free was 2336 of 5120 through listing and
+mounting (New blank was not run on it here; Task 21 had 1908 with it, and that path changed
+by nothing that uses more stack). `readFolder` takes 153 bytes for the path, and
+FATFS takes about 512 more for a long name as it is built with `CONFIG_FATFS_LFN_STACK`.
+`diskTask` lowest free 1636 of 4096, with the longest path mounted.
+
+**Video.** One boot in WIDTH 80 at 0.893 MHz, `A=A+1:GOTO 10`, no PS/2 traffic, 150 files in the folder:
+
+| Window | True calls/s | late | overrun | Worst callback | Underruns |
+|---|---|---|---|---|---|
+| 60 s before the menu | 14385.8 | 0 | 0 | 21469 | 0 |
+| 30 s on the 151-row list, reached by 4 folder reads | 14385.0 | 0 | 0 | 25099 | 0 |
+| 60 s after closing | 14385.6 | 0 | 0 | 24949 (the closing edge) | 0 |
+
+IRAM: `.iram0.text` 122071, margin 9001; it was 9081.
+
+## Host throughput (Task 11)
+
+These are HOST figures only. They say nothing about ESP32 speed; the on-device
+measurement is Task 17.
+
+Benchmark: `test/test_bench` boots the real ROMs, types
+`10 POKE65497,0:A=A+1:GOTO10` and `RUN` through the key matrix, then times 600
+frames. The test confirms BASIC is actually running (simple variable `A` is
+found and changes during the timed run) and that the machine is in fast mode.
+
+| Metric | Value |
+|---|---|
+| Host time per emulated frame | ~45 us (vs. 16683 us real-time budget) |
+| Emulated CPU cycles per frame | 29802.5 (expected 262 x 113.75 = 29802) |
+
+Host: CPU "Intel Core i7-14700", `gcc` 13.3.0, PlatformIO `native` env,
+flags `-std=gnu++17 -O2 -Isrc`, single thread.
+
+Re-run: `COCO_ROMS=<dir> pio test -e native -f test_bench -v`

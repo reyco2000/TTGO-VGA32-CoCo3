@@ -18,7 +18,7 @@ device/emu framework, which is too heavy for the ESP32.
 ## 2. Goals (v1)
 
 1. Boot CoCo 3 with Disk Extended Color BASIC from user-supplied ROMs.
-2. 512K RAM CoCo 3 (OS-9 Level 2 capable memory map).
+2. 512K RAM CoCo 3 (OS-9 Level 2 capable memory map); 2 MB selectable in the F3 menu (added after acceptance, Task 23).
 3. Always full speed, 60 FPS, in both normal (0.89 MHz) and fast (1.79 MHz, `$FFD9`) modes.
 4. VGA video for all GIME text and graphics modes plus CoCo 1/2 compatible (VDG-style) modes, 64-color palette.
 5. PS/2 keyboard mapped to the CoCo keyboard matrix.
@@ -56,14 +56,14 @@ cartridges later.
 
 ## 5. Constraints
 
-- **Hardware:** TTGO-VGA32 **v1.4, ESP32-WROVER with PSRAM** (confirmed by user), 240 MHz dual core.
+- **Hardware:** TTGO-VGA32 **v1.4, ESP32-PICO-D4 with 4 MB PSRAM** (the user first said WROVER; the chip reports PICO-D4 rev 1.1), 240 MHz dual core.
 - **Project location:** `~/proyectos/coco3-esp32-mame` (new repo, separate from MAME).
   VGA uses 2 bits per channel (R/G/B) = 64 colors, matching the CoCo 3 palette directly.
 - **Toolchain:** PlatformIO, Arduino framework for ESP32, FabGL library (VGA, PS/2 keyboard
   and mouse, audio). FreeRTOS task pinning via `xTaskCreatePinnedToCore`.
 - **SD card layout:**
   - ROMs: `/coco/roms/` (user supplies; see §8.1)
-  - Disk images: `/coco/disks/` *(my call — not confirmed by user)*
+  - Disk images: any folder; the F3 menu browses the card, starting in `/coco/`. New blank disks go in `/coco/disks/`.
 - **Internal SRAM:** ~300 KB usable, shared with FabGL/VGA. 512K CoCo RAM cannot fit;
   PSRAM is required.
 
@@ -156,7 +156,7 @@ cartridges later.
 ### 6.8 F3 menu
 
 - Pauses emulation at frame boundary, mutes audio, draws a text overlay.
-- Lists `/coco/disks/*.dsk`; select → mount to drive 0 or 1; eject; reset (soft/hard);
+- Browses the card's folders for `.dsk`; select → mount to drive 0 or 1; eject; reset (soft/hard);
   toggle joystick left/right; show performance overlay. Esc closes.
 
 ## 7. MAME reuse map
@@ -181,7 +181,7 @@ attribution for any ported code.
 
 - CoCo 3 system ROM: `coco3.rom` (32K)
 - Disk BASIC: `disk11.rom` (8K, Disk BASIC 1.1)
-- GIME character generator: `gime_charset.bin` (0x280 bytes, as MAME `gime.cpp` ROM_REGION "chargen")
+- GIME character font: **built into the firmware** (user decision), taken from XRoar's `font_gime` table (GPL-3.0+, so the combined firmware is GPL-3.0+). No font ROM file.
 Exact filenames *(my call)*; missing ROM → error screen naming the expected file.
 
 ### 8.2 Performance plan

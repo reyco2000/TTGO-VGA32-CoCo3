@@ -1,0 +1,182 @@
+// license:BSD-3-Clause
+// copyright-holders:reyco
+// What the platform files share. Only src/platform includes this: src/emu must
+// stay free of Arduino and ESP-IDF.
+#pragma once
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include "emu/coco3.h"
+#include "emu/keymap.h"
+#include "emu/palette.h"
+#include "platform/menu_logic.h"
+
+extern emu::Coco3 g_machine;
+
+// --- main.cpp ---------------------------------------------------------------
+// Set g_pauseRequest, then wait for g_paused: emuTask stops between frames and
+// stays stopped until the request is cleared. Time spent paused is not owed.
+// After clearing the request, wait for !g_paused before requesting again:
+// g_paused still reads true until emuTask has resumed, so it would not yet
+// acknowledge the new request.
+extern std::atomic<bool> g_pauseRequest, g_paused;
+// Any core: emuTask resets the machine before its next frame. The later of two
+// requests in the same frame wins.
+enum : int { kResetNone = 0, kResetSoft = 1, kResetHard = 2 };
+extern std::atomic<int> g_resetRequest;
+// The RAM size, kBlockCount (512K) or kMaxBlockCount (2 MB), that emuTask gives the
+// machine at its next hard reset. Store it before the reset request: that store's
+// release publishes it. Power-on 512K, and not kept anywhere across a power cycle.
+extern std::atomic<uint32_t> g_ramBlocks;
+void emuTask(void*);
+
+// --- task_pin.cpp -----------------------------------------------------------
+// Prints the tasks asked for with no core (FabGL's are), which it put on core 0.
+void taskPinReport();
+
+// --- input_ps2.cpp ----------------------------------------------------------
+// Call from core 0, with emuTask running or not. Centres the joysticks, looks for both
+// devices, reports them on Serial and starts inputTask. Up to a few seconds with
+// devices missing, never a hang. A device plugged in later is not looked for again.
+void inputBegin(emu::Coco3&, emu::KeyMapper&);
+void inputTask(void*);
+// Any core, taking effect in inputTask within a few ms: which stick the mouse drives,
+// and the key mapping mode (held keys stay as they were). Default right, Symbol.
+void inputSetMouseLeftJoystick(bool left);
+void inputSetKeyMapMode(emu::KeyMapMode mode);
+#ifdef VGA_STATS
+void inputPrintStats();         // one line to Serial per call
+#endif
+
+// --- menu.cpp ---------------------------------------------------------------
+// All from inputTask, which is what drives the menu: it keeps draining the keyboard and
+// mouse with the menu open, and KeyFeed and KeyMapper stay its own. A slow step (the
+// listing, a new disk, a mount) holds up only that task, and FabGL's queue keeps the keys
+// meanwhile.
+//
+// menuOpen pauses the machine at a frame boundary, holds the sound, flushes the disks and
+// shows the menu. The caller then clears its held keys. menuKey takes each key press
+// (first false for a typematic repeat), and when menuActive goes false the menu has shut:
+// the machine runs again with no time owed.
+//
+// The overlay: the menu covers the whole screen and wins while it is up. The perf overlay
+// keeps its on/off state underneath, F11 or the item changing it, and comes back on close.
+//
+// Swapping a disk: a write the machine has assembled but not yet sent to the disk service
+// lands on the image then in the drive, as it would on a real floppy with a disk changed
+// mid-write. No warning is given.
+void menuOpen();
+void menuKey(MenuKey key, bool first);
+bool menuActive();
+
+// --- audio_out.cpp ----------------------------------------------------------
+// Call from core 0, once, after vgaBegin: starts I2S0 on GPIO25 and audioTask, which
+// takes samples from the ring. No interrupts. Past fatalHalt, so a failure only logs.
+void audioBegin(emu::AudioRing<emu::kAudioRingSize>&);
+void audioTask(void*);
+// Any core: while on, the output holds its last level, so turning it on makes no thump, and
+// samples are still taken and thrown away. Meant for a paused machine: off again, it waits
+// for the ring to fill as it did at the start.
+void audioMute(bool on);
+#ifdef VGA_STATS
+void audioPrintStats(emu::AudioRing<emu::kAudioRingSize>&, uint32_t fillMin, uint32_t fillMax);
+#endif
+
+// --- sd_disk.cpp ------------------------------------------------------------
+// Call from core 0, once, after the card is mounted and before machine.reset(): starts
+// diskTask on core 0 and gives the machine its floppy controller, all drives empty.
+void diskBegin(emu::Coco3& machine);
+void diskTask(void*);
+// emuTask calls this between frames and while paused: drive changes reach the controller
+// here. Costs one atomic load when there are none.
+void diskCore1Service();
+// These three: from core 0, not from diskTask, with emuTask started, and paused or not.
+// They wait for the request in flight, then the card, and for mount and unmount also for
+// the next frame boundary or pause tick, so up to about a frame plus the card's time.
+// A request still queued for the old image finishes on it first.
+//
+// path is relative to the volume, like kDiskDir + name. On failure the drive is left empty
+// and errMsg has one line for the user. An image in two drives at once is refused. At most
+// kSdMaxFiles (rom_loader.cpp) images can be open.
+bool diskMount(int drive, const char* path, char* errMsg, size_t errLen);
+void diskUnmount(int drive);    // flush + close
+// Writes are flushed within 500 ms of the first one since the last flush.
+void diskFlushAll();
+#ifdef VGA_STATS
+void diskPrintStats();          // one line to Serial per call
+#endif
+
+// --- ram_alloc.cpp ----------------------------------------------------------
+// All kMaxBlockCount (2 MB), whatever size is in use: blocks 0x38-0x3F from internal
+// RAM, the others from PSRAM. All or nothing: on
+// failure nothing stays allocated or attached and *failedBlock names the block.
+bool allocateCocoRam(emu::Coco3&, int* failedBlock = nullptr);
+
+// --- rom_loader.cpp ---------------------------------------------------------
+constexpr const char* kSdMountPath = "/sdcard";     // FAT volume, for stdio paths
+constexpr const char* kRomDir = "/coco/roms/";      // relative to the volume
+constexpr const char* kDiskDir = "/coco/disks/";    // relative to the volume: new blank disks
+
+struct RomSet { uint8_t* coco3; uint8_t* disk; };
+enum class RomError { Ok, NoCard, Missing, BadSize, NoMemory };
+
+// Mounts the card through FabGL on this board's pins. Call from core 0: the SPI
+// interrupt lands on the calling core. Later calls return the first result, so
+// the disk service can call this too.
+bool sdMount();
+// On failure *failedName and *expected describe the file (not for NoCard) and
+// roms holds nothing. On success release the buffers with freeRoms().
+RomError loadRoms(RomSet&, const char** failedName, size_t* expected);
+void freeRoms(RomSet&);
+// Shows msg on VGA and on Serial and never returns. Only safe before emuTask and
+// before VGA output start: it brings up FabGL's text controller, which takes the
+// I2S peripheral and would clash with a running VGA driver.
+[[noreturn]] void fatalHalt(const char* msg);
+
+// --- vga_out.cpp ------------------------------------------------------------
+// Overlay text cells: 40 x 20, each 16 x 24 VGA pixels. A cell is an ASCII code,
+// bit 7 for inverse; 0 lets the picture through.
+constexpr int kVgaOverlayCols = 40, kVgaOverlayRows = 20, kVgaOverlayCellLines = 12;
+
+// Call from core 0, once, after the last fatalHalt can happen and after a frame has
+// been published: a zeroed LineState would render as text. No way back from here
+// to fatalHalt: errors after this have to go on the overlay or on Serial.
+void vgaBegin();
+// rows: kVgaOverlayCols * kVgaOverlayRows bytes in internal RAM, read during the
+// VGA interrupt until overlay is off. Stays yours; changing it can only tear.
+void vgaSetOverlay(const uint8_t* rows, bool on);
+// Colours of the given monitor; the picture may tear for a frame. RGB at start.
+void vgaSetMonitor(emu::MonitorType monitor);
+#ifdef VGA_STATS
+void vgaPrintStats();           // one line to Serial per second's worth of counters
+#endif
+
+// --- perf.cpp ---------------------------------------------------------------
+struct PerfStats {
+    uint32_t frameUs;           // wall time per frame, wait included
+    uint32_t emuUsPerFrame;     // time inside runFrame()
+    uint32_t idlePct;           // share of wall time spent waiting for the schedule
+    float    emuMhz;            // emulated CPU cycles per microsecond of wall time
+    uint32_t frames;            // since boot
+};
+extern PerfStats g_perf;        // written by core 1: read it through perfSnapshot()
+
+// Core 1, once per frame. Averages over about a second, then publishes.
+void perfFrame(uint32_t emuUs, uint32_t waitUs, uint32_t cpuCycles);
+PerfStats perfSnapshot();
+void perfPrint();               // one line to Serial; not from core 1
+// The overlay's top row: MHz, wall and emulation us per frame, idle %. Both from
+// core 0, as the formatting must stay off core 1. T18 calls the toggle on F11.
+void perfToggleOverlay();
+void perfOverlayUpdate();       // about once a second; does nothing while it is off
+// inputTask. While suspended the toggle only changes the state: see menuOpen.
+bool perfOverlayOn();
+void perfOverlaySuspend(bool suspended);
+#ifdef VGA_STATS
+// Core 1, per frame: the ring around runFrame() and whether the backlog cap was hit.
+void perfNoteFill(size_t fill);
+void perfNoteBacklogCap();
+// From before any load it should see: spins core 0's idle task to count its time.
+void perfStartIdleCount();
+void perfPrintStats();          // one line to Serial per call, and the fill range
+#endif

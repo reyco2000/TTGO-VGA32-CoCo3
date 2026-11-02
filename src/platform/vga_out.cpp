@@ -1,0 +1,295 @@
+// license:BSD-3-Clause
+// copyright-holders:reyco
+// 640x480 VGA through FabGL's VGADirectController: one callback every four VGA
+// lines, each pair being one CoCo line.
+//
+// The callback is an ESP_INTR_FLAG_IRAM level 1 interrupt on core 0, the core
+// being set by CONFIG_ESP32_WIFI_TASK_PINNED_TO_CORE_1 in platformio.ini. It reads
+// video RAM, most of it in PSRAM, so it would fault if it ran while the flash cache
+// is off: nothing may write the on-board flash once VGA is up (NVS, SPIFFS, OTA).
+// SD writes go through another SPI bus and leave the cache on.
+#include <Arduino.h>
+#include <atomic>
+#include <cstring>
+#include "fabgl.h"
+#include "emu/font_gime.h"
+#include "emu/palette.h"
+#include "emu/render.h"
+#include "platform/platform.h"
+#ifdef VGA_STATS
+#include "soc/i2s_struct.h"
+#endif
+
+using namespace emu;
+
+namespace {
+
+constexpr int kWidth = 640, kHeight = 480;
+constexpr int kScanlinesPerCallback = 4;
+constexpr uint8_t kOverlayFg = 0x3F, kOverlayBg = 0x01;     // RRGGBB: white on dark blue
+
+fabgl::VGADirectController* s_vga;
+
+// All of these are in internal RAM, zero-initialised .bss.
+uint8_t s_raw[64];          // device pixel of each RRGGBB colour
+uint8_t s_lut64[64];        // from the last buildLut
+alignas(4) uint8_t s_out640[kWidth];     // renderLine writes it a word at a time
+uint8_t s_font[sizeof font_gime];   // the flash copy isn't for the interrupt
+uint32_t s_overlayFg, s_overlayBg;      // the pixel in all 4 bytes of a word
+uint32_t s_overlayMask[4];              // from 2 font bits, leftmost highest: their 2 pixels each
+
+std::atomic<const uint8_t*> s_overlay{nullptr};
+
+#ifdef VIDEO_PER_FRAME_STATE
+LineState s_line0;          // the frame's mode and palette
+#endif
+
+#ifdef VGA_STATS
+struct VgaStats {
+    uint32_t calls, sumCycles, maxCycles, late, overrun;
+    int core;
+    // The last late one: which line, descriptors gone when the callback was entered and
+    // when found late, and cycles since entry.
+    int lateLine;
+    uint32_t lateEntryDescs, lateDescs, lateCycles;
+};
+volatile VgaStats s_stats;
+// Descriptors already gone on entering the callback, the entry delay in units of half
+// a VGA row (about 2000 cycles a unit). The last bin takes all from there on.
+constexpr int kEntryBins = 16;
+volatile uint32_t s_entryHist[kEntryBins];
+// Worst cycles from callback entry to the end of each CoCo line. An even line is the
+// first of its callback, an odd line the second, so these two sets have two deadlines.
+volatile uint32_t s_lineDone[kVisibleLines];
+// Calls per second were clean at 28000 and had started to fall at 29000, so this is
+// the last clean point, not a known limit.
+constexpr uint32_t kCallbackLimit = 28000;
+#endif
+
+const uint8_t* rawColor(uint8_t rgb) { return &s_raw[rgb & 0x3F]; }
+
+// Text cells, drawn the way 40 columns are, a word at a time.
+IRAM_ATTR void drawOverlay(const uint8_t* cells, int line, uint8_t* out)
+{
+    const unsigned row = unsigned(line) / kVgaOverlayCellLines;
+    if (row >= kVgaOverlayRows) return;
+    const unsigned inCell = unsigned(line) % kVgaOverlayCellLines;
+    cells += row * kVgaOverlayCols;
+    uint32_t* p = reinterpret_cast<uint32_t*>(out);
+    const uint32_t bg = s_overlayBg, diff = s_overlayFg ^ s_overlayBg;
+    for (int col = 0; col < kVgaOverlayCols; col++, p += 4) {
+        const uint8_t c = cells[col];
+        if (!c) continue;
+        uint8_t bits = inCell < 11 ? s_font[(c & 0x7F) * 12u + inCell + 1] : 0;
+        if (c & 0x80) bits = uint8_t(~bits);
+        p[0] = bg ^ (diff & s_overlayMask[bits >> 6]);
+        p[1] = bg ^ (diff & s_overlayMask[(bits >> 4) & 3]);
+        p[2] = bg ^ (diff & s_overlayMask[(bits >> 2) & 3]);
+        p[3] = bg ^ (diff & s_overlayMask[bits & 3]);
+    }
+}
+
+#ifdef VGA_STATS
+// late is the picture limit: the DMA engine was already fetching the line just
+// drawn, so its left part shows the previous contents. Measured: a VGA row is 2
+// descriptors, 12 bytes each, counted from the one that raised the interrupt. Line
+// 0's lines come after vblank and are not counted.
+// Measured: it can also fire with little render time, when another interrupt or a
+// critical section on core 0 delays entry to the callback. See docs/perf.md.
+constexpr uint32_t kDescsToFirstLine = 4 * 2, kDescsToSecondLine = 6 * 2;
+IRAM_ATTR void countLate(int scanLine, uint32_t eofDesc, uint32_t limit, uint32_t entryDesc, uint32_t t0)
+{
+    const uint32_t descs = (I2S1.out_link_dscr - eofDesc) / 12;
+    if (scanLine != 0 && descs >= limit) {
+        s_stats.late = s_stats.late + 1;
+        s_stats.lateLine = scanLine >> 1;
+        s_stats.lateEntryDescs = (entryDesc - eofDesc) / 12;
+        s_stats.lateDescs = descs;
+        s_stats.lateCycles = ESP.getCycleCount() - t0;
+    }
+}
+#endif
+
+#ifdef VGA_STATS
+IRAM_ATTR void noteLine(int line, uint32_t cycles)
+{
+    if (line < kVisibleLines && cycles > s_lineDone[line]) s_lineDone[line] = cycles;
+}
+#endif
+
+// One CoCo line to the buffer its two VGA lines share.
+IRAM_ATTR void drawLine(const LineState* frame, int line, uint8_t* dest)
+{
+#ifdef VIDEO_PER_FRAME_STATE
+    LineState ls = s_line0;
+    const LineState& own = frame[line];
+    ls.addr = own.addr;
+    ls.rowInChar = own.rowInChar;
+    ls.border = own.border;
+    ls.blink = own.blink;
+    renderLine(ls, g_machine.mem, s_out640, s_lut64);
+#else
+    renderLine(frame[line], g_machine.mem, s_out640, s_lut64);
+#endif
+
+    const uint8_t* cells = s_overlay.load(std::memory_order_acquire);
+    if (cells) drawOverlay(cells, line, s_out640);
+
+    // The I2S FIFO takes each 32-bit word's halves in the other order (FabGL's
+    // VGA_PIXELINROW).
+    const uint32_t* src = reinterpret_cast<const uint32_t*>(s_out640);
+    uint32_t* dst = reinterpret_cast<uint32_t*>(dest);
+    for (int i = 0; i < kWidth / 4; i++) {
+        const uint32_t w = src[i];
+        dst[i] = (w << 16) | (w >> 16);
+    }
+}
+
+// FabGL calls this with scanLine N+4 and that line's buffer, which the next 3 follow
+// in memory; N, a multiple of 4, is the line whose DMA descriptor raised the
+// interrupt. Polling the DMA register from here reads as the DMA engine reaching line
+// N+4 about 16500 cycles after this is entered and line N+6 about 31700 after. That is
+// what the register reads, not an established picture limit: it has not been seen at
+// the pins, and the descriptor model suggests the first line's true limit could be as
+// late as about 24400. Stretching this callback: interrupts all arrive at 28000 cycles,
+// and start to be lost at 29000.
+IRAM_ATTR void drawScanline(void*, uint8_t* dest, int scanLine)
+{
+#ifdef VGA_STATS
+    const uint32_t t0 = ESP.getCycleCount();
+    const uint32_t eofDesc = I2S1.out_eof_des_addr;
+    const uint32_t entryDesc = I2S1.out_link_dscr;
+    if (scanLine != 0) {        // line 0's descriptor comes out of vblank, not comparable
+        const uint32_t bin = (entryDesc - eofDesc) / 12;
+        const int i = bin < kEntryBins ? int(bin) : kEntryBins - 1;
+        s_entryHist[i] = s_entryHist[i] + 1;
+    }
+#endif
+
+    // Per callback: core 1 rewrites the back buffer right after publishing, so a
+    // pointer held for a frame soon has lines being rewritten under it. A publish
+    // now only moves the picture to the next frame at a line boundary.
+    const LineState* frame = g_machine.video.frontLines();
+#ifdef VIDEO_PER_FRAME_STATE
+    if (scanLine == 0) s_line0 = frame[0];
+#endif
+    const int line = scanLine >> 1;
+    drawLine(frame, line, dest);
+#ifdef VGA_STATS
+    countLate(scanLine, eofDesc, kDescsToFirstLine, entryDesc, t0);
+    noteLine(line, ESP.getCycleCount() - t0);
+#endif
+    drawLine(frame, line + 1, dest + 2 * kWidth);
+#ifdef VGA_STATS
+    countLate(scanLine, eofDesc, kDescsToSecondLine, entryDesc, t0);
+    noteLine(line + 1, ESP.getCycleCount() - t0);
+#endif
+#ifdef VGA_STATS
+    const uint32_t dt = ESP.getCycleCount() - t0;
+    s_stats.calls = s_stats.calls + 2;
+    s_stats.sumCycles = s_stats.sumCycles + dt;
+    if (dt > s_stats.maxCycles) s_stats.maxCycles = dt;     // of the two lines
+    // overrun: past the last point where stretching the callback lost no interrupts.
+    // Calls per second, about 14540 when healthy, had fallen by 29000 and halved by 30000.
+    if (dt > kCallbackLimit) s_stats.overrun = s_stats.overrun + 1;
+    s_stats.core = xPortGetCoreID();
+#endif
+}
+
+} // namespace
+
+void vgaSetMonitor(MonitorType monitor)
+{
+    buildLut(monitor, s_lut64, rawColor);
+}
+
+void vgaBegin()
+{
+    memcpy(s_font, font_gime, sizeof s_font);
+    renderInit();
+
+    s_vga = new fabgl::VGADirectController(false);
+    s_vga->begin();
+    s_vga->setScanlinesPerCallBack(kScanlinesPerCallback);
+    s_vga->setDrawScanlineCallback(drawScanline);
+    s_vga->setResolution(VGA_640x480_60Hz);
+
+    // After setResolution: a raw pixel carries the sync levels of the mode.
+    for (int rgb = 0; rgb < 64; rgb++)
+        s_raw[rgb] = s_vga->createRawPixel(RGB222((rgb >> 4) & 3, (rgb >> 2) & 3, rgb & 3));
+    s_overlayFg = s_raw[kOverlayFg] * 0x01010101u;
+    s_overlayBg = s_raw[kOverlayBg] * 0x01010101u;
+    for (unsigned v = 0; v < 4; v++) s_overlayMask[v] = ((v & 2) ? 0x0000FFFFu : 0) | ((v & 1) ? 0xFFFF0000u : 0);
+    vgaSetMonitor(MonitorType::RGB);    // after renderInit, which puts the renderer's own back
+    setArtifactMode(0);                 // no artifact colours on an RGB monitor: the menu's default
+
+    // Odd lines share the even line's buffer: the doubled line needs no copy. Black
+    // until the callback has been round once.
+    for (int y = 0; y < kHeight; y++) {
+        uint8_t volatile* buf = s_vga->getDefaultScanlineBuffer(y & ~1);
+        s_vga->setScanlineBuffer(y, buf);
+    }
+    for (int y = 0; y < 2 * kScanlinesPerCallback; y++) {
+        uint8_t volatile* buf = s_vga->getDefaultScanlineBuffer(y);
+        for (int x = 0; x < kWidth; x++) buf[x] = s_raw[0];
+    }
+
+    s_vga->run();
+
+    // run() names core 0 the busy one. FabGL's quietCore() picks where its other
+    // tasks and interrupts go, and core 1 is the one they must stay off.
+    fabgl::CoreUsage::setBusiestCore(1);
+}
+
+void vgaSetOverlay(const uint8_t* rows, bool on)
+{
+    s_overlay.store(on ? rows : nullptr, std::memory_order_release);
+}
+
+#ifdef VGA_STATS
+void vgaPrintStats()
+{
+    portDISABLE_INTERRUPTS();
+    const uint32_t calls = s_stats.calls, sum = s_stats.sumCycles, max = s_stats.maxCycles, late = s_stats.late;
+    const uint32_t overrun = s_stats.overrun;
+    const int core = s_stats.core;
+    s_stats.calls = 0;
+    s_stats.sumCycles = 0;
+    s_stats.maxCycles = 0;
+    s_stats.late = 0;
+    s_stats.overrun = 0;
+    portENABLE_INTERRUPTS();
+    Serial.printf("vga core=%d calls=%u avgCycles=%u maxCallback=%u late=%u overrun=%u core0Pct=%u\n", core, unsigned(calls),
+                  unsigned(calls ? sum / calls : 0), unsigned(max), unsigned(late), unsigned(overrun),
+                  unsigned(uint64_t(sum) * 100 / getCpuFrequencyMhz() / 1000000));
+
+    // Copied with interrupts on: a sample moving meanwhile is one line's worth of noise.
+    uint32_t worst[2] = {0, 0};
+    int at[2] = {0, 0};
+    static uint32_t done[kVisibleLines];
+    for (int i = 0; i < kVisibleLines; i++) {
+        done[i] = s_lineDone[i];
+        s_lineDone[i] = 0;
+        if (done[i] > worst[i & 1]) {
+            worst[i & 1] = done[i];
+            at[i & 1] = i;
+        }
+    }
+    Serial.printf("vga lines firstDone=%u@%d secondDone=%u@%d", unsigned(worst[0]), at[0], unsigned(worst[1]), at[1]);
+    // Lines that cost well over the average, cycles of their own.
+    for (int i = 0; i < kVisibleLines; i++) {
+        const uint32_t own = (i & 1) ? done[i] - done[i - 1] : done[i];
+        if (calls && done[i] && own < 1000000 && own > sum / calls * 3 / 2) Serial.printf(" %d:%u", i, unsigned(own));
+    }
+    Serial.println();
+    Serial.print("vga entryDescs");
+    for (int i = 0; i < kEntryBins; i++) {
+        const uint32_t n = s_entryHist[i];
+        s_entryHist[i] = 0;
+        if (n) Serial.printf(" %d:%u", i, unsigned(n));
+    }
+    Serial.println();
+    if (late) Serial.printf("vga late line=%d entryDescs=%u descs=%u cycles=%u\n", s_stats.lateLine,
+                            unsigned(s_stats.lateEntryDescs), unsigned(s_stats.lateDescs), unsigned(s_stats.lateCycles));
+}
+#endif

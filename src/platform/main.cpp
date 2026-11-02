@@ -1,0 +1,243 @@
+// license:BSD-3-Clause
+// copyright-holders:reyco
+#include <Arduino.h>
+#include "esp_heap_caps.h"
+#include "esp_system.h"
+#include "esp_task_wdt.h"
+#include "esp_timer.h"
+#include "emu/keymap.h"
+#include "platform/platform.h"
+
+using namespace emu;
+
+std::atomic<bool> g_pauseRequest{false}, g_paused{false};
+std::atomic<int> g_resetRequest{kResetNone};
+std::atomic<uint32_t> g_ramBlocks{kBlockCount};
+
+namespace {
+
+constexpr size_t kMinPsram = 512 * 1024;
+constexpr int64_t kTickUs = 1000000 / configTICK_RATE_HZ;
+// Repaying debt makes audio faster than it drains: 2 frames is 524 samples, which fits the 1024-sample ring.
+constexpr int64_t kMaxBacklogUs = 2 * int64_t(kFramePeriodUs);
+
+constexpr int kSysCore = 0, kEmuCore = 1;
+constexpr uint32_t kSysStack = 8192, kEmuStack = 4096;
+constexpr UBaseType_t kSysPriority = 1, kEmuPriority = configMAX_PRIORITIES - 1;
+
+// Core 1 times each reset, core 0 logs it: a hard reset clears the RAM in one go, and
+// 2 MB of it, mostly PSRAM, is the longest frame there is.
+std::atomic<uint32_t> s_resetUs{0}, s_resetBlocks{0};
+
+void printReset()
+{
+    const uint32_t blocks = s_resetBlocks.exchange(0, std::memory_order_acquire);
+    if (blocks) Serial.printf("reset: %uK RAM, %u us\n", unsigned(blocks * 8), unsigned(s_resetUs.load(std::memory_order_relaxed)));
+}
+
+#ifdef VGA_STATS
+TaskHandle_t s_emuHandle;
+
+// Read from core 0; emuTask's loop is not touched.
+void taskPrintStats()
+{
+    Serial.printf("tasks emuStackFree=%u sysStackFree=%u\n",
+                  s_emuHandle ? unsigned(uxTaskGetStackHighWaterMark(s_emuHandle)) : 0u,
+                  unsigned(uxTaskGetStackHighWaterMark(nullptr)));
+}
+#endif
+
+void printHeap(const char* when)
+{
+    Serial.printf("heap %s: internal free=%u largest=%u dma free=%u psram free=%u\n", when,
+                  unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+                  unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
+                  unsigned(heap_caps_get_free_size(MALLOC_CAP_DMA)),
+                  unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+}
+
+[[noreturn]] void fatalRom(RomError e, const char* name, size_t expected)
+{
+    char msg[96];
+    switch (e) {
+    case RomError::NoCard:
+        snprintf(msg, sizeof msg, "No SD card");
+        break;
+    case RomError::Missing:
+        snprintf(msg, sizeof msg, "Missing ROM: %s%s (expected %u bytes)", kRomDir, name, unsigned(expected));
+        break;
+    case RomError::BadSize:
+        snprintf(msg, sizeof msg, "Bad ROM size: %s%s (expected %u bytes)", kRomDir, name, unsigned(expected));
+        break;
+    default:
+        snprintf(msg, sizeof msg, "Out of memory loading ROM: %s%s", kRomDir, name);
+        break;
+    }
+    fatalHalt(msg);
+}
+
+// Everything that is not emulation stays on core 0. Serial and the card start
+// here so their interrupts do too: an ESP32 interrupt stays on the core that
+// installed it.
+void sysTask(void*)
+{
+    Serial.begin(115200);
+    Serial.println("coco3 boot");
+    // GPIO15 is VSYNC and can silence the ROM's boot text, so this is the only record.
+    Serial.printf("reset reason %d\n", int(esp_reset_reason()));
+    Serial.printf("chip %s rev %u, %u MHz, flash %u bytes\n", ESP.getChipModel(), unsigned(ESP.getChipRevision()),
+                  unsigned(ESP.getCpuFreqMHz()), unsigned(ESP.getFlashChipSize()));
+    Serial.printf("psram %u bytes\n", unsigned(ESP.getPsramSize()));
+    printHeap("at boot");
+
+    char msg[96];
+    if (ESP.getPsramSize() < kMinPsram) {
+        snprintf(msg, sizeof msg, "No usable PSRAM (found %u bytes, need %u)",
+                 unsigned(ESP.getPsramSize()), unsigned(kMinPsram));
+        fatalHalt(msg);
+    }
+
+    int failedBlock = -1;
+    if (!allocateCocoRam(g_machine, &failedBlock)) {
+        snprintf(msg, sizeof msg, "Out of memory: CoCo RAM block 0x%02X", failedBlock);
+        fatalHalt(msg);
+    }
+    printHeap("after RAM");
+
+    RomSet roms{};
+    const char* failedName = "";
+    size_t expected = 0;
+    const RomError e = loadRoms(roms, &failedName, &expected);
+    if (e != RomError::Ok) fatalRom(e, failedName, expected);
+    Serial.println("ROMs loaded");
+
+    g_machine.loadRoms(roms.coco3, roms.disk);
+    freeRoms(roms);
+    // Still early enough for fatalHalt; the reset is what starts the controller.
+    diskBegin(g_machine);
+    const int64_t r0 = esp_timer_get_time();
+    g_machine.reset(true);
+    Serial.printf("reset: %uK RAM, %u us\n", unsigned(g_machine.mem.blockCount() * 8), unsigned(esp_timer_get_time() - r0));
+
+    // emuTask may never yield when behind, so core 1's idle task may starve. The
+    // Arduino sdkconfig does not subscribe it, which reads as INVALID_ARG here;
+    // ESP_OK would mean a different sdkconfig and is just as good.
+    const esp_err_t wdt = esp_task_wdt_delete(xTaskGetIdleTaskHandleForCPU(kEmuCore));
+    Serial.printf("core 1 idle watchdog: %s\n", esp_err_to_name(wdt));
+
+#ifdef VGA_STATS
+    TaskHandle_t* const emuHandle = &s_emuHandle;
+#else
+    TaskHandle_t* const emuHandle = nullptr;
+#endif
+    if (xTaskCreatePinnedToCore(emuTask, "emu", kEmuStack, nullptr, kEmuPriority, emuHandle, kEmuCore) != pdPASS)
+        fatalHalt("Cannot start emulation task");
+
+    // Last in the boot, past every fatalHalt. Not before the first frame is out: the
+    // front buffer starts zeroed.
+    while (g_machine.video.front.load(std::memory_order_acquire) == 0) vTaskDelay(1);
+    vgaBegin();
+    printHeap("running");
+
+#ifdef VGA_STATS
+    perfStartIdleCount();
+#endif
+    // Before inputBegin, which can take seconds with devices missing.
+    audioBegin(g_machine.audio);
+    printHeap("audio up");
+
+    // After vgaBegin, so a missing keyboard or mouse, which takes seconds to give up on,
+    // doesn't hold back the picture. FabGL's PS/2 side doesn't use quietCore(), so the
+    // order isn't needed for that; see task_pin.cpp for what puts its tasks on core 0.
+    static KeyMapper keyMapper(g_machine.keys);
+    inputBegin(g_machine, keyMapper);
+    taskPinReport();
+    printHeap("input up");
+
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        perfPrint();
+        printReset();
+        perfOverlayUpdate();
+#ifdef VGA_STATS
+        vgaPrintStats();
+        inputPrintStats();
+        perfPrintStats();
+        diskPrintStats();
+        taskPrintStats();
+#endif
+    }
+}
+
+} // namespace
+
+// Core 1. Never touches Serial, the card or anything else that can block.
+void emuTask(void*)
+{
+    int64_t start = esp_timer_get_time();
+    int64_t t0 = start;
+    uint64_t n = 0;
+
+    for (;;) {
+        if (g_pauseRequest.load(std::memory_order_acquire)) {
+            g_paused.store(true, std::memory_order_release);
+            while (g_pauseRequest.load(std::memory_order_acquire)) {
+                diskCore1Service();
+                vTaskDelay(1);
+            }
+            g_paused.store(false, std::memory_order_release);
+            t0 = start = esp_timer_get_time();
+            n = 0;
+        }
+        // Here and not on the core that asked: nothing else may touch the machine.
+        if (g_resetRequest.load(std::memory_order_relaxed) != kResetNone) {
+            const int request = g_resetRequest.exchange(kResetNone, std::memory_order_acquire);
+            // A new RAM size only comes with a hard reset, which clears it: 2 MB is one
+            // long frame, worked off as any backlog is.
+            g_machine.setRamBlocks(g_ramBlocks.load(std::memory_order_relaxed));
+            const int64_t r0 = esp_timer_get_time();
+            g_machine.reset(request == kResetHard);
+            s_resetUs.store(uint32_t(esp_timer_get_time() - r0), std::memory_order_relaxed);
+            s_resetBlocks.store(g_machine.mem.blockCount(), std::memory_order_release);
+        }
+        diskCore1Service();
+
+#ifdef VGA_STATS
+        perfNoteFill(g_machine.audio.size());
+#endif
+        g_machine.runFrame();
+#ifdef VGA_STATS
+        perfNoteFill(g_machine.audio.size());
+#endif
+        const int64_t t1 = esp_timer_get_time();
+
+        // From the start every time, so rounding never adds up. Behind schedule
+        // means no wait at all: no frame is dropped, and a small backlog is worked
+        // off at full speed. Past the cap the debt is forgiven: the schedule
+        // restarts from now, and only wall-clock time is lost.
+        const int64_t next = start + int64_t(++n) * kFramePeriodUs;
+        const int64_t remain = next - t1;
+        if (remain < -kMaxBacklogUs) {
+#ifdef VGA_STATS
+            perfNoteBacklogCap();
+#endif
+            start = t1;
+            n = 0;
+        }
+        if (remain > 2 * kTickUs) vTaskDelay(TickType_t(remain / kTickUs - 1));   // lets core 1's idle task run
+        int64_t t2 = esp_timer_get_time();
+        while (t2 < next) t2 = esp_timer_get_time();
+
+        perfFrame(uint32_t(t1 - t0), uint32_t(t2 - t1), g_machine.cpuCyclesLastFrame);
+        t0 = t2;
+    }
+}
+
+void setup()
+{
+    xTaskCreatePinnedToCore(sysTask, "sys", kSysStack, nullptr, kSysPriority, nullptr, kSysCore);
+    // Arduino's loop task sits on core 1, which belongs to emuTask.
+    vTaskDelete(nullptr);
+}
+
+void loop() {}

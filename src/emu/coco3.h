@@ -1,0 +1,102 @@
+// license:BSD-3-Clause
+// copyright-holders:Nathan Woods, reyco
+// CoCo 3 machine: bus decode and device wiring, after MAME mame/trs/coco3.cpp,
+// coco3_m.cpp and coco.cpp.
+#pragma once
+#include <cstdint>
+#include "emu/audio_ring.h"
+#include "emu/config.h"
+#include "emu/cpu6809.h"
+#include "emu/gime.h"
+#include "emu/joystick.h"
+#include "emu/keyboard.h"
+#include "emu/memory.h"
+#include "emu/pia6821.h"
+#include "emu/video_state.h"
+
+namespace emu {
+
+class Wd1793;
+
+class Coco3 {
+public:
+    Coco3();
+    Coco3(const Coco3&) = delete;
+    Coco3& operator=(const Coco3&) = delete;
+
+    // Every block has to be attached before reset(): Memory holds null
+    // pointers until the first remap. All kMaxBlockCount of them, for 2 MB.
+    void attachRam(int block, uint8_t* p);
+    // kBlockCount (512K, the power-on size) or kMaxBlockCount (2 MB). Taken at the
+    // next hard reset, as a real upgrade is seen only from power-on; a soft reset
+    // keeps the size the machine has. mem.blockCount() is that size.
+    void setRamBlocks(uint32_t blocks) { ramBlocks_ = blocks; }
+    // coco3: 0x8000 bytes. disk: 0x2000 bytes, or null for an empty slot.
+    void loadRoms(const uint8_t* coco3, const uint8_t* disk);
+    void reset(bool hard);              // hard: takes setRamBlocks' size, clears that RAM to 0x00
+    EMU_HOT void runFrame();
+
+    EMU_HOT uint8_t read(uint16_t a) { return a < 0xFE00 ? mem.read(a) : readHigh(a); }
+    EMU_HOT void write(uint16_t a, uint8_t v)
+    {
+        if (a < 0xFE00) mem.write(a, v);
+        else writeHigh(a, v);
+    }
+
+    // keys and joy are the only fields written from another core. Everything
+    // else, the CPU input lines above all, belongs to the emulation core.
+    KeyMatrix keys;
+    JoystickState joy{};
+    AudioRing<kAudioRingSize> audio;
+    Memory mem;
+    Gime gime;
+    Pia6821 pia0, pia1;
+    FrameVideo video;                   // read from the video core
+    Wd1793* fdc = nullptr;              // the FD-502: set before reset(), null for an empty slot
+    Cpu6809<Coco3> cpu;
+    uint64_t frameCount = 0;
+    uint32_t cpuCyclesLastFrame = 0;
+
+private:
+    EMU_HOT uint8_t readHigh(uint16_t a);
+    EMU_HOT void writeHigh(uint16_t a, uint8_t v);
+    EMU_HOT void syncIrqLines();
+    EMU_HOT uint8_t readScs(uint16_t a);
+    EMU_HOT void writeScs(uint16_t a, uint8_t v);
+    EMU_HOT void syncFdcLines();
+    EMU_HOT void updateComparator();
+    EMU_HOT void refreshPia0Inputs();
+    EMU_HOT void refreshComparator();
+    EMU_HOT uint8_t soundLevel();
+    EMU_HOT void pushSample(int lineCycles);
+    EMU_HOT void noteSound(int cycle);
+    static EMU_HOT void onSoundNote(void* self, int cycle);
+
+    static void onPia0Port(void* self, uint8_t);
+    static void onPia0Ca2(void* self, bool level);
+    static void onPia0Cb2(void* self, bool level);
+    static void onPia1Pa(void* self, uint8_t v);
+    static void onPia1Pb(void* self, uint8_t v);
+    static void onPia1Cb2(void* self, bool level);
+
+    uint32_t ramBlocks_ = kBlockCount;  // for the next hard reset
+    int32_t accum_ = 0;                 // 16.16 cycles owed to the CPU
+    uint8_t dac_ = 0;                   // 6 bits
+    uint8_t muxAddr_ = 0;               // bit0 SEL1 (PIA0 CA2), bit1 SEL2 (PIA0 CB2)
+    uint8_t muxOut_ = kAudioIdle;       // what the mux's sound selector last passed
+    bool    soundEnable_ = true;        // PIA1 CB2; low inhibits the sound selector
+    bool    singleBit_ = false;         // PIA1 PB1
+    bool    prevAnyPressed_ = false;
+    uint8_t comparatorBit_ = 0;
+    uint8_t pia0PaScan_ = 0x7F;         // PA as of the last matrix scan, bit7 clear
+    uint8_t soundNow_ = kAudioIdle;     // the speaker's level since soundAt_
+    int     soundAt_ = 0;               // cycle of this line it took that level, 0 if none yet
+    uint32_t soundSum_ = 0;             // level x cycles, up to soundAt_
+    bool    fdcNmi_ = false;            // last levels of the cartridge lines
+    bool    fdcHalt_ = false;
+};
+
+// The interpreter's IRAM entry point (see the note at the top of cpu6809.h).
+int runCoco3Cpu(Cpu6809<Coco3>& cpu, int cycles);
+
+} // namespace emu

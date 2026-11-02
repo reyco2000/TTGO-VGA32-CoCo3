@@ -1,0 +1,333 @@
+// license:BSD-3-Clause
+// copyright-holders:Nathan Woods, reyco
+#include "emu/coco3.h"
+#include <cstring>
+#include "emu/wd1793.h"
+
+namespace emu {
+
+EMU_CPU6809_RUNNER(runCoco3Cpu, Coco3)
+
+namespace {
+// MAME mc6847.cpp / gime.cpp: FS falls on line 25+192+26+1 and rises one line
+// before the end of the 6-line retrace, in the numbering where line 0 is the
+// first line of the top border and the bottom border starts at 25+192.
+constexpr int kFsFallLine = 244;
+constexpr int kFsRiseLine = 248;
+// The drive's clock does not follow the GIME's speed: one line is always this
+// many E clocks for the FDC, at either rate.
+constexpr int kFdcCyclesPerLine = 57;
+}
+
+Coco3::Coco3() : gime(mem), cpu(*this)
+{
+    pia0.ctx = pia1.ctx = this;
+    pia0.onPaWrite = onPia0Port;
+    pia0.onPbWrite = onPia0Port;
+    pia0.onCa2 = onPia0Ca2;
+    pia0.onCb2 = onPia0Cb2;
+    pia1.onPaWrite = onPia1Pa;
+    pia1.onPbWrite = onPia1Pb;
+    pia1.onCb2 = onPia1Cb2;
+    cpu.setCycleNoteHandler(onSoundNote, this);
+}
+
+void Coco3::attachRam(int block, uint8_t* p) { mem.attachBlock(block, p); }
+
+void Coco3::loadRoms(const uint8_t* coco3, const uint8_t* disk)
+{
+    mem.loadRoms(coco3, disk, disk ? 0x2000 : 0);
+    // MAME floating_bus_read(): the byte at $FFFF, except that LDA ,X style
+    // reads see the next opcode. That exception is not modelled.
+    gime.setFloatingBus(mem.romVector(0xFFFF));
+}
+
+void Coco3::reset(bool hard)
+{
+    if (hard) {
+        // Only the size the machine now has: blocks past 512K are out of sight at 512K,
+        // and clearing 2 MB, 1.9 MB of it PSRAM, already makes this the longest frame.
+        mem.setBlockCount(ramBlocks_);
+        for (uint32_t b = 0; b < mem.blockCount(); b++) memset(mem.blockPtr(b), 0x00, kBlockSize);
+    }
+    gime.reset();
+    pia0.reset();
+    pia1.reset();
+    // Line 0 of a frame: both syncs idle high. Keeps the first FS fall an edge.
+    pia0.setCa1(true);
+    pia0.setCb1(true);
+
+    // Pia6821::reset() fires no callbacks. What MAME's handlers are left with:
+    // PIA reset drives PA high and CA2 high; CB2 gets no handler call, so the
+    // mux keeps a1 = 0 and an uninhibited sound selector (mc14529 device_reset).
+    pia0.setPaInput(0xFF);
+    pia1.setPaInput(0xFF);              // pia1_pa_r with no cassette
+    dac_ = uint8_t(pia1.paOutput() >> 2);
+    muxAddr_ = 0x01;
+    muxOut_ = kAudioIdle;               // PA high is 0xFC on the DAC, but a1 = 0, a0 = 1 isn't the DAC
+    soundEnable_ = true;
+    singleBit_ = false;
+    prevAnyPressed_ = false;
+    accum_ = 0;
+    soundNow_ = soundLevel();
+    soundAt_ = 0;
+    soundSum_ = 0;
+    refreshPia0Inputs();
+
+    // The cartridge lines first: the CPU keeps HALT's level through a reset.
+    if (fdc) fdc->reset();
+    fdcNmi_ = fdcHalt_ = false;
+    cpu.setHalt(false);
+
+    syncIrqLines();
+    cpu.reset();
+}
+
+// --------------------------------------------------------------------------
+//  Wiring
+// --------------------------------------------------------------------------
+
+EMU_HOT void Coco3::syncIrqLines()
+{
+    cpu.setIrq(pia0.irqA() || pia0.irqB() || gime.irq());
+    cpu.setFirq(pia1.irqA() || pia1.irqB() || gime.firq());
+}
+
+// MAME coco_fdc.cpp update_lines, coco3.cpp: NMI goes to the CPU as an edge.
+// HALT lets one more instruction finish, which is what stores the byte a
+// `LDB $FF4B` just fetched. Falling, it releases at once, together with the NMI
+// of the INTRQ that dropped it, so the CPU wakes into the handler.
+EMU_HOT void Coco3::syncFdcLines()
+{
+    const bool halt = fdc->halt();
+    if (halt != fdcHalt_) {
+        fdcHalt_ = halt;
+        if (halt) cpu.setHaltAfterNext();
+        else cpu.setHalt(false);
+    }
+    const bool nmi = fdc->nmi();
+    if (nmi && !fdcNmi_) cpu.pulseNmi();
+    fdcNmi_ = nmi;
+}
+
+EMU_HOT void Coco3::updateComparator()
+{
+    comparatorBit_ = joyComparator(dac_, joy.axis[muxAddr_]) ? 0x80 : 0;
+}
+
+EMU_HOT void Coco3::refreshPia0Inputs()
+{
+    // Pins the PIA does not drive read high (MAME: tspb_handler is 0xFF).
+    const uint8_t pa = uint8_t((pia0.paOutput() & pia0.ddrA()) | ~pia0.ddrA());
+    const uint8_t pb = uint8_t(pia0.pbOutput() | ~pia0.ddrB());
+    const ScanResult scan = scanMatrix(keys, pa, pb, joy.buttons);
+
+    pia0PaScan_ = scan.paIn;
+    refreshComparator();
+    pia0.setPbInput(scan.pbIn);
+    // MAME pia1_pb_r: RAMSZ, with more than 32K fitted, follows PIA0 PB6.
+    pia1.setPbInput((pb & 0x40) ? 0x04 : 0x00);
+
+    if (scan.anyPressed != prevAnyPressed_) {
+        prevAnyPressed_ = scan.anyPressed;
+        gime.keyboardEdge();
+    }
+}
+
+// MAME pia0_pa7_w: the DAC and the mux only move the comparator, on top of the
+// PA buffer the last scan left.
+EMU_HOT void Coco3::refreshComparator()
+{
+    updateComparator();
+    pia0.setPaInput(uint8_t(pia0PaScan_ | comparatorBit_));
+}
+
+void Coco3::onPia0Port(void* self, uint8_t) { static_cast<Coco3*>(self)->refreshPia0Inputs(); }
+
+void Coco3::onPia0Ca2(void* self, bool level)
+{
+    auto* m = static_cast<Coco3*>(self);
+    m->muxAddr_ = uint8_t((m->muxAddr_ & 2) | (level ? 1 : 0));
+    m->cpu.requestCycleNote();
+    m->refreshComparator();
+}
+
+void Coco3::onPia0Cb2(void* self, bool level)
+{
+    auto* m = static_cast<Coco3*>(self);
+    m->muxAddr_ = uint8_t((m->muxAddr_ & 1) | (level ? 2 : 0));
+    m->cpu.requestCycleNote();
+    m->refreshComparator();
+}
+
+void Coco3::onPia1Pa(void* self, uint8_t v)
+{
+    auto* m = static_cast<Coco3*>(self);
+    m->dac_ = uint8_t(v >> 2);
+    m->cpu.requestCycleNote();
+    m->refreshComparator();
+}
+
+void Coco3::onPia1Pb(void* self, uint8_t v)
+{
+    auto* m = static_cast<Coco3*>(self);
+    m->singleBit_ = v & 0x02;
+    m->cpu.requestCycleNote();
+}
+
+void Coco3::onPia1Cb2(void* self, bool level)
+{
+    auto* m = static_cast<Coco3*>(self);
+    m->soundEnable_ = level;
+    m->cpu.requestCycleNote();
+}
+
+// --------------------------------------------------------------------------
+//  Bus: $FE00-$FFFF (MAME coco3.cpp coco3_mem)
+// --------------------------------------------------------------------------
+
+// $FF40-$FF5F: MAME coco3_m.cpp ff40_read, cococart.cpp scs_read, coco_fdc.cpp
+// scs_read. FF90 bit 2 gates the range. Only 8-11 read as anything but 0.
+EMU_HOT uint8_t Coco3::readScs(uint16_t a)
+{
+    if (!fdc || !gime.spareChipSelect()) return 0;
+    const unsigned off = a & 0x1F;
+    if (off < 8 || off > 11) return 0;
+    const uint8_t v = fdc->read(uint8_t(off - 8));
+    fdc->tick(0);
+    syncFdcLines();
+    return v;
+}
+
+// coco_fdc.cpp scs_write: 0-7 are all the latch, 8-11 the chip, the rest nothing.
+EMU_HOT void Coco3::writeScs(uint16_t a, uint8_t v)
+{
+    if (!fdc || !gime.spareChipSelect()) return;
+    const unsigned off = a & 0x1F;
+    if (off < 8) fdc->writeLatch(v);
+    else if (off < 12) fdc->write(uint8_t(off - 8), v);
+    else return;
+    fdc->tick(0);
+    syncFdcLines();
+}
+
+EMU_HOT uint8_t Coco3::readHigh(uint16_t a)
+{
+    if (a < 0xFF00) {
+        // MAME update_memory() bank 8: block 0x3F at any RAM size.
+        if (gime.constPage()) return mem.blockPtr(0x3F)[0x1E00 | (a & 0xFF)];
+        return mem.read(a);
+    }
+    if (a >= 0xFFE0) return mem.romVector(a);
+
+    uint8_t v;
+    if (a >= 0xFF90)      v = gime.read(a);
+    else if (a < 0xFF10)  v = pia0.read(a & 3);
+    else if (a >= 0xFF20 && a < 0xFF30) v = pia1.read(a & 3);
+    else if (a >= 0xFF40 && a < 0xFF60) return readScs(a);
+    else                  return mem.romVector(0xFFFF);   // floating
+    syncIrqLines();                                       // reads acknowledge interrupts
+    return v;
+}
+
+EMU_HOT void Coco3::writeHigh(uint16_t a, uint8_t v)
+{
+    if (a < 0xFF00) {
+        if (gime.constPage()) mem.blockPtr(0x3F)[0x1E00 | (a & 0xFF)] = v;
+        else mem.write(a, v);
+        return;
+    }
+    if (a >= 0xFFE0) return;
+
+    if (a >= 0xFF90)      gime.write(a, v);
+    else if (a < 0xFF10)  pia0.write(a & 3, v);
+    else if (a >= 0xFF20 && a < 0xFF30) pia1.write(a & 3, v);
+    else if (a >= 0xFF40 && a < 0xFF60) { writeScs(a, v); return; }
+    else return;
+    syncIrqLines();
+}
+
+// --------------------------------------------------------------------------
+//  Frame
+// --------------------------------------------------------------------------
+
+EMU_HOT uint8_t Coco3::soundLevel()
+{
+    // MAME coco12.cpp coco_sound(), mc14529.cpp: the DAC reaches the speaker
+    // through channel 0 of the mux. Channels 1-3 are cassette, cartridge SND
+    // and ground: silent here, which is the idle level and not 0, or each change of
+    // channel would be a step of half the range. CB2 low inhibits the selector, which then
+    // holds its last value. The single-bit output is wired to the speaker directly, and from
+    // the idle level it clips, at half the swing it has on top of a DAC at 0.
+    if (soundEnable_) muxOut_ = muxAddr_ == 0 ? uint8_t(dac_ << 2) : kAudioIdle;
+    const unsigned s = muxOut_ + (singleBit_ ? 0xFCu : 0u);
+    return s > 0xFF ? 0xFF : uint8_t(s);
+}
+
+EMU_HOT void Coco3::onSoundNote(void* self, int cycle) { static_cast<Coco3*>(self)->noteSound(cycle); }
+
+EMU_HOT void Coco3::noteSound(int cycle)
+{
+    soundSum_ += soundNow_ * uint32_t(cycle - soundAt_);
+    soundAt_ = cycle;
+    soundNow_ = soundLevel();
+}
+
+// One sample a line, the level averaged over the line. A point sample would move every
+// edge of a tone to a line boundary, 64 us of jitter that repeats and folds high harmonics
+// down as inharmonic tones, heard as steady tics. The average keeps where in the line the
+// edge fell. Only lines with an edge in them do the division.
+EMU_HOT void Coco3::pushSample(int lineCycles)
+{
+    uint8_t s = soundNow_;
+    if (soundAt_ != 0) {
+        const uint32_t sum = soundSum_ + soundNow_ * uint32_t(lineCycles - soundAt_);
+        s = uint8_t((sum + uint32_t(lineCycles) / 2) / uint32_t(lineCycles));
+        soundSum_ = 0;
+        soundAt_ = 0;
+    }
+    audio.push(s);                                        // dropped when full
+}
+
+EMU_HOT void Coco3::runFrame()
+{
+    uint32_t total = 0;
+    for (int line = 0; line < kLinesPerFrame; line++) {
+        accum_ += int32_t(gime.fastClock() ? kCyclesPerLineFast : kCyclesPerLineNormal);
+        const int budget = accum_ >> 16;
+        int used = 0;
+        if (budget > 0) {
+            used = runCoco3Cpu(cpu, budget);
+            accum_ -= int32_t(used) * 0x10000;
+            total += uint32_t(used);
+        }
+
+        // MAME records the line on HS rising, then steps to the next one.
+        if (line < kVisibleLines) {
+            const uint8_t vdgBits = pia1.pbLatch();
+            gime.recordLine(line, video.backLines()[line], vdgBits);
+            gime.advanceVideoLine(vdgBits);
+        }
+
+        // The bottom border starts on the next line (MAME enter_bottom_border).
+        gime.lineTick(true, line + 1 == gime.vblankStartLine());
+        pia0.setCa1(false);
+        pia0.setCa1(true);
+        if (line == kFsFallLine) pia0.setCb1(false);
+        else if (line == kFsRiseLine) pia0.setCb1(true);
+
+        refreshPia0Inputs();
+        syncIrqLines();
+        if (fdc) {
+            fdc->tick(kFdcCyclesPerLine);
+            syncFdcLines();
+        }
+        pushSample(used);
+    }
+    gime.newFrame();
+    video.publish();
+    cpuCyclesLastFrame = total;
+    frameCount++;
+}
+
+} // namespace emu
