@@ -56,7 +56,7 @@ cartridges later.
 
 ## 5. Constraints
 
-- **Hardware:** TTGO-VGA32 **v1.4, ESP32-WROVER with PSRAM** (confirmed by user), 240 MHz dual core.
+- **Hardware:** TTGO-VGA32 **v1.4, ESP32-PICO-D4 with 4 MB PSRAM** (the user first said WROVER; the chip reports PICO-D4 rev 1.1), 240 MHz dual core.
 - **Project location:** `~/proyectos/coco3-esp32-mame` (new repo, separate from MAME).
   VGA uses 2 bits per channel (R/G/B) = 64 colors, matching the CoCo 3 palette directly.
 - **Toolchain:** PlatformIO, Arduino framework for ESP32, FabGL library (VGA, PS/2 keyboard
