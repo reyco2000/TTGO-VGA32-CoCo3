@@ -1,0 +1,261 @@
+# The GIME on the TTGO-VGA32
+
+This document covers how the emulator models the CoCo 3's GIME (Graphics Interrupt Memory
+Enhancer), and what changed to make it run at full speed on an ESP32 driving 640×480
+VGA. The model is derived from MAME's `trs/gime.cpp`, `video/mc6847.cpp` and the
+artifacter; comments in the code name the MAME function each piece follows.
+
+| File | What it holds |
+|---|---|
+| `src/emu/gime.h`, `gime.cpp` | Registers, MMU, SAM bits, timer, interrupts, video position |
+| `src/emu/video_state.h` | `LineState`, the per-line snapshot, and the double-buffered frame |
+| `src/emu/render.cpp` | `LineState` + RAM → 640 pixels: text, graphics, VDG modes, artifacts |
+| `src/emu/palette.cpp` | RGB and composite colour tables |
+| `src/emu/coco3.cpp` | `runFrame`: the per-scanline loop that drives the GIME |
+| `src/platform/vga_out.cpp` | FabGL VGA callback on core 0, line doubling, F3 overlay |
+| `src/platform/ram_alloc.cpp` | Where the 512K of CoCo RAM lives |
+
+## What the GIME does
+
+The GIME is one chip that replaced the CoCo 2's SAM and VDG. It provides:
+
+- **MMU:** 512K arranged as 64 blocks of 8K, mapped into the 6809's 64K through two task
+  register sets.
+- **Video:** CoCo 2 (VDG-compatible) modes plus its own text and graphics modes, 64-colour
+  palette, borders, scrolling.
+- **Interrupts:** IRQ and FIRQ from the timer, horizontal and vertical border, keyboard and
+  cartridge.
+- **Timer:** a 12-bit countdown, also used for the text blink.
+- **SAM compatibility:** the `$FFC0-$FFDF` bit pairs, including the CPU speed bits.
+
+### Registers (`Gime::read` / `write`)
+
+| Address | Role in the emulator |
+|---|---|
+| `$FF90` INIT0 | Bit 7 CoCo-compatible video (latched per frame), bit 6 MMU on, bits 5/4 let IRQ/FIRQ reach the CPU, bit 3 constant page at `$FE00`, bit 2 spare chip select `$FF40-$FF5F`, bits 1-0 ROM mode |
+| `$FF91` INIT1 | Bit 5 timer source (279 ns or one tick per line), bit 0 task select |
+| `$FF92` / `$FF93` | IRQ / FIRQ enables. Reading returns and clears the latched sources. Disabling a source also acknowledges it |
+| `$FF94` / `$FF95` | Timer count. A write to `$FF94` restarts it; `$FF95` waits for the next reload |
+| `$FF98` / `$FF99` | Video mode and resolution |
+| `$FF9A` | Border colour |
+| `$FF9C` | Vertical scroll: the starting line within a text row |
+| `$FF9D` / `$FF9E` | Screen start address |
+| `$FF9F` | Horizontal offset; bit 7 makes each row 256 bytes wide |
+| `$FFA0-$FFAF` | MMU: two sets of eight block numbers. A write to the set not in use changes nothing |
+| `$FFB0-$FFBF` | Palette: sixteen 6-bit colours |
+| `$FFC0-$FFDF` | SAM bits: even address clears, odd sets. V0-V2, F0-F6 (video offset), R0/R1 (speed), TY (all-RAM) |
+
+Write-only registers read back as the floating bus, as in MAME: the last byte the CPU
+fetched. The MMU and palette read back with their top two bits floating. `$FFE0-$FFFF`
+always come from internal ROM, whatever the MMU and TY say.
+
+A change to the MMU, the task select, the ROM mode or TY calls `remap()`, which rebuilds the
+page tables the CPU uses. Remaps happen only when something changes, never per access.
+
+### CPU speed
+
+`POKE 65497,0` (`$FFD9`) sets SAM R1. **Either** R0 or R1 selects 1.79 MHz, as in MAME's
+`update_cpu_clock()`. `runFrame` gives the CPU 56.875 cycles per scanline at 0.89 MHz and
+113.75 in fast mode, as 16.16 fixed-point values, so the fraction carries over between
+lines and no cycle is ever lost.
+
+### Interrupts
+
+- **HBORD:** every scanline.
+- **VBORD:** at the line where the bottom border starts: 217, 223 or 233, depending on the
+  `$FF99` line count (192, 200 or 225). The fourth setting never reaches a bottom border,
+  so it never fires.
+- **EI1:** keyboard, from the PIA0 key matrix.
+- **TMR:** timer expiry.
+
+A source sets its bit in the IRQ and/or FIRQ latch if enabled there. The CPU only sees the
+line if `$FF90` bit 5 (IRQ) or bit 4 (FIRQ) is set too.
+
+### Timer
+
+`lineTick` runs the timer once per scanline, in half-ticks:
+
+- **`$FF91` bit 5 set** (the 279 ns source): 455 half-ticks per line, which is
+  1820 / 8 = 227.5 ticks.
+- **Bit 5 clear:** one tick per line. MAME counts 1824 master clocks against a 1820-clock
+  line; the emulator rounds that difference away.
+
+The model is the 1986 GIME, which MAME builds by default: it counts two more than the
+value programmed. A short count can expire several times within one line, and every
+expiry is counted. Each expiry also toggles the text blink phase. MAME's special case is
+kept: with the timer stopped, changing the TMR enable bit pulses the source.
+
+## Video: how a frame is built
+
+### The frame
+
+A frame is 262 scanlines. Of those, CoCo lines 0-239 are shown, each doubled to two VGA
+lines, giving 480. Line 0 is the first top-border line.
+
+| `$FF99` lines | Top border | Body | Bottom border shown |
+|---|---|---|---|
+| 192 | 25 | 192 | 23 |
+| 200 | 23 | 200 | 17 |
+| 225 | 8 | 225 | 7 |
+
+As in MAME's `set_geometry()`, a change to `$FF99` takes effect from the next line on.
+
+### Core 1: one snapshot per line
+
+`runFrame` runs the CPU for one line's cycles. Then, for each visible line:
+
+1. `gime.recordLine()` stores a **`LineState`** in the back buffer: the row's start
+   address, `$FF98`, `$FF99`, `$FF9F`, the border colour, the line within the text row,
+   the VDG mode bits (PIA1 PB7-3 + SAM V0-V2), the CoCo-compatible flag, the border flag,
+   the blink phase, and a copy of the 16-entry palette.
+2. `gime.advanceVideoLine()` moves to the next line. At the end of a text row (or every
+   1-3 lines in graphics modes), it adds the row pitch to the address. It also steps
+   through top border, body and bottom border.
+
+At the end of the frame, `gime.newFrame()` latches `$FF90` bit 7, reloads the start
+address and scroll line, and `video.publish()` swaps the buffers with a release store.
+
+The row start address follows MAME's `get_video_base()`:
+
+- **CoCo-compatible video:** the SAM offset (F0-F6), plus `$FF9D` masked to its top 3 bits
+  and `$FF9E` masked to its low 6 bits.
+- **GIME video:** `$FF9D:$FF9E` × 8 alone.
+
+### Core 0: drawing from the snapshot
+
+The VGA callback reads the front buffer and calls `renderLine()` for each CoCo line. That
+picks one of five renderers:
+
+| Mode | Renderer | MAME source |
+|---|---|---|
+| Border line | Solid fill | `update_border()` |
+| CoCo-compatible text / semigraphics | `renderVdgText` | `mc6847` character map (T1 behaviour, as the GIME has) |
+| CoCo-compatible graphics (PMODE) | `renderVdgGraphics` | `emit_mc6847_samples()` |
+| PMODE 4 with artifacts on | `renderArtifacted` | `artifacter::process_artifacts()` |
+| GIME text, 32/40/64/80 columns with attributes | `renderGimeText` | `emit_gime_text_samples()` |
+| GIME graphics, 16-160 bytes per line, 2/4/16 colours | `renderGimeGraphics` | `emit_gime_graphics_samples()`, `update_screen()` |
+
+The 40/80-column and wide graphics modes fill all 640 pixels. The 32/64-column and
+CoCo-compatible modes are 512 pixels wide, centred between 64-pixel borders.
+
+The register state is exact per line, because it was recorded at the line. **Pixel data is
+not**: the callback reads video RAM directly while core 1 runs the next frame, unlocked.
+The worst result is a line that shows the next frame's bytes, a tear, never a crash: every
+field value is valid input to the renderer.
+
+### Colours
+
+The GIME palette is 6 bits, `R1 G1 B1 R0 G0 B0`. The board's VGA output is also 6 bits,
+two per channel. On an RGB monitor the mapping is **exact**: all 64 GIME colours are the
+64 VGA colours.
+
+- `buildLut()` makes a 64-entry table from GIME colour to VGA pixel, which already includes
+  FabGL's sync bits.
+- **RGB monitor:** `gimeColorRgb()`, which is MAME's `get_rgb_color()`.
+- **Composite monitor:** MAME's composite table, `get_composite_color()`, reduced to the
+  nearest 2-bit colour.
+
+Both are chosen in the F3 menu, and the picture changes live.
+
+### Artifact colours (PMODE 4)
+
+This uses MAME's artifacter: the 14 mixed colours and the 128-entry correction table.
+
+- It has three modes: off, phase A ("Standard") and phase B ("Reverse").
+- It goes straight from the screen bytes, instead of rewriting a finished line as MAME
+  does.
+- Its 6-pixel window reaches into the border on both sides.
+- The mixed colours are only recomputed when the two PMODE colours, the mode or the
+  monitor change.
+
+The board starts with artifacts **off**, as is right for an RGB monitor; the F3 menu turns
+them on.
+
+## Adjustments for the TTGO board
+
+### Two cores, one frame apart
+
+| Core 1 | Core 0 |
+|---|---|
+| Only `emuTask`, at the highest priority: CPU, GIME registers, PIAs, `LineState` per line | VGA callback (level 1 interrupt, IRAM), audio, PS/2, SD, F3 menu |
+
+The two cores share only the frame buffer of `LineState`s and the CoCo RAM. There are no
+locks: one atomic front index, written with release and read with acquire, carries the
+whole frame across. The callback picks up the front buffer once per callback. A publish
+in the middle of the screen moves the picture to the next frame at a line boundary.
+
+### Frame timing locked to VGA
+
+The emulated frame is **16683 µs**, the 640×480 VGA frame (59.94 Hz), so each VGA frame
+shows exactly one CoCo frame and nothing is dropped or repeated.
+
+- `emuTask` runs a frame, then waits until `start + n × 16683 µs`, counted from the start
+  each time so rounding never adds up.
+- If it falls behind, it doesn't wait and works off the backlog at full speed, up to two
+  frames. Past that it forgives the debt.
+- Lines are therefore 63.67 µs instead of the real 63.56 µs: 0.19% slow, the same 3 cents
+  of pitch as the audio, which is paced by the same frame.
+- At 0.89 MHz emulation takes about 5 ms of each 16.7 ms frame (69% idle). Fast mode
+  takes about 9 ms (45% idle). The perf overlay shows these numbers (`MHZ`, `FRM`, `EMU`,
+  `IDLE`).
+
+### VGA output through FabGL
+
+`VGADirectController`, 640×480 at 60 Hz, with **4 VGA lines per callback**.
+
+- **Line doubling is free:** each odd VGA line points at the even line's buffer, so one
+  render covers two VGA lines. One callback therefore draws two CoCo lines.
+- After rendering, each 32-bit word has its halves swapped, because the I2S FIFO sends
+  them in the other order (FabGL's `VGA_PIXELINROW`).
+- The F3 menu and the perf overlay are drawn into the same line buffer after the CoCo
+  picture. The emulation never sees them.
+
+### The callback budget
+
+The callback is an interrupt on core 0 and must finish before the DMA reaches the lines it
+is drawing. These are the measured limits, in 240 MHz cycles (see `docs/perf.md`, Task 17):
+
+| Limit | Value | Worst measured |
+|---|---|---|
+| Whole callback (2 lines): the last point where none were lost; by 29000 they were | 28000 | 24841 (WIDTH 80, full-screen overlay) |
+| First line done, by the DMA register | about 16500 | 12353 |
+
+Everything the callback touches had to be made fast and safe to use from an interrupt:
+
+- **No flash access.** The font, artifact tables, colour LUT and line buffer are copied
+  to internal RAM at start-up, and all render code is `IRAM_ATTR`. The code avoids
+  `switch` (its jump table would land in flash) and floating point (libgcc's soft float
+  is in flash); the artifact mixing is integer arithmetic.
+- **Word writes.** Pixels are built and written 4 at a time. Writing byte by byte took
+  callbacks past their deadline.
+- **No per-byte block lookup.** `lineBytes()` returns a direct pointer when a line's bytes
+  sit inside one 8K block, which is almost always the case. Only a line crossing a block
+  boundary is copied, with `memcpy`, and only the bytes shown (257 when there is a
+  horizontal offset). This took HSCREEN 2 with a full overlay from 27476 to 20567 cycles.
+- **No flash writes while VGA runs.** Video RAM is mostly in PSRAM, which is reached
+  through the flash cache, so NVS, SPIFFS and OTA are off-limits. SD writes go over
+  another SPI bus and are safe.
+
+### Memory placement
+
+The 512K is 64 blocks of 8K (`ram_alloc.cpp`). Blocks `$38-$3F` (the 64K the power-on map
+uses) go in internal RAM; the other 56 go in PSRAM. Both the CPU and the callback reach any
+block through the same 64-entry pointer table.
+
+### Optional build flags
+
+- **`VGA_STATS`:** callback cycle counts, late and overrun counts, per-line worst times,
+  and the DMA entry histogram, printed once a second. It is used for the measurements in
+  `docs/perf.md`.
+- **`VIDEO_PER_FRAME_STATE`:** renders every line with line 0's mode and palette, and takes
+  only the address, scroll and border from the line itself. It is a fallback, not in
+  normal use.
+
+## Known limits and open items
+
+- Composite: `$FF98`'s phase-invert and monochrome bits are not modelled.
+- Only the 1986 GIME is modelled (timer +2), as in MAME's default build.
+- With `$FF91` bit 5 clear, the timer runs at one tick per line, not MAME's 1824/1820.
+- Pixel data is read live, so a screen being redrawn mid-frame can tear for one frame.
+- On OS-9 Level 2 version 2.00.01, `/w1` opened as a small yellow window instead of 80
+  columns. This is not diagnosed. OS-9 3.00.02 boots in 80 columns and works.
