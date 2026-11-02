@@ -89,15 +89,18 @@ private:
 };
 
 // The DMA loops over its buffers for good, and the audio task polls I2S0's out_link_dscr
-// to see where it has got to. That register names the descriptor two before the one whose
-// data the DMA is fetching: measured on the board, it moves on as a buffer's last word goes
-// into the FIFO, and only then, to the one two before the buffer started next (Task 22c).
-// The FIFO is then about 8 samples from playing that buffer out, so what is fetched is
-// what is heard.
-constexpr int kDmaDscrLag = 2;
+// to see where it has got to. That register runs two descriptors ahead of the one whose
+// data the DMA is fetching: it names the one the DMA has prefetched. Measured on the board
+// (Task 22c), it moves on as a buffer's last word goes into the FIFO; the FIFO is then
+// about 8 samples from playing that buffer out, so what is fetched is what is heard.
+// With 4 buffers, 2 ahead and 2 behind are the same buffer, so that measurement cannot
+// give the sign. The sign rests on the VGA chain, which has many descriptors: at the
+// callback, I2S1's out_link_dscr is 3 descriptors past out_eof_des_addr in about 99% of
+// calls (docs/perf.md, VGA entry delay), so the register leads, it does not lag.
+constexpr int kDmaDscrAhead = 2;
 
 // The buffer the DMA is fetching, given the one out_link_dscr names.
-inline int dmaFetching(int dscr, int bufs) { return (dscr + kDmaDscrLag) % bufs; }
+inline int dmaFetching(int dscr, int bufs) { return (dscr - kDmaDscrAhead + bufs) % bufs; }
 
 // The first buffer to refill at start: the one after that being fetched.
 inline int dmaFirstRefill(int fetching, int bufs) { return (fetching + 1) % bufs; }

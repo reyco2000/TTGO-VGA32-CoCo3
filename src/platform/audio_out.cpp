@@ -30,6 +30,9 @@ constexpr UBaseType_t kAudioPriority = 6;   // over every other task on the core
 constexpr TickType_t kPollTicks = pdMS_TO_TICKS(2);
 
 constexpr int kDmaBufs = 4, kDmaWords = 64;     // each about 4.1 ms
+// Only measured with 4 buffers, where 2 ahead and 2 behind are the same buffer: the sign of
+// kDmaDscrAhead rests on the VGA chain (audio_feed.h). Another count needs it measured again.
+static_assert(kDmaBufs == 4, "out_link_dscr lead measured only with 4 buffers");
 
 // A sample every (N + b/a) * M cycles of the 80 MHz clock, in this I2S mode. The rate that
 // matters is the one samples arrive at, 262 per 16683 us, not the real CoCo's 15734 Hz:
@@ -113,7 +116,7 @@ void startDma()
     dac_output_enable(DAC_CHANNEL_1);
 }
 
-// The descriptor out_link_dscr names, two before the one being fetched (kDmaDscrLag), or
+// The descriptor out_link_dscr names, two after the one being fetched (kDmaDscrAhead), or
 // -1 if it is none of ours.
 int dmaDscr()
 {
