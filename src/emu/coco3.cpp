@@ -45,7 +45,10 @@ void Coco3::loadRoms(const uint8_t* coco3, const uint8_t* disk)
 void Coco3::reset(bool hard)
 {
     if (hard) {
-        for (uint32_t b = 0; b < kBlockCount; b++) memset(mem.blockPtr(int(b)), 0x00, kBlockSize);
+        // Only the size the machine now has: blocks past 512K are out of sight at 512K,
+        // and clearing 2 MB, 1.9 MB of it PSRAM, already makes this the longest frame.
+        mem.setBlockCount(ramBlocks_);
+        for (uint32_t b = 0; b < mem.blockCount(); b++) memset(mem.blockPtr(b), 0x00, kBlockSize);
     }
     gime.reset();
     pia0.reset();
@@ -211,6 +214,7 @@ EMU_HOT void Coco3::writeScs(uint16_t a, uint8_t v)
 EMU_HOT uint8_t Coco3::readHigh(uint16_t a)
 {
     if (a < 0xFF00) {
+        // MAME update_memory() bank 8: block 0x3F at any RAM size.
         if (gime.constPage()) return mem.blockPtr(0x3F)[0x1E00 | (a & 0xFF)];
         return mem.read(a);
     }

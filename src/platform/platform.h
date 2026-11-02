@@ -24,6 +24,10 @@ extern std::atomic<bool> g_pauseRequest, g_paused;
 // requests in the same frame wins.
 enum : int { kResetNone = 0, kResetSoft = 1, kResetHard = 2 };
 extern std::atomic<int> g_resetRequest;
+// The RAM size, kBlockCount (512K) or kMaxBlockCount (2 MB), that emuTask gives the
+// machine at its next hard reset. Store it before the reset request: that store's
+// release publishes it. Power-on 512K, and not kept anywhere across a power cycle.
+extern std::atomic<uint32_t> g_ramBlocks;
 void emuTask(void*);
 
 // --- task_pin.cpp -----------------------------------------------------------
@@ -103,7 +107,8 @@ void diskPrintStats();          // one line to Serial per call
 #endif
 
 // --- ram_alloc.cpp ----------------------------------------------------------
-// Blocks 0x38-0x3F from internal RAM, the others from PSRAM. All or nothing: on
+// All kMaxBlockCount (2 MB), whatever size is in use: blocks 0x38-0x3F from internal
+// RAM, the others from PSRAM. All or nothing: on
 // failure nothing stays allocated or attached and *failedBlock names the block.
 bool allocateCocoRam(emu::Coco3&, int* failedBlock = nullptr);
 

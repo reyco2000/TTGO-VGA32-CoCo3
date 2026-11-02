@@ -31,6 +31,7 @@ void Gime::remap()
     memcpy(s.mmu, mmu_, sizeof s.mmu);
     s.romMode    = regs_[0] & 0x03;
     s.allRam     = sam_ & kSamTy;
+    s.ff9b       = regs_[0xB];
     mem_.remap(s);
 }
 
@@ -42,6 +43,7 @@ uint8_t Gime::read(uint16_t addr)
         if (off == 2) { const uint8_t r = irq_;  irq_ = 0;  return r; }
         if (off == 3) { const uint8_t r = firq_; firq_ = 0; return r; }
         return floating_;   // the rest are write-only
+    // MAME read_mmu_register(): 6 bits back at any RAM size.
     case 0xA0: return uint8_t((mmu_[off] & 0x3F) | (floating_ & 0xC0));
     case 0xB0: return uint8_t(palette_[off] | (floating_ & 0xC0));
     default:   return floating_;
@@ -103,6 +105,11 @@ void Gime::writeRegister(int reg, uint8_t v)
     case 0x4:
         // FF94 restarts the timer; FF95 is only picked up by the next reload.
         reloadTimer();
+        break;
+    case 0xB:
+        // FF9B, the 2-8 MB upgrade's: no remap, as in MAME, where only the next MMU
+        // write latches bits 5-4, and up to 2 MB they wrap away anyway. Bits 3-0 go to
+        // the video per line (recordLine).
         break;
     default:
         break;
@@ -237,6 +244,7 @@ EMU_HOT void Gime::recordLine(int, LineState& out, uint8_t vdgBits) const
     out.ff9f = regs_[0xF];
     out.rowInChar = uint8_t(lineInRow_);
     out.vdgMode = uint8_t((vdgBits & 0xF8) | samVdgMode());
+    out.bank = regs_[0xB] & 0x0F;   // record_scanline_res(): bank_512k
     out.cocoCompat = legacy_;
     out.border = zone_ != kBody;
     out.blink = blink_;

@@ -14,7 +14,7 @@
 
 using namespace emu;
 
-static uint8_t g_blocks[64][0x2000];
+static uint8_t g_blocks[256][0x2000];   // 2 MB: every block the 2M mode has
 static uint8_t g_rom[0x8000];
 static uint8_t g_cart[0x2000];
 static Coco3   g_m;
@@ -40,7 +40,8 @@ static void bootTiny()
 
 void setUp()
 {
-    for (int i = 0; i < 64; i++) g_m.attachRam(i, g_blocks[i]);
+    for (int i = 0; i < 256; i++) g_m.attachRam(i, g_blocks[i]);
+    g_m.setRamBlocks(64);
     memset(g_rom, 0x12, sizeof g_rom);          // NOP
     memset(g_cart, 0x12, sizeof g_cart);
     put(0x0000, {0x20, 0xFE});                  // BRA *
@@ -899,6 +900,9 @@ static void typeText(const char* text)
         else if (c == ')') tapKey(CocoKey::K9, true);
         else if (c == '"') tapKey(CocoKey::K2, true);
         else if (c == ',') tapKey(CocoKey::COMMA, false);
+        else if (c == ':') tapKey(CocoKey::COLON, false);
+        else if (c == '=') tapKey(CocoKey::MINUS, true);
+        else if (c == '&') tapKey(CocoKey::K6, true);
         else TEST_FAIL_MESSAGE("typeText: no key for that character");
     }
 }
@@ -1063,6 +1067,134 @@ void test_sound_rom_tone_and_fast_clock()
     TEST_ASSERT_TRUE_MESSAGE(slow.high - slow.low > 0x80, msg);
 }
 
+// --- 512K or 2 MB -------------------------------------------------------------
+
+static void bootTiny2M()
+{
+    g_m.setRamBlocks(256);
+    bootTiny();
+}
+
+void test_ram_size_changes_only_at_a_hard_reset()
+{
+    TEST_ASSERT_EQUAL_UINT32(64, g_m.mem.blockCount());
+    g_m.setRamBlocks(256);
+    TEST_ASSERT_EQUAL_UINT32(64, g_m.mem.blockCount());
+    g_m.reset(false);
+    TEST_ASSERT_EQUAL_UINT32(64, g_m.mem.blockCount());
+    g_m.reset(true);
+    TEST_ASSERT_EQUAL_UINT32(256, g_m.mem.blockCount());
+    g_m.setRamBlocks(64);
+    g_m.reset(false);
+    TEST_ASSERT_EQUAL_UINT32(256, g_m.mem.blockCount());
+    g_m.reset(true);
+    TEST_ASSERT_EQUAL_UINT32(64, g_m.mem.blockCount());
+}
+
+void test_hard_reset_clears_the_active_size()
+{
+    memset(g_blocks[0x00], 0x55, 0x2000);
+    memset(g_blocks[0x40], 0x55, 0x2000);
+    memset(g_blocks[0xFF], 0x55, 0x2000);
+    g_m.reset(true);                            // 512K: blocks 0x40 up are not there
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_blocks[0x00][0x1FFF]);
+    TEST_ASSERT_EQUAL_HEX8(0x55, g_blocks[0x40][0]);
+    bootTiny2M();
+    for (int b : {0x00, 0x40, 0xFF}) {
+        TEST_ASSERT_EQUAL_HEX8(0x00, g_blocks[b][0]);
+        TEST_ASSERT_EQUAL_HEX8(0x00, g_blocks[b][0x1FFF]);
+    }
+}
+
+// The CPU through FF90/FFA1: 0x41 is 0x01 at 512K, its own block at 2 MB.
+void test_cpu_high_mmu_bits_by_ram_size()
+{
+    memset(g_blocks[0x41], 0x00, 0x2000);
+    g_m.write(0xFF90, 0x40);
+    g_m.write(0xFFA1, 0x41);
+    g_m.write(0x2000, 0x77);
+    TEST_ASSERT_EQUAL_HEX8(0x77, g_blocks[0x01][0]);
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_blocks[0x41][0]);
+
+    bootTiny2M();
+    g_m.write(0xFF90, 0x40);
+    g_m.write(0xFFA1, 0x41);
+    g_m.write(0x2000, 0x88);
+    g_m.write(0xFFA1, 0x81);
+    g_m.write(0x2000, 0x99);
+    g_m.write(0xFFA1, 0x01);
+    g_m.write(0x2000, 0xAA);
+    TEST_ASSERT_EQUAL_HEX8(0x88, g_blocks[0x41][0]);
+    TEST_ASSERT_EQUAL_HEX8(0x99, g_blocks[0x81][0]);
+    TEST_ASSERT_EQUAL_HEX8(0xAA, g_blocks[0x01][0]);
+    g_m.write(0xFFA1, 0x81);
+    TEST_ASSERT_EQUAL_HEX8(0x99, g_m.read(0x2000));
+    TEST_ASSERT_EQUAL_HEX8(0x01, g_m.read(0xFFA1) & 0x3F);  // reads back 6 bits
+}
+
+// MAME: $FE00-$FEFF with FF90 bit 3 is block 0x3F, whatever the MMU and RAM size say.
+void test_2m_constant_page_is_block_0x3f()
+{
+    bootTiny2M();
+    g_m.write(0xFFDF, 0);                       // all RAM: 0x7F would be ROM otherwise
+    g_m.write(0xFF90, 0x48);
+    g_m.write(0xFFA7, 0x7F);
+    g_m.write(0xFE10, 0x99);
+    TEST_ASSERT_EQUAL_HEX8(0x99, g_blocks[0x3F][0x1E10]);
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_blocks[0x7F][0x1E10]);
+    TEST_ASSERT_EQUAL_HEX8(0x99, g_m.read(0xFE10));
+    g_m.write(0xFF90, 0x40);                    // constant page off: the MMU's block
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFE10));
+    g_m.write(0xFE10, 0x66);
+    TEST_ASSERT_EQUAL_HEX8(0x66, g_blocks[0x7F][0x1E10]);
+}
+
+// The line state the machine records carries FF9B's bank to the renderer.
+void test_2m_frame_records_the_ff9b_bank()
+{
+    bootTiny2M();
+    g_m.write(0xFF9B, 0x01);
+    g_m.runFrame();
+    TEST_ASSERT_EQUAL_HEX8(0x01, g_m.video.frontLines()[100].bank);
+}
+
+static void bootBasic()
+{
+    const char* dir = getenv("COCO_ROMS");
+    if (!dir) TEST_IGNORE_MESSAGE("COCO_ROMS not set");
+    static uint8_t coco3[0x8000], disk[0x2000];
+    TEST_ASSERT_TRUE(readRom(std::string(dir) + "/coco3.rom", coco3, sizeof coco3));
+    TEST_ASSERT_TRUE(readRom(std::string(dir) + "/disk11.rom", disk, sizeof disk));
+    g_m.loadRoms(coco3, disk);
+    g_m.reset(true);
+    for (int f = 0; f < 120; f++) g_m.runFrame();
+    TEST_ASSERT_EQUAL_STRING("OK", lastRow().c_str());
+}
+
+// The check for the board: block 0x40 in at $4000, which 512K folds onto block 0x00.
+static const char* const kRamCheck =
+    "POKE65442,0:POKE16384,0:POKE65442,64:POKE16384,1:POKE65442,0:A=PEEK(16384):POKE65442,58:PRINTA";
+
+void test_basic_ram_check_says_512k()
+{
+    bootBasic();
+    runLine(kRamCheck);
+    assertNoBasicError();
+    TEST_ASSERT_TRUE_MESSAGE(screenAll().find("\n 1\n") != std::string::npos, screenAll().c_str());
+}
+
+void test_basic_ram_check_says_2m()
+{
+    g_m.setRamBlocks(256);
+    bootBasic();
+    TEST_ASSERT_EQUAL_UINT32(256, g_m.mem.blockCount());
+    runLine(kRamCheck);
+    assertNoBasicError();
+    TEST_ASSERT_TRUE_MESSAGE(screenAll().find("\n 0\n") != std::string::npos, screenAll().c_str());
+    TEST_ASSERT_EQUAL_HEX8(0x01, g_blocks[0x40][0]);
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_blocks[0x00][0]);
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -1107,5 +1239,12 @@ int main(int, char**)
     RUN_TEST(test_dir_on_blank_disk);
     RUN_TEST(test_save_load_through_the_controller);
     RUN_TEST(test_sound_rom_tone_and_fast_clock);
+    RUN_TEST(test_ram_size_changes_only_at_a_hard_reset);
+    RUN_TEST(test_hard_reset_clears_the_active_size);
+    RUN_TEST(test_cpu_high_mmu_bits_by_ram_size);
+    RUN_TEST(test_2m_constant_page_is_block_0x3f);
+    RUN_TEST(test_2m_frame_records_the_ff9b_bank);
+    RUN_TEST(test_basic_ram_check_says_512k);
+    RUN_TEST(test_basic_ram_check_says_2m);
     return UNITY_END();
 }

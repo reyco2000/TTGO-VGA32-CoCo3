@@ -188,15 +188,17 @@ enum class MenuKey : uint8_t { None, Up, Down, PageUp, PageDown, Home, End, Left
 
 // In the order on the screen.
 enum class MenuItem : uint8_t { Drive0, Drive1, Eject0, Eject1, NewBlank, Joystick, Keyboard, Monitor, Artifact,
-                                SoftReset, HardReset, Perf, Count };
+                                Memory, SoftReset, HardReset, Perf, Count };
 
 // What a key leaves for the caller to do. settings() already shows the new state.
+// Memory: give the machine settings().ram2M's size, with a hard reset.
 enum class MenuAct : uint8_t { None, Close, ListDisks, ReadFolder, CloseList, Mount, Eject, NewBlank, Joystick, Keyboard, Monitor,
-                               Artifact, Perf, SoftReset, HardReset };
+                               Artifact, Memory, Perf, SoftReset, HardReset };
 
 struct MenuSettings {
     bool joyLeft = false, positional = false, composite = false, perfOn = false;
     uint8_t artifact = 0;       // 0 off, 1 A, 2 B: as setArtifactMode
+    bool ram2M = false;         // the Memory row: 2 MB, or 512K
 };
 
 class MenuModel {
@@ -266,6 +268,10 @@ public:
     int actDrive() const { return drive_; }             // of the last ListDisks, Mount, Eject or NewBlank
     const MenuSettings& settings() const { return settings_; }
     void setPerfOn(bool on) { settings_.perfOn = on; }
+    // The RAM size the machine has, or will have from the reset already asked for. The
+    // Memory row shows it until stepped; a step that isn't applied with Enter is
+    // forgotten the next time this is called (menu.cpp: on every open).
+    void setRam2M(bool on) { settings_.ram2M = ram2MApplied_ = on; }
 
     // name null or empty: nothing in the drive.
     void setDrive(int d, const char* name)
@@ -341,6 +347,14 @@ private:
             return MenuAct::NewBlank;
         case MenuItem::SoftReset: return MenuAct::SoftReset;
         case MenuItem::HardReset: return MenuAct::HardReset;
+        case MenuItem::Memory:
+            // Enter applies; the arrows only choose. Nothing to apply, nothing reset.
+            if (settings_.ram2M == ram2MApplied_) {
+                setStatus(ram2MApplied_ ? "Memory is already 2M" : "Memory is already 512K");
+                return MenuAct::None;
+            }
+            ram2MApplied_ = settings_.ram2M;
+            return MenuAct::Memory;
         default:
             return step(item, forward);
         }
@@ -367,6 +381,10 @@ private:
         case MenuItem::Artifact:
             settings_.artifact = uint8_t((settings_.artifact + (forward ? 1 : 2)) % 3);
             return MenuAct::Artifact;
+        case MenuItem::Memory:
+            settings_.ram2M = !settings_.ram2M;
+            if (settings_.ram2M != ram2MApplied_) setStatus(settings_.ram2M ? "Enter resets the CoCo with 2M" : "Enter resets the CoCo with 512K");
+            return MenuAct::None;
         case MenuItem::Perf:
             settings_.perfOn = !settings_.perfOn;
             return MenuAct::Perf;
@@ -467,6 +485,10 @@ private:
         case MenuItem::Keyboard: join(t, "Keyboard: ", settings_.positional ? "Positional" : "Symbol"); break;
         case MenuItem::Monitor:  join(t, "Monitor: ", settings_.composite ? "Composite" : "RGB"); break;
         case MenuItem::Artifact: join(t, "Artifact: ", kArtifact[settings_.artifact]); break;
+        case MenuItem::Memory:
+            join(t, "Memory: ", settings_.ram2M == ram2MApplied_ ? (settings_.ram2M ? "2M" : "512K")
+                                : settings_.ram2M ? "2M  (Enter: hard reset)" : "512K  (Enter: hard reset)");
+            break;
         case MenuItem::SoftReset: strcpy(t, "Soft reset"); break;
         case MenuItem::HardReset: strcpy(t, "Hard reset"); break;
         case MenuItem::Perf:     join(t, "Perf overlay: ", settings_.perfOn ? "On" : "Off"); break;
@@ -522,6 +544,7 @@ private:
     MenuSettings settings_;
     int cursor_ = 0, drive_ = 0, blankDrive_ = 0;
     bool inList_ = false;
+    bool ram2MApplied_ = false;            // what the machine has: settings_.ram2M is the row's choice
     int listCursor_ = 0, listTop_ = 0;
     char folder_[kMenuPathSize] = "/coco/";
     char cameFrom_[kMenuPathSize] = {};    // a name in the new folder to put the cursor on

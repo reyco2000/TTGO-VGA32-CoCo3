@@ -622,7 +622,7 @@ void test_main_screen_lists_every_item_within_the_overlay()
     MenuModel m;
     render(m);
     for (const char* t : {"0: (empty)", "1: (empty)", "Eject drive 0", "Eject drive 1", "New blank disk", "Joystick: Right",
-                          "Keyboard: Symbol", "Monitor: RGB", "Artifact: Off", "Soft reset", "Hard reset", "Perf overlay: Off"})
+                          "Keyboard: Symbol", "Monitor: RGB", "Artifact: Off", "Memory: 512K", "Soft reset", "Hard reset", "Perf overlay: Off"})
         TEST_ASSERT_TRUE_MESSAGE(findRow(t) >= 0, t);
     for (size_t i = 0; i < sizeof g_cells; i++) TEST_ASSERT_NOT_EQUAL(0, g_cells[i]);  // no see-through cell
 }
@@ -740,6 +740,70 @@ void test_monitor_brings_the_artifact_mode_it_implies()
     m.key(MenuKey::Enter, true);
     TEST_ASSERT_FALSE(m.settings().composite);
     TEST_ASSERT_EQUAL_UINT8(0, m.settings().artifact);
+}
+// The row shows what the machine has until stepped; only Enter applies, with a hard reset.
+void test_memory_starts_at_512k()
+{
+    MenuModel m;
+    TEST_ASSERT_FALSE(m.settings().ram2M);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Memory: 512K") >= 0);
+}
+void test_memory_steps_without_resetting()
+{
+    MenuModel m;
+    moveTo(m, MenuItem::Memory);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.settings().ram2M);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Memory: 2M") >= 0);
+    TEST_ASSERT_TRUE(findRow("Enter: hard reset") >= 0);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::None);
+    TEST_ASSERT_FALSE(m.settings().ram2M);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Memory: 512K") >= 0);
+    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
+}
+void test_memory_enter_applies_a_change_once()
+{
+    MenuModel m;
+    moveTo(m, MenuItem::Memory);
+    m.key(MenuKey::Right, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Memory);
+    TEST_ASSERT_TRUE(m.settings().ram2M);
+    // Applied: the same Enter again is no change, so no reset.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("already 2M") >= 0);
+    m.key(MenuKey::Left, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Memory);
+    TEST_ASSERT_FALSE(m.settings().ram2M);
+}
+void test_memory_enter_without_a_change_does_not_reset()
+{
+    MenuModel m;
+    moveTo(m, MenuItem::Memory);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("already 512K") >= 0);
+    // There and back is no change either.
+    m.key(MenuKey::Right, true);
+    m.key(MenuKey::Right, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_FALSE(m.settings().ram2M);
+}
+void test_memory_reopened_shows_what_the_machine_has()
+{
+    MenuModel m;
+    moveTo(m, MenuItem::Memory);
+    m.key(MenuKey::Right, true);    // stepped, never applied
+    m.setRam2M(false);              // what menu.cpp does on open
+    TEST_ASSERT_FALSE(m.settings().ram2M);
+    m.setRam2M(true);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Memory: 2M") >= 0);
+    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
 }
 void test_resets_ask_for_themselves()
 {
@@ -1020,6 +1084,11 @@ int main(int, char**)
     RUN_TEST(test_toggles_report_and_show_their_state);
     RUN_TEST(test_artifact_cycles_both_ways);
     RUN_TEST(test_monitor_brings_the_artifact_mode_it_implies);
+    RUN_TEST(test_memory_starts_at_512k);
+    RUN_TEST(test_memory_steps_without_resetting);
+    RUN_TEST(test_memory_enter_applies_a_change_once);
+    RUN_TEST(test_memory_enter_without_a_change_does_not_reset);
+    RUN_TEST(test_memory_reopened_shows_what_the_machine_has);
     RUN_TEST(test_resets_ask_for_themselves);
     RUN_TEST(test_function_keys_work_from_any_screen);
     RUN_TEST(test_status_line_shows_one_line_and_clears_on_a_key);

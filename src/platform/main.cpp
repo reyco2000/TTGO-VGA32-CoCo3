@@ -12,6 +12,7 @@ using namespace emu;
 
 std::atomic<bool> g_pauseRequest{false}, g_paused{false};
 std::atomic<int> g_resetRequest{kResetNone};
+std::atomic<uint32_t> g_ramBlocks{kBlockCount};
 
 namespace {
 
@@ -23,6 +24,16 @@ constexpr int64_t kMaxBacklogUs = 2 * int64_t(kFramePeriodUs);
 constexpr int kSysCore = 0, kEmuCore = 1;
 constexpr uint32_t kSysStack = 8192, kEmuStack = 4096;
 constexpr UBaseType_t kSysPriority = 1, kEmuPriority = configMAX_PRIORITIES - 1;
+
+// Core 1 times each reset, core 0 logs it: a hard reset clears the RAM in one go, and
+// 2 MB of it, mostly PSRAM, is the longest frame there is.
+std::atomic<uint32_t> s_resetUs{0}, s_resetBlocks{0};
+
+void printReset()
+{
+    const uint32_t blocks = s_resetBlocks.exchange(0, std::memory_order_acquire);
+    if (blocks) Serial.printf("reset: %uK RAM, %u us\n", unsigned(blocks * 8), unsigned(s_resetUs.load(std::memory_order_relaxed)));
+}
 
 #ifdef VGA_STATS
 TaskHandle_t s_emuHandle;
@@ -104,7 +115,9 @@ void sysTask(void*)
     freeRoms(roms);
     // Still early enough for fatalHalt; the reset is what starts the controller.
     diskBegin(g_machine);
+    const int64_t r0 = esp_timer_get_time();
     g_machine.reset(true);
+    Serial.printf("reset: %uK RAM, %u us\n", unsigned(g_machine.mem.blockCount() * 8), unsigned(esp_timer_get_time() - r0));
 
     // emuTask may never yield when behind, so core 1's idle task may starve. The
     // Arduino sdkconfig does not subscribe it, which reads as INVALID_ARG here;
@@ -144,6 +157,7 @@ void sysTask(void*)
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         perfPrint();
+        printReset();
         perfOverlayUpdate();
 #ifdef VGA_STATS
         vgaPrintStats();
@@ -178,7 +192,13 @@ void emuTask(void*)
         // Here and not on the core that asked: nothing else may touch the machine.
         if (g_resetRequest.load(std::memory_order_relaxed) != kResetNone) {
             const int request = g_resetRequest.exchange(kResetNone, std::memory_order_acquire);
+            // A new RAM size only comes with a hard reset, which clears it: 2 MB is one
+            // long frame, worked off as any backlog is.
+            g_machine.setRamBlocks(g_ramBlocks.load(std::memory_order_relaxed));
+            const int64_t r0 = esp_timer_get_time();
             g_machine.reset(request == kResetHard);
+            s_resetUs.store(uint32_t(esp_timer_get_time() - r0), std::memory_order_relaxed);
+            s_resetBlocks.store(g_machine.mem.blockCount(), std::memory_order_release);
         }
         diskCore1Service();
 

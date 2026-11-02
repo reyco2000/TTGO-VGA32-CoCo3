@@ -106,15 +106,23 @@ EMU_INLINE void fill(uint8_t* out, int from, int to, uint8_t v)
 constexpr uint32_t kLineWindow = 257;
 uint8_t s_lineCopy[kLineWindow];
 
-EMU_INLINE const uint8_t* lineBytes(const Memory& mem, uint32_t addr, uint32_t need)
+// MAME record_scanline_res() reads (address | bank_512k) mod the RAM size, the bank
+// being FF9B bits 3-0 times 512K. That bank is block-aligned, so ORing it into the block
+// number of each byte is the same thing; blockPtr's mask is the modulo, which drops the
+// bank at 512K and its bits 3-2 at 2 MB. No branch on the RAM size.
+EMU_INLINE uint32_t bankBlocks(const LineState& ls) { return uint32_t(ls.bank) << 6; }
+
+EMU_INLINE const uint8_t* lineBytes(const Memory& mem, const LineState& ls, uint32_t need)
 {
+    const uint32_t addr = ls.addr;
+    const uint32_t bank = bankBlocks(ls);
     const uint32_t inBlock = addr & 0x1FFF;
-    const uint8_t* first = mem.blockPtr(int((addr >> 13) & 0x3F));
+    const uint8_t* first = mem.blockPtr((addr >> 13) | bank);
     if (inBlock + need <= 0x2000) return first + inBlock;
     // memcpy is in IRAM on the board (0x4009xxxx), and has no barrier per byte stored.
     const uint32_t head = 0x2000 - inBlock;
     memcpy(s_lineCopy, first + inBlock, head);
-    memcpy(s_lineCopy + head, mem.blockPtr(int(((addr >> 13) + 1) & 0x3F)), need - head);
+    memcpy(s_lineCopy + head, mem.blockPtr(((addr >> 13) + 1) | bank), need - head);
     return s_lineCopy;
 }
 
@@ -154,7 +162,7 @@ EMU_HOT void renderVdgText(const LineState& ls, const Memory& mem, uint8_t* out,
     const uint8_t gm1Flip = (mode & 0x20) ? 0xFF : 0x00;
     const bool gm0 = mode & 0x10;
 
-    const uint8_t* bytes = lineBytes(mem, ls.addr, 32);
+    const uint8_t* bytes = lineBytes(mem, ls, 32);
     out += kNarrowLeft;
     for (uint32_t i = 0; i < 32; i++, out += 16) {
         const uint8_t data = bytes[i];
@@ -193,7 +201,7 @@ EMU_HOT void renderGimeText(const LineState& ls, const Memory& mem, uint8_t* out
     uint32_t offset = uint32_t(ls.ff9f & 0x7F) * 2;
     uint32_t fg = solid(lut[ls.palette[1] & 0x3F]);
     uint32_t bg = solid(lut[ls.palette[0] & 0x3F]);
-    const uint8_t* bytes = lineBytes(mem, ls.addr, offset ? kLineWindow : uint32_t(cols) * (attributes ? 2 : 1));
+    const uint8_t* bytes = lineBytes(mem, ls, offset ? kLineWindow : uint32_t(cols) * (attributes ? 2 : 1));
     if (!wide) out += kNarrowLeft;
     for (int i = 0; i < cols; i++) {
         const uint32_t a = offset & 0xFF;   // wraps inside 256 bytes
@@ -239,7 +247,7 @@ EMU_INLINE void emitGraphics(const LineState& ls, const Memory& mem, uint8_t* ou
     uint32_t rep[16];
     for (int i = 0; i < (1 << bpp); i++) rep[i] = colors[i] * scale;
 
-    const uint8_t* line = lineBytes(mem, ls.addr, offset ? kLineWindow : uint32_t(bytes));
+    const uint8_t* line = lineBytes(mem, ls, offset ? kLineWindow : uint32_t(bytes));
 
     // The two that take 160 bytes a line, where the time goes: a byte is a word.
     if (bpp == 4 && xscale == 2) {
@@ -332,9 +340,10 @@ EMU_HOT void renderArtifacted(const LineState& ls, const Memory& mem, uint8_t* o
 
     const uint8_t borderBits = (ls.ff9a & 0x3F) == c1 ? 0xFF : 0x00;
     uint32_t prev = borderBits & 3;
-    uint32_t cur = mem.readPhys(ls.addr);
+    const uint32_t bank = bankBlocks(ls) << 13;     // as lineBytes: ORed, then mod the RAM size
+    uint32_t cur = mem.readPhys(ls.addr | bank);
     for (int i = 0; i < 32; i++) {
-        const uint32_t next = i < 31 ? mem.readPhys(ls.addr + i + 1) : uint32_t(borderBits);
+        const uint32_t next = i < 31 ? mem.readPhys((ls.addr + i + 1) | bank) : uint32_t(borderBits);
         const uint32_t window = (prev << 16) | (cur << 8) | next;
         for (int shift = 12; shift >= 6; shift -= 2) {
             const unsigned v = ((window >> shift) & 0x3F) * 2;

@@ -203,6 +203,7 @@ void menuOpen()
     diskFlushAll();
     perfOverlaySuspend(true);
     s_model.setPerfOn(perfOverlayOn());
+    s_model.setRam2M(g_ramBlocks.load(std::memory_order_relaxed) == kMaxBlockCount);
     s_model.setStatus("");
     show();
     vgaSetOverlay(s_cells, true);
@@ -261,6 +262,12 @@ void menuKey(MenuKey key, bool first)
     case MenuAct::Artifact:
         setArtifactMode(set.artifact);
         break;
+    case MenuAct::Memory:
+        // Only the size: emuTask, on core 1, gives it to the machine at the hard reset.
+        g_ramBlocks.store(set.ram2M ? kMaxBlockCount : kBlockCount, std::memory_order_relaxed);
+        Serial.printf("menu: memory %s, hard reset\n", set.ram2M ? "2M" : "512K");
+        reset(kResetHard);
+        return;
     case MenuAct::Perf:
         perfToggleOverlay();
         break;

@@ -6,10 +6,11 @@
 
 using namespace emu;
 
+// All 2 MB whatever the size in use, so the F3 menu's switch never allocates.
 bool allocateCocoRam(Coco3& m, int* failedBlock)
 {
-    uint8_t* blocks[kBlockCount] = {};
-    for (uint32_t b = 0; b < kBlockCount; b++) {
+    uint8_t* blocks[kMaxBlockCount] = {};
+    for (uint32_t b = 0; b < kMaxBlockCount; b++) {
         const bool internal = b >= 0x38 && b <= 0x3F;
         blocks[b] = static_cast<uint8_t*>(internal
             ? heap_caps_malloc(kBlockSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
@@ -20,6 +21,6 @@ bool allocateCocoRam(Coco3& m, int* failedBlock)
             return false;
         }
     }
-    for (uint32_t b = 0; b < kBlockCount; b++) m.attachRam(int(b), blocks[b]);
+    for (uint32_t b = 0; b < kMaxBlockCount; b++) m.attachRam(int(b), blocks[b]);
     return true;
 }

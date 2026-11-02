@@ -16,6 +16,7 @@ struct LineState {
     uint8_t  ff9f;          // horizontal offset
     uint8_t  rowInChar;     // 0..lines_per_row-1
     uint8_t  vdgMode;       // bits 7-3 PIA1 PB7-3, bits 2-0 SAM V2-V0
+    uint8_t  bank;          // FF9B bits 3-0: the 512K bank ORed into addr, mod the RAM size
     bool     cocoCompat;    // FF90 bit7 SET, latched per frame (MAME m_legacy_video)
     bool     border;        // whole line is border
     bool     blink;         // attribute blink phase (MAME m_is_blinking)
@@ -27,6 +28,8 @@ struct LineState {
 // that reads takes the front index once per line or frame and uses that pointer.
 // If it holds a buffer across a publish the next frame may overwrite lines under
 // it. That only tears the picture: renderLine accepts any field values.
+static_assert(sizeof(LineState) == 32, "a line's state stays 32 bytes");
+
 struct FrameVideo {
     LineState lines[2][kVisibleLines];
     std::atomic<uint8_t> front{0};

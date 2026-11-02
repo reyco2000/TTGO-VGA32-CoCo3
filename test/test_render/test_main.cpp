@@ -13,7 +13,7 @@
 
 using namespace emu;
 
-static uint8_t g_blocks[64][0x2000];
+static uint8_t g_blocks[256][0x2000];   // 2 MB: every block the 2M mode has
 alignas(4) static uint8_t g_out[640];
 static Memory  g_mem;
 static Gime    g_gime(g_mem);
@@ -54,7 +54,8 @@ static uint8_t hiresRow(uint8_t c, int row) { return row < 11 ? font_gime[c * 12
 
 void setUp()
 {
-    for (int i = 0; i < 64; i++) g_mem.attachBlock(i, g_blocks[i]);
+    g_mem.setBlockCount(64);
+    for (int i = 0; i < 256; i++) g_mem.attachBlock(i, g_blocks[i]);
     memset(g_blocks, 0x20, sizeof g_blocks);
     renderInit();
     g_gime.reset();
@@ -942,6 +943,118 @@ void test_boot_renders_text()
     for (int x = 64; x < 576; x++) TEST_ASSERT_EQUAL_HEX8(0x12, g_out[x]);
 }
 
+// --- 512K or 2 MB: MAME record_scanline_res(), the address | FF9B's bank, mod RAM size
+
+static LineState gfx160Line(uint32_t addr, uint8_t bank)
+{
+    LineState ls = baseLine();
+    ls.ff98 = 0x80;
+    ls.ff99 = 0x1E;             // 160 bytes, 4 bits per pixel
+    ls.addr = addr;
+    ls.bank = bank;
+    return ls;
+}
+
+// Byte i of a 160-byte line shows palette[hi], palette[lo] for 2 pixels each.
+static void assertByteAt(int i, uint8_t v)
+{
+    assertRun(i * 4, i * 4 + 2, uint8_t(0x10 + (v >> 4)));
+    assertRun(i * 4 + 2, i * 4 + 4, uint8_t(0x10 + (v & 15)));
+}
+
+void test_512k_video_ignores_the_ff9b_bank()
+{
+    poke(kText, {0x12});
+    poke(kText + 0x80000, {0x34});
+    for (uint8_t bank : {0, 1, 3, 15}) {
+        render(gfx160Line(kText, bank));
+        assertByteAt(0, 0x12);
+    }
+}
+
+void test_2m_video_bank_from_ff9b_bits_1_0()
+{
+    g_mem.setBlockCount(256);
+    for (uint8_t bank = 0; bank < 4; bank++) poke(kText + bank * 0x80000u, {uint8_t(0x12 + bank * 0x11)});
+    for (uint8_t bank = 0; bank < 4; bank++) {
+        render(gfx160Line(kText, bank));
+        assertByteAt(0, uint8_t(0x12 + bank * 0x11));
+    }
+}
+
+// Bits 3-2 select 512K banks past 2 MB, which the modulo wraps back.
+void test_2m_video_bank_bits_3_2_wrap_away()
+{
+    g_mem.setBlockCount(256);
+    poke(kText + 2 * 0x80000u, {0x56});
+    render(gfx160Line(kText, 0x0E));
+    assertByteAt(0, 0x56);
+    render(gfx160Line(kText, 0x06));
+    assertByteAt(0, 0x56);
+}
+
+void test_2m_line_across_blocks_in_a_high_bank()
+{
+    g_mem.setBlockCount(256);
+    const uint32_t addr = kText + 0x2000 - 16;
+    poke(addr + 3 * 0x80000u + 15, {0x12});
+    poke(addr + 3 * 0x80000u + 16, {0x34});
+    render(gfx160Line(addr, 3));
+    assertByteAt(15, 0x12);
+    assertByteAt(16, 0x34);
+}
+
+void test_2m_hscroll_across_blocks_in_a_high_bank()
+{
+    g_mem.setBlockCount(256);
+    LineState ls = gfx160Line(kText + 0x2000 - 170, 1);
+    ls.ff9f = 0x80 | 16;        // 32 bytes along, as test_hscroll_across_blocks
+    poke(ls.addr + 0x80000u + 169, {0x12});     // shown as byte 137
+    poke(ls.addr + 0x80000u + 170, {0x34});     // byte 138, first of the next block
+    render(ls);
+    assertByteAt(137, 0x12);
+    assertByteAt(138, 0x34);
+}
+
+// MAME ORs the bank in: at 2 MB a row running past the first 512K goes on into the
+// second, where 512K wraps to the start.
+void test_video_past_the_first_512k()
+{
+    const uint32_t addr = 0x80000 - 16;
+    poke(addr + 16, {0x34});    // block 0x40
+    poke(0, {0x56});            // block 0x00
+    render(gfx160Line(addr, 0));
+    assertByteAt(16, 0x56);
+    g_mem.setBlockCount(256);
+    render(gfx160Line(addr, 0));
+    assertByteAt(16, 0x34);
+}
+
+void test_2m_artifact_reads_the_high_bank()
+{
+    g_mem.setBlockCount(256);
+    LineState ls = pmodeLine(0xF0);
+    ls.bank = 1;
+    setArtifactMode(1);
+    memset(&g_blocks[kText >> 13][0], 0x00, 32);
+    memset(&g_blocks[(kText + 0x80000) >> 13][0], 0xAA, 32);
+    render(ls);
+    assertRun(64 + 8, 576 - 8, kArtifactOrange);
+}
+
+void test_2m_vdg_text_reads_the_high_bank()
+{
+    g_mem.setBlockCount(256);
+    LineState ls = baseLine();
+    ls.cocoCompat = true;
+    ls.vdgMode = 0x00;
+    ls.bank = 2;
+    poke(kText, {0x80});                        // semigraphics, all off
+    poke(kText + 2 * 0x80000u, {0x8F});         // all on, colour 0
+    render(ls);
+    assertRun(64, 64 + 16, ls.palette[0]);
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -992,5 +1105,13 @@ int main()
     RUN_TEST(test_publish_swaps_front_and_back);
     RUN_TEST(test_line_state_recorded_per_line);
     RUN_TEST(test_boot_renders_text);
+    RUN_TEST(test_512k_video_ignores_the_ff9b_bank);
+    RUN_TEST(test_2m_video_bank_from_ff9b_bits_1_0);
+    RUN_TEST(test_2m_video_bank_bits_3_2_wrap_away);
+    RUN_TEST(test_2m_line_across_blocks_in_a_high_bank);
+    RUN_TEST(test_2m_hscroll_across_blocks_in_a_high_bank);
+    RUN_TEST(test_video_past_the_first_512k);
+    RUN_TEST(test_2m_artifact_reads_the_high_bank);
+    RUN_TEST(test_2m_vdg_text_reads_the_high_bank);
     return UNITY_END();
 }

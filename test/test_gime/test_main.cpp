@@ -2,11 +2,12 @@
 // copyright-holders:reyco
 #include <unity.h>
 #include <cstring>
+#include <initializer_list>
 #include "emu/gime.h"
 
 using namespace emu;
 
-static uint8_t g_blocks[64][0x2000];
+static uint8_t g_blocks[256][0x2000];   // 2 MB: every block the 2M mode has
 static uint8_t g_rom[0x8000];
 static uint8_t g_cart[0x2000];
 static Memory  g_mem;
@@ -14,7 +15,8 @@ static Gime    g_gime(g_mem);
 
 void setUp()
 {
-    for (int i = 0; i < 64; i++) {
+    g_mem.setBlockCount(64);
+    for (int i = 0; i < 256; i++) {
         memset(g_blocks[i], i, sizeof g_blocks[i]);
         g_mem.attachBlock(i, g_blocks[i]);
     }
@@ -425,6 +427,71 @@ void test_vblank_start_line_never_for_infinite_mode()
     TEST_ASSERT_EQUAL_INT(-1, g_gime.vblankStartLine());
 }
 
+// ---- 512K or 2 MB ----
+
+void test_512k_mmu_bits_7_6_ignored()
+{
+    g_gime.write(0xFF90, 0x40);
+    g_gime.write(0xFFA0, 0xC5);
+    TEST_ASSERT_EQUAL_UINT8(0x05, g_mem.read(0x0000));
+}
+
+void test_2m_mmu_uses_all_eight_bits()
+{
+    g_mem.setBlockCount(256);
+    g_gime.reset();
+    g_gime.write(0xFF90, 0x40);
+    g_gime.write(0xFFA0, 0xC5);
+    g_gime.write(0xFFA1, 0x45);
+    g_gime.write(0xFFA2, 0x05);
+    TEST_ASSERT_EQUAL_UINT8(0xC5, g_mem.read(0x0000));
+    TEST_ASSERT_EQUAL_UINT8(0x45, g_mem.read(0x2000));
+    TEST_ASSERT_EQUAL_UINT8(0x05, g_mem.read(0x4000));
+    // The other task's set too.
+    g_gime.write(0xFFA8, 0x87);
+    g_gime.write(0xFF91, 0x01);
+    TEST_ASSERT_EQUAL_UINT8(0x87, g_mem.read(0x0000));
+}
+
+// MAME read_mmu_register(): 6 bits, the rest the floating bus, whatever the RAM size.
+void test_2m_mmu_reads_back_six_bits_and_floating()
+{
+    g_mem.setBlockCount(256);
+    g_gime.write(0xFFA3, 0xC5);
+    g_gime.setFloatingBus(0x00);
+    TEST_ASSERT_EQUAL_HEX8(0x05, g_gime.read(0xFFA3));
+    g_gime.setFloatingBus(0x80);
+    TEST_ASSERT_EQUAL_HEX8(0x85, g_gime.read(0xFFA3));
+    g_gime.setFloatingBus(0xFF);
+    TEST_ASSERT_EQUAL_HEX8(0xC5, g_gime.read(0xFFA3));
+}
+
+// FF9B is stored; at 2 MB its bits 5-4 wrap away, so the CPU's map never moves.
+void test_ff9b_does_not_move_the_cpu_map()
+{
+    for (uint32_t blocks : {64u, 256u}) {
+        g_mem.setBlockCount(blocks);
+        g_gime.reset();
+        g_gime.write(0xFF90, 0x40);
+        g_gime.write(0xFF9B, 0x33);
+        g_gime.write(0xFFA0, 0x85);
+        TEST_ASSERT_EQUAL_UINT8(blocks == 256 ? 0x85 : 0x05, g_mem.read(0x0000));
+        TEST_ASSERT_EQUAL_HEX8(0x33, g_gime.regs()[0xB]);
+    }
+}
+
+// MAME record_scanline_res(): FF9B bits 3-0 latched per line for the video's 512K bank.
+void test_record_line_carries_the_ff9b_bank()
+{
+    LineState ls{};
+    g_gime.write(0xFF9B, 0x32);
+    g_gime.recordLine(0, ls, 0);
+    TEST_ASSERT_EQUAL_HEX8(0x02, ls.bank);
+    g_gime.write(0xFF9B, 0x0D);
+    g_gime.recordLine(1, ls, 0);
+    TEST_ASSERT_EQUAL_HEX8(0x0D, ls.bank);
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -464,5 +531,10 @@ int main()
     RUN_TEST(test_vblank_start_line);
     RUN_TEST(test_vblank_start_line_ignores_other_ff99_bits_and_legacy_mode);
     RUN_TEST(test_vblank_start_line_never_for_infinite_mode);
+    RUN_TEST(test_512k_mmu_bits_7_6_ignored);
+    RUN_TEST(test_2m_mmu_uses_all_eight_bits);
+    RUN_TEST(test_2m_mmu_reads_back_six_bits_and_floating);
+    RUN_TEST(test_ff9b_does_not_move_the_cpu_map);
+    RUN_TEST(test_record_line_carries_the_ff9b_bank);
     return UNITY_END();
 }

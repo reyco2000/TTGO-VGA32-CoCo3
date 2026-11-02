@@ -25,11 +25,15 @@ public:
     Coco3& operator=(const Coco3&) = delete;
 
     // Every block has to be attached before reset(): Memory holds null
-    // pointers until the first remap.
+    // pointers until the first remap. All kMaxBlockCount of them, for 2 MB.
     void attachRam(int block, uint8_t* p);
+    // kBlockCount (512K, the power-on size) or kMaxBlockCount (2 MB). Taken at the
+    // next hard reset, as a real upgrade is seen only from power-on; a soft reset
+    // keeps the size the machine has. mem.blockCount() is that size.
+    void setRamBlocks(uint32_t blocks) { ramBlocks_ = blocks; }
     // coco3: 0x8000 bytes. disk: 0x2000 bytes, or null for an empty slot.
     void loadRoms(const uint8_t* coco3, const uint8_t* disk);
-    void reset(bool hard);              // hard: clears RAM to 0x00
+    void reset(bool hard);              // hard: takes setRamBlocks' size, clears that RAM to 0x00
     EMU_HOT void runFrame();
 
     EMU_HOT uint8_t read(uint16_t a) { return a < 0xFE00 ? mem.read(a) : readHigh(a); }
@@ -75,6 +79,7 @@ private:
     static void onPia1Pb(void* self, uint8_t v);
     static void onPia1Cb2(void* self, bool level);
 
+    uint32_t ramBlocks_ = kBlockCount;  // for the next hard reset
     int32_t accum_ = 0;                 // 16.16 cycles owed to the CPU
     uint8_t dac_ = 0;                   // 6 bits
     uint8_t muxAddr_ = 0;               // bit0 SEL1 (PIA0 CA2), bit1 SEL2 (PIA0 CB2)
