@@ -24,6 +24,18 @@ constexpr int kSysCore = 0, kEmuCore = 1;
 constexpr uint32_t kSysStack = 8192, kEmuStack = 4096;
 constexpr UBaseType_t kSysPriority = 1, kEmuPriority = configMAX_PRIORITIES - 1;
 
+#ifdef VGA_STATS
+TaskHandle_t s_emuHandle;
+
+// Read from core 0; emuTask's loop is not touched.
+void taskPrintStats()
+{
+    Serial.printf("tasks emuStackFree=%u sysStackFree=%u\n",
+                  s_emuHandle ? unsigned(uxTaskGetStackHighWaterMark(s_emuHandle)) : 0u,
+                  unsigned(uxTaskGetStackHighWaterMark(nullptr)));
+}
+#endif
+
 void printHeap(const char* when)
 {
     Serial.printf("heap %s: internal free=%u largest=%u dma free=%u psram free=%u\n", when,
@@ -100,7 +112,12 @@ void sysTask(void*)
     const esp_err_t wdt = esp_task_wdt_delete(xTaskGetIdleTaskHandleForCPU(kEmuCore));
     Serial.printf("core 1 idle watchdog: %s\n", esp_err_to_name(wdt));
 
-    if (xTaskCreatePinnedToCore(emuTask, "emu", kEmuStack, nullptr, kEmuPriority, nullptr, kEmuCore) != pdPASS)
+#ifdef VGA_STATS
+    TaskHandle_t* const emuHandle = &s_emuHandle;
+#else
+    TaskHandle_t* const emuHandle = nullptr;
+#endif
+    if (xTaskCreatePinnedToCore(emuTask, "emu", kEmuStack, nullptr, kEmuPriority, emuHandle, kEmuCore) != pdPASS)
         fatalHalt("Cannot start emulation task");
 
     // Last in the boot, past every fatalHalt. Not before the first frame is out: the
@@ -133,6 +150,7 @@ void sysTask(void*)
         inputPrintStats();
         perfPrintStats();
         diskPrintStats();
+        taskPrintStats();
 #endif
     }
 }

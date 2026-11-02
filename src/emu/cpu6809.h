@@ -99,7 +99,7 @@ public:
 
 private:
     // pend_: every condition that needs attention before the next opcode, so
-    // the hot loop tests a single byte.
+    // the hot loop tests one 16-bit value.
     enum : uint16_t {
         P_IRQ = 1, P_FIRQ = 2, P_NMI = 4, P_HALT = 8, P_CWAI = 0x10, P_SYNC = 0x20,
         P_HALT_NEXT = 0x40, P_HALT_ARMED = 0x80, P_NOTE = 0x100,

@@ -34,8 +34,10 @@ namespace {
 constexpr int kDiskCore = 0;
 constexpr int kDrives = 4;
 // Above input (2) and sysTask (1), which only wait a request longer; under FabGL's PS/2
-// (5) and audio (6). The card driver polls, so this spins through each transfer, and
-// anything under it waits for that transfer to end.
+// (5) and audio (6). The card driver waits on its SPI transfers: data blocks end in the SPI
+// driver's interrupt, on core 0 where the card was mounted (docs/perf.md, `late` and the
+// SPI interrupt), and short command exchanges are polled, during which anything under
+// this task waits.
 constexpr UBaseType_t kDiskPriority = 3;
 constexpr uint32_t kDiskStack = 4096;       // long file names go on the stack: FATFS_LFN_STACK
 constexpr TickType_t kFlushAfter = pdMS_TO_TICKS(500);

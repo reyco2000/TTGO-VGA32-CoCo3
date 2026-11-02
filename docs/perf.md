@@ -199,6 +199,10 @@ Read back on GPIO25 itself through ADC2 channel 8, at the fast clock: `SOUND 100
 555 Hz with three levels. A staircase at the slowest clock came back as 200 us steps in
 swapped pairs, which confirms the rate formula and the word order `AudioFeed` writes.
 
+The Task 22c refill check (`coco3-audio.md`, fix 2) ran on a scratch build whose descriptors
+had eof=1, since it read `out_eof_des_addr`, while the committed firmware's have eof=0; that
+production build passed acceptance D on the board ([`acceptance.md`](acceptance.md)).
+
 ## With disk I/O (Task 20)
 
 Every number in the tables comes from a scratch build: the committed `VGA_STATS` counters
@@ -394,7 +398,9 @@ there is no peak from a vector growing, and it is freed before the next folder i
 costs its length plus 3 bytes, so 10 KB holds the 256-name limit up to names of 37 characters on
 average. A list that stops says `List full`; it was seen at 197 names in a 5.5 KB block.
 
-Folders are read in a pass of their own before the disks, so neither limit can hide one. A
+Folders are read in a pass of their own before the disks, so neither limit can hide a folder
+behind disks. The limits still apply to folders themselves: past 256 names, or past what the
+block holds, the folders read after that point are dropped and the list says `List full`. A
 host test covers that with 300 files and with a small block; on the board both subfolders of the
 `List full` folder were there, but they were also made first. If no block can be had the list
 holds only `..` and says it is full, also host-tested only.
