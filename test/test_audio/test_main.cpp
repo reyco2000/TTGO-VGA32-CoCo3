@@ -229,6 +229,42 @@ void test_slow_consumer_settles_at_high_mark()
     TEST_ASSERT_EQUAL_UINT32(0, f.underruns());
 }
 
+// A looping DMA over 4 buffers, as on the board: while it fetches buffer f, out_link_dscr
+// names f - 2 (measured, Task 22c). Each poll lands somewhere in a fetch. No buffer may be
+// written while it is fetched, and each must be written once between two fetches of it.
+static void runDma(const int* pollsPerFetch, int fetches)
+{
+    constexpr int kBufs = 4;
+    int writes[kBufs] = {0, 0, 0, 0};
+    int fetching = 0;
+    int next = dmaFirstRefill(dmaFetching((fetching - kDmaDscrLag + kBufs) % kBufs, kBufs), kBufs);
+    for (int k = 0; k < fetches; k++) {
+        fetching = k % kBufs;
+        if (k >= kBufs) TEST_ASSERT_EQUAL_INT_MESSAGE(1, writes[fetching], "buffer not rewritten once between fetches");
+        writes[fetching] = 0;
+        const int dscr = (fetching - kDmaDscrLag + kBufs) % kBufs;
+        for (int p = 0; p < pollsPerFetch[k % 7]; p++) {
+            next = dmaRefill(next, dscr, kBufs, [&](int b) {
+                TEST_ASSERT_NOT_EQUAL_INT_MESSAGE(fetching, b, "wrote the buffer being fetched");
+                writes[b]++;
+            });
+        }
+    }
+}
+
+void test_refill_never_writes_the_buffer_being_fetched()
+{
+    const int everyFetch[7] = {2, 2, 2, 2, 2, 2, 2};
+    runDma(everyFetch, 200);
+}
+
+void test_refill_catches_up_after_missed_fetches()
+{
+    // A stalled task: no poll at all in some fetches, never three in a row.
+    const int stalled[7] = {1, 0, 0, 3, 1, 0, 2};
+    runDma(stalled, 200);
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -245,5 +281,7 @@ int main()
     RUN_TEST(test_unmute_holds_until_start_fill_then_plays);
     RUN_TEST(test_restart_discards_what_was_queued);
     RUN_TEST(test_slow_consumer_settles_at_high_mark);
+    RUN_TEST(test_refill_never_writes_the_buffer_being_fetched);
+    RUN_TEST(test_refill_catches_up_after_missed_fetches);
     return UNITY_END();
 }

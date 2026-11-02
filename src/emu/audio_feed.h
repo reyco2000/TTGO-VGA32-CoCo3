@@ -88,4 +88,33 @@ private:
     uint32_t underruns_ = 0, held_ = 0, dropped_ = 0;
 };
 
+// The DMA loops over its buffers for good, and the audio task polls I2S0's out_link_dscr
+// to see where it has got to. That register names the descriptor two before the one whose
+// data the DMA is fetching: measured on the board, it moves on as a buffer's last word goes
+// into the FIFO, and only then, to the one two before the buffer started next (Task 22c).
+// The FIFO is then about 8 samples from playing that buffer out, so what is fetched is
+// what is heard.
+constexpr int kDmaDscrLag = 2;
+
+// The buffer the DMA is fetching, given the one out_link_dscr names.
+inline int dmaFetching(int dscr, int bufs) { return (dscr + kDmaDscrLag) % bufs; }
+
+// The first buffer to refill at start: the one after that being fetched.
+inline int dmaFirstRefill(int fetching, int bufs) { return (fetching + 1) % bufs; }
+
+// Refills, in order from next, every buffer the DMA has finished fetching since: all up to
+// the one it is fetching, which is never written. In the steady state that is one buffer,
+// the one just fetched, and the DMA comes back to it bufs - 1 buffers later. Returns the
+// new next.
+template<class Fill>
+int dmaRefill(int next, int dscr, int bufs, Fill&& fill)
+{
+    const int fetching = dmaFetching(dscr, bufs);
+    while (next != fetching) {
+        fill(next);
+        next = (next + 1) % bufs;
+    }
+    return next;
+}
+
 } // namespace emu

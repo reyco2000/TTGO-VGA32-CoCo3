@@ -5,9 +5,11 @@
 //
 // There is no interrupt and no critical section: the DMA loops over its descriptors for
 // good and a task polls where it has got to, so nothing here can delay the VGA callback
-// on this core. If the task is ever too late the DMA replays old samples, for which the
-// margin is about 8 ms by arithmetic; it has not happened (lateRefills in docs/perf.md). Nothing reached by an interrupt lives here, so all of it can stay
-// in flash.
+// on this core. The task refills each buffer once the DMA has fetched it, and never the
+// one being fetched (dmaRefill in audio_feed.h). If the task is ever too late the DMA
+// replays old samples: a buffer is fetched again 3 buffers, about 12 ms, after it is
+// done, so that is the margin (lateRefills). Nothing reached by an interrupt lives here,
+// so all of it can stay in flash.
 #include <Arduino.h>
 #include <atomic>
 #include "driver/dac.h"
@@ -111,8 +113,9 @@ void startDma()
     dac_output_enable(DAC_CHANNEL_1);
 }
 
-// Which descriptor the DMA is on, or -1 if the register is between two of them.
-int dmaBuf()
+// The descriptor out_link_dscr names, two before the one being fetched (kDmaDscrLag), or
+// -1 if it is none of ours.
+int dmaDscr()
 {
     const uint32_t off = I2S0.out_link_dscr - uint32_t(uintptr_t(&s_descs[0]));
     const uint32_t i = off / sizeof(lldesc_t);
@@ -151,23 +154,28 @@ void audioTask(void*)
     // The ring has been full since long before output started.
     s_feed->restart();
 
-    const int first = dmaBuf();
-    int next = ((first < 0 ? 0 : first) + 1) % kDmaBufs;    // the first one not yet refilled
-    for (;;) {
-        const int at = dmaBuf();
-        if (at >= 0) {
-            // The one before the DMA's may still be draining into its FIFO.
-            const int stop = (at + kDmaBufs - 1) % kDmaBufs;
+    const int first = dmaDscr();
+    int next = dmaFirstRefill(dmaFetching(first < 0 ? 0 : first, kDmaBufs), kDmaBufs);
 #ifdef VGA_STATS
-            static int lastAt;
-            if (at < lastAt) s_wraps.fetch_add(1, std::memory_order_relaxed);
-            lastAt = at;
-            if (next == at) s_lateRefills.fetch_add(1, std::memory_order_relaxed);
+    int64_t lastPoll = esp_timer_get_time();
 #endif
-            while (next != stop) {
-                s_feed->fill(s_words[next], kDmaWords, s_muted.load(std::memory_order_relaxed));
-                next = (next + 1) % kDmaBufs;
-            }
+    for (;;) {
+        const int dscr = dmaDscr();
+        if (dscr >= 0) {
+#ifdef VGA_STATS
+            static int lastDscr;
+            if (dscr < lastDscr) s_wraps.fetch_add(1, std::memory_order_relaxed);
+            lastDscr = dscr;
+            // Longer than that between polls, and a buffer may have been fetched again
+            // before it was refilled.
+            const int64_t now = esp_timer_get_time();
+            if (now - lastPoll > int64_t((kDmaBufs - 1) * kDmaWords * kCyclesPerSample / 80.0))
+                s_lateRefills.fetch_add(1, std::memory_order_relaxed);
+            lastPoll = now;
+#endif
+            next = dmaRefill(next, dscr, kDmaBufs, [](int b) {
+                s_feed->fill(s_words[b], kDmaWords, s_muted.load(std::memory_order_relaxed));
+            });
         }
         vTaskDelay(kPollTicks);
     }
