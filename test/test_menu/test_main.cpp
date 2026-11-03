@@ -3,6 +3,7 @@
 // The part of the F3 menu that knows nothing of the board: the listing and what each key
 // does. What it does to the machine is checked on the board: docs/perf.md.
 #include <unity.h>
+#include <atomic>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -805,6 +806,147 @@ void test_memory_reopened_shows_what_the_machine_has()
     TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
 }
+// The CPU row: the Memory row's pattern.
+void test_cpu_row_sits_under_memory_and_starts_at_6809()
+{
+    MenuModel m;
+    TEST_ASSERT_FALSE(m.settings().cpu6309);
+    render(m);
+    TEST_ASSERT_EQUAL_INT(findRow("Memory: 512K") + 1, findRow("CPU: 6809"));
+    TEST_ASSERT_EQUAL_INT(findRow("CPU: 6809") + 1, findRow("Soft reset"));
+    moveTo(m, MenuItem::Cpu);
+    render(m);
+    TEST_ASSERT_TRUE(inverse(findRow("CPU: 6809")));
+    for (size_t i = 0; i < sizeof g_cells; i++) TEST_ASSERT_NOT_EQUAL(0, g_cells[i]);
+}
+void test_cpu_steps_without_resetting()
+{
+    MenuModel m;
+    moveTo(m, MenuItem::Cpu);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.settings().cpu6309);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("CPU: 6309  (Enter: hard reset)") >= 0);
+    TEST_ASSERT_TRUE(findRow("Enter resets the CoCo with 6309") >= 0);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::None);
+    TEST_ASSERT_FALSE(m.settings().cpu6309);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("CPU: 6809") >= 0);
+    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
+    TEST_ASSERT_TRUE(findRow("Enter resets") < 0);
+}
+void test_cpu_enter_applies_a_change_once()
+{
+    MenuModel m;
+    moveTo(m, MenuItem::Cpu);
+    m.key(MenuKey::Right, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Cpu);
+    TEST_ASSERT_TRUE(m.settings().cpu6309);
+    TEST_ASSERT_FALSE(m.settings().ram2M);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("CPU: 6309") >= 0);
+    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    m.key(MenuKey::Left, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Cpu);
+    TEST_ASSERT_FALSE(m.settings().cpu6309);
+}
+// Enter with nothing to apply says how to change it, on both rows.
+void test_enter_without_a_change_gives_the_how_to()
+{
+    MenuModel m;
+    moveTo(m, MenuItem::Cpu);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("CPU is already 6809: <- -> then Enter") >= 0);
+    m.setCpu6309(true);
+    m.key(MenuKey::Enter, true);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("CPU is already 6309: <- -> then Enter") >= 0);
+    m.key(MenuKey::Up, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Memory is already 512K: <- -> then Enter") >= 0);
+    TEST_ASSERT_EQUAL_size_t(40, trimmed(findRow("Memory is already 512K")).size());   // the whole of it fits
+    m.setRam2M(true);
+    m.key(MenuKey::Enter, true);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Memory is already 2M: <- -> then Enter") >= 0);
+}
+void test_cpu_reopened_shows_what_the_machine_has()
+{
+    MenuModel m;
+    moveTo(m, MenuItem::Cpu);
+    m.key(MenuKey::Right, true);    // stepped, never applied
+    m.setCpu6309(false);            // what menu.cpp does on open
+    TEST_ASSERT_FALSE(m.settings().cpu6309);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("CPU: 6809") >= 0);
+    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
+    m.setCpu6309(true);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("CPU: 6309") >= 0);
+    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+}
+// Both rows changed: one hard reset gives both, from either row, as the status says.
+void test_memory_and_cpu_pending_together_apply_together()
+{
+    MenuModel m;
+    moveTo(m, MenuItem::Memory);
+    m.key(MenuKey::Right, true);
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Right, true);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Memory: 2M  (Enter: hard reset)") >= 0);
+    TEST_ASSERT_TRUE(findRow("CPU: 6309  (Enter: hard reset)") >= 0);
+    TEST_ASSERT_TRUE(findRow("Enter resets the CoCo with 2M and 6309") >= 0);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Cpu);
+    TEST_ASSERT_TRUE(m.settings().ram2M);
+    TEST_ASSERT_TRUE(m.settings().cpu6309);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
+    m.key(MenuKey::Up, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);     // the Memory row's went too
+
+    // From the Memory row, with the CPU's waiting; undoing one leaves the other's status.
+    m.key(MenuKey::Left, true);
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Left, true);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Enter resets the CoCo with 512K and 6809") >= 0);
+    m.key(MenuKey::Up, true);
+    m.key(MenuKey::Right, true);    // Memory back to what it has
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Enter resets the CoCo with 6809") >= 0);
+    m.key(MenuKey::Left, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Memory);
+    TEST_ASSERT_FALSE(m.settings().ram2M);
+    TEST_ASSERT_FALSE(m.settings().cpu6309);
+    // Enter on a row with no change of its own doesn't apply the other's.
+    m.key(MenuKey::Right, true);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Memory: 2M  (Enter: hard reset)") >= 0);
+}
+// F12 and Ctrl+F12, the menu's resets: hard wins in either order, and none is lost.
+void test_reset_requests_hard_wins_over_soft()
+{
+    std::atomic<int> r{kResetNone};
+    menuRequestReset(r, kResetSoft);
+    TEST_ASSERT_EQUAL_INT(kResetSoft, r.load());
+    menuRequestReset(r, kResetHard);
+    TEST_ASSERT_EQUAL_INT(kResetHard, r.load());
+    menuRequestReset(r, kResetSoft);    // an F12 after a size or CPU change's hard reset
+    TEST_ASSERT_EQUAL_INT(kResetHard, r.load());
+    menuRequestReset(r, kResetHard);
+    TEST_ASSERT_EQUAL_INT(kResetHard, r.load());
+    r.store(kResetNone);                // emuTask took it
+    menuRequestReset(r, kResetSoft);
+    menuRequestReset(r, kResetSoft);
+    TEST_ASSERT_EQUAL_INT(kResetSoft, r.load());
+}
 void test_resets_ask_for_themselves()
 {
     MenuModel m;
@@ -1089,6 +1231,13 @@ int main(int, char**)
     RUN_TEST(test_memory_enter_applies_a_change_once);
     RUN_TEST(test_memory_enter_without_a_change_does_not_reset);
     RUN_TEST(test_memory_reopened_shows_what_the_machine_has);
+    RUN_TEST(test_cpu_row_sits_under_memory_and_starts_at_6809);
+    RUN_TEST(test_cpu_steps_without_resetting);
+    RUN_TEST(test_cpu_enter_applies_a_change_once);
+    RUN_TEST(test_enter_without_a_change_gives_the_how_to);
+    RUN_TEST(test_cpu_reopened_shows_what_the_machine_has);
+    RUN_TEST(test_memory_and_cpu_pending_together_apply_together);
+    RUN_TEST(test_reset_requests_hard_wins_over_soft);
     RUN_TEST(test_resets_ask_for_themselves);
     RUN_TEST(test_function_keys_work_from_any_screen);
     RUN_TEST(test_status_line_shows_one_line_and_clears_on_a_key);

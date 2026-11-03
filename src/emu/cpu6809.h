@@ -14,13 +14,14 @@
 // only the 6309 does runs in ext6309(), reached through the ext_ pointer:
 // - from the opcode slots that are undocumented or undefined on the 6809, and
 //   eaIdx()'s undefined or undocumented post-byte slots (a test of mode_);
-// - where native mode stacks E and F: interrupt entry (service(), already the
-//   slow path), SWI/SWI2/SWI3, RTI with E set, CWAI (a test of mode_ == 2 on
-//   instructions of 15 cycles or more);
-// - EXG/TFR ($1E/$1F), the one common opcode with a test: the 6309's register
-//   map differs (8-bit registers read as r:r and A/DP/E take the high byte,
-//   codes 6/7/C-F are W/V/0/E/F). A table-driven map in the interpreter cost
-//   ~700 bytes of IRAM; the test costs 6 bytes and a load and branch.
+// - a test of the model in five places in documented 6809 code:
+//   - EXG/TFR ($1E/$1F): the 6309's register map differs (8-bit registers read
+//     as r:r and A/DP/E take the high byte, codes 6/7/C-F are W/V/0/E/F). A
+//     table-driven map in the interpreter cost ~700 bytes of IRAM; the test
+//     costs 6 bytes and a load and branch;
+//   - where native mode stacks E and F (a test of mode_ == 2 on instructions
+//     of 15 cycles or more): SWI/SWI2/SWI3, RTI with E set, CWAI, and interrupt
+//     entry (service(), already the slow path).
 //
 // IRAM placement: GCC 8 (xtensa-esp32) silently ignores section attributes
 // (IRAM_ATTR) on template member functions, so EMU_HOT on run() has no effect
@@ -755,10 +756,12 @@ private:
             r.d = (r.w & 0x8000) ? 0xFFFF : 0x0000;
             r.cc = uint8_t((r.cc & ~(CC_N | CC_Z)) | ((r.d >> 12) & CC_N) | ((r.d | r.w) ? 0 : CC_Z));
             return c;
-        case 0xCD:                                                                   // LDQ #
-            r.setQ(uint32_t(fetch16()) << 16 | fetch16());
+        case 0xCD: {                                                                 // LDQ #
+            const uint32_t hi = fetch16();       // its own statement: in one expression the order is unspecified
+            r.setQ(hi << 16 | fetch16());
             flagsQ();
             return c;
+        }
         case 0x1E: case 0x1F: {                                                      // EXG / TFR
             const uint8_t pb = fetch();
             const int r1 = pb >> 4, r2 = pb & 0x0F;

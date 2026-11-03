@@ -42,6 +42,7 @@ void setUp()
 {
     for (int i = 0; i < 256; i++) g_m.attachRam(i, g_blocks[i]);
     g_m.setRamBlocks(64);
+    g_m.setCpuModel(CpuModel::MC6809);
     memset(g_rom, 0x12, sizeof g_rom);          // NOP
     memset(g_cart, 0x12, sizeof g_cart);
     put(0x0000, {0x20, 0xFE});                  // BRA *
@@ -1195,6 +1196,76 @@ void test_basic_ram_check_says_2m()
     TEST_ASSERT_EQUAL_HEX8(0x00, g_blocks[0x00][0]);
 }
 
+// --- MC6809 or HD6309 ----------------------------------------------------------
+
+void test_cpu_model_changes_only_at_a_hard_reset()
+{
+    TEST_ASSERT_TRUE(g_m.cpu.model() == CpuModel::MC6809);
+    g_m.setCpuModel(CpuModel::HD6309);
+    TEST_ASSERT_TRUE(g_m.cpu.model() == CpuModel::MC6809);
+    g_m.reset(false);
+    TEST_ASSERT_TRUE(g_m.cpu.model() == CpuModel::MC6809);
+    g_m.reset(true);
+    TEST_ASSERT_TRUE(g_m.cpu.model() == CpuModel::HD6309);
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.cpu.r.md);             // emulation mode
+    g_m.cpu.r.md = 0x01;                                    // as LDMD #1 would leave it
+    g_m.cpu.syncMode();
+    g_m.setCpuModel(CpuModel::MC6809);
+    g_m.reset(false);                                       // keeps the 6309, back to emulation mode
+    TEST_ASSERT_TRUE(g_m.cpu.model() == CpuModel::HD6309);
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.cpu.r.md);
+    g_m.reset(true);
+    TEST_ASSERT_TRUE(g_m.cpu.model() == CpuModel::MC6809);
+}
+
+void test_dir_on_blank_disk_on_the_6309()
+{
+    g_m.setCpuModel(CpuModel::HD6309);
+    BlankDiskRig r;
+    bootDiskBasic();
+    TEST_ASSERT_TRUE(g_m.cpu.model() == CpuModel::HD6309);
+    runLine("DSKINI0");
+    assertNoBasicError();
+    runLine("DIR");
+    assertNoBasicError();
+    runLine("PRINT FREE(0)");
+    assertNoBasicError();
+    TEST_ASSERT_TRUE_MESSAGE(screenAll().find(" 68") != std::string::npos, screenAll().c_str());
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.cpu.r.md);             // BASIC never leaves emulation mode
+}
+
+// The board's detect check, typed as the person will. LDD #0, then $10 $43: COMD on the
+// 6309; on the 6809 the $10 is skipped and $43 is COMA (MAME m6809.lst DISPATCH10's
+// default). B, stored at 483, is then $FF on a 6309 and 0 on a 6809. STB $01E3, RTS.
+// In the cassette buffer (474 = $01DA), which nothing here uses.
+static const char* const kDetect[] = {
+    "10 DATA204,0,0,16,67,247,1,227,57\n",
+    "20 FORI=474TO482:READA:POKEI,A:NEXT:EXEC474\n",
+    "30 IFPEEK(483)THENPRINT\"6309\"ELSEPRINT\"6809\"\n",
+};
+
+static std::string runDetect()
+{
+    bootBasic();
+    for (const char* line : kDetect) typeText(line);
+    runLine("RUN");
+    assertNoBasicError();
+    return screenAll();
+}
+
+void test_detect_program_says_6809()
+{
+    const std::string all = runDetect();
+    TEST_ASSERT_TRUE_MESSAGE(all.find("\n6809\nOK\n") != std::string::npos, all.c_str());
+}
+
+void test_detect_program_says_6309()
+{
+    g_m.setCpuModel(CpuModel::HD6309);
+    const std::string all = runDetect();
+    TEST_ASSERT_TRUE_MESSAGE(all.find("\n6309\nOK\n") != std::string::npos, all.c_str());
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -1246,5 +1317,9 @@ int main(int, char**)
     RUN_TEST(test_2m_frame_records_the_ff9b_bank);
     RUN_TEST(test_basic_ram_check_says_512k);
     RUN_TEST(test_basic_ram_check_says_2m);
+    RUN_TEST(test_cpu_model_changes_only_at_a_hard_reset);
+    RUN_TEST(test_dir_on_blank_disk_on_the_6309);
+    RUN_TEST(test_detect_program_says_6809);
+    RUN_TEST(test_detect_program_says_6309);
     return UNITY_END();
 }

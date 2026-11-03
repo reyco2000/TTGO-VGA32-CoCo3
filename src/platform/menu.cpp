@@ -67,7 +67,7 @@ void close()
 void reset(int kind)
 {
     // Takes effect on the machine's next frame, which is the resume.
-    g_resetRequest.store(kind, std::memory_order_release);
+    menuRequestReset(g_resetRequest, kind);
     close();
 }
 
@@ -204,6 +204,7 @@ void menuOpen()
     perfOverlaySuspend(true);
     s_model.setPerfOn(perfOverlayOn());
     s_model.setRam2M(g_ramBlocks.load(std::memory_order_relaxed) == kMaxBlockCount);
+    s_model.setCpu6309(g_cpuModel.load(std::memory_order_relaxed) == CpuModel::HD6309);
     s_model.setStatus("");
     show();
     vgaSetOverlay(s_cells, true);
@@ -263,9 +264,12 @@ void menuKey(MenuKey key, bool first)
         setArtifactMode(set.artifact);
         break;
     case MenuAct::Memory:
-        // Only the size: emuTask, on core 1, gives it to the machine at the hard reset.
+    case MenuAct::Cpu:
+        // Both rows' choices, whichever row it was: emuTask, on core 1, gives them to the
+        // machine at the hard reset, and the reset request's release store publishes them.
         g_ramBlocks.store(set.ram2M ? kMaxBlockCount : kBlockCount, std::memory_order_relaxed);
-        Serial.printf("menu: memory %s, hard reset\n", set.ram2M ? "2M" : "512K");
+        g_cpuModel.store(set.cpu6309 ? CpuModel::HD6309 : CpuModel::MC6809, std::memory_order_relaxed);
+        Serial.printf("menu: memory %s, CPU %s, hard reset\n", set.ram2M ? "2M" : "512K", set.cpu6309 ? "6309" : "6809");
         reset(kResetHard);
         return;
     case MenuAct::Perf:

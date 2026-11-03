@@ -13,6 +13,7 @@ using namespace emu;
 std::atomic<bool> g_pauseRequest{false}, g_paused{false};
 std::atomic<int> g_resetRequest{kResetNone};
 std::atomic<uint32_t> g_ramBlocks{kBlockCount};
+std::atomic<CpuModel> g_cpuModel{CpuModel::MC6809};
 
 namespace {
 
@@ -28,11 +29,14 @@ constexpr UBaseType_t kSysPriority = 1, kEmuPriority = configMAX_PRIORITIES - 1;
 // Core 1 times each reset, core 0 logs it: a hard reset clears the RAM in one go, and
 // 2 MB of it, mostly PSRAM, is the longest frame there is.
 std::atomic<uint32_t> s_resetUs{0}, s_resetBlocks{0};
+std::atomic<bool> s_reset6309{false};
 
 void printReset()
 {
     const uint32_t blocks = s_resetBlocks.exchange(0, std::memory_order_acquire);
-    if (blocks) Serial.printf("reset: %uK RAM, %u us\n", unsigned(blocks * 8), unsigned(s_resetUs.load(std::memory_order_relaxed)));
+    if (blocks)
+        Serial.printf("reset: %uK RAM, %s, %u us\n", unsigned(blocks * 8), s_reset6309.load(std::memory_order_relaxed) ? "6309" : "6809",
+                      unsigned(s_resetUs.load(std::memory_order_relaxed)));
 }
 
 #ifdef VGA_STATS
@@ -117,7 +121,9 @@ void sysTask(void*)
     diskBegin(g_machine);
     const int64_t r0 = esp_timer_get_time();
     g_machine.reset(true);
-    Serial.printf("reset: %uK RAM, %u us\n", unsigned(g_machine.mem.blockCount() * 8), unsigned(esp_timer_get_time() - r0));
+    const uint32_t resetUs = uint32_t(esp_timer_get_time() - r0);
+    Serial.printf("reset: %uK RAM, %s, %u us\n", unsigned(g_machine.mem.blockCount() * 8),
+                  g_machine.cpu.model() == CpuModel::HD6309 ? "6309" : "6809", unsigned(resetUs));
 
     // emuTask may never yield when behind, so core 1's idle task may starve. The
     // Arduino sdkconfig does not subscribe it, which reads as INVALID_ARG here;
@@ -192,12 +198,14 @@ void emuTask(void*)
         // Here and not on the core that asked: nothing else may touch the machine.
         if (g_resetRequest.load(std::memory_order_relaxed) != kResetNone) {
             const int request = g_resetRequest.exchange(kResetNone, std::memory_order_acquire);
-            // A new RAM size only comes with a hard reset, which clears it: 2 MB is one
-            // long frame, worked off as any backlog is.
+            // A new RAM size or CPU only comes with a hard reset, which clears the RAM:
+            // 2 MB is one long frame, worked off as any backlog is.
             g_machine.setRamBlocks(g_ramBlocks.load(std::memory_order_relaxed));
+            g_machine.setCpuModel(g_cpuModel.load(std::memory_order_relaxed));
             const int64_t r0 = esp_timer_get_time();
             g_machine.reset(request == kResetHard);
             s_resetUs.store(uint32_t(esp_timer_get_time() - r0), std::memory_order_relaxed);
+            s_reset6309.store(g_machine.cpu.model() == CpuModel::HD6309, std::memory_order_relaxed);
             s_resetBlocks.store(g_machine.mem.blockCount(), std::memory_order_release);
         }
         diskCore1Service();

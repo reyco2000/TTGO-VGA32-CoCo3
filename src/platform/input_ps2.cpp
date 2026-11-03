@@ -152,7 +152,7 @@ void handleKey(KeyFeed& feed, const fabgl::VirtualKeyItem& item)
         perfToggleOverlay();
         break;
     case fabgl::VK_F12:
-        g_resetRequest.store(item.CTRL ? kResetHard : kResetSoft, std::memory_order_release);
+        menuRequestReset(g_resetRequest, item.CTRL ? kResetHard : kResetSoft);
         break;
     default:
         break;

@@ -31,7 +31,7 @@ Coco3::Coco3() : gime(mem), cpu(*this)
     pia1.onPbWrite = onPia1Pb;
     pia1.onCb2 = onPia1Cb2;
     cpu.setCycleNoteHandler(onSoundNote, this);
-    cpu.setExt6309(runCoco3Cpu6309);   // the 6309 extension in IRAM too (the CPU stays a 6809 until Task 26)
+    cpu.setExt6309(runCoco3Cpu6309);   // the 6309 extension in IRAM too; setCpuModel() picks the model
 }
 
 void Coco3::attachRam(int block, uint8_t* p) { mem.attachBlock(block, p); }
@@ -51,6 +51,7 @@ void Coco3::reset(bool hard)
         // and clearing 2 MB, 1.9 MB of it PSRAM, already makes this the longest frame.
         mem.setBlockCount(ramBlocks_);
         for (uint32_t b = 0; b < mem.blockCount(); b++) memset(mem.blockPtr(b), 0x00, kBlockSize);
+        cpu.setModel(cpuModel_);        // cpu.reset() below applies it; a soft one re-applies the current model
     }
     gime.reset();
     pia0.reset();

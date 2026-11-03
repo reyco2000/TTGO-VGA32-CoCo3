@@ -31,9 +31,12 @@ public:
     // next hard reset, as a real upgrade is seen only from power-on; a soft reset
     // keeps the size the machine has. mem.blockCount() is that size.
     void setRamBlocks(uint32_t blocks) { ramBlocks_ = blocks; }
+    // MC6809 (power-on) or HD6309, the same way: taken at the next hard reset, which
+    // a CPU swap needs; a soft reset keeps the model. cpu.model() is the one running.
+    void setCpuModel(CpuModel m) { cpuModel_ = m; }
     // coco3: 0x8000 bytes. disk: 0x2000 bytes, or null for an empty slot.
     void loadRoms(const uint8_t* coco3, const uint8_t* disk);
-    void reset(bool hard);              // hard: takes setRamBlocks' size, clears that RAM to 0x00
+    void reset(bool hard);              // hard: takes setRamBlocks' size and setCpuModel's CPU, clears that RAM to 0x00
     EMU_HOT void runFrame();
 
     EMU_HOT uint8_t read(uint16_t a) { return a < 0xFE00 ? mem.read(a) : readHigh(a); }
@@ -80,6 +83,7 @@ private:
     static void onPia1Cb2(void* self, bool level);
 
     uint32_t ramBlocks_ = kBlockCount;  // for the next hard reset
+    CpuModel cpuModel_ = CpuModel::MC6809;  // likewise
     int32_t accum_ = 0;                 // 16.16 cycles owed to the CPU
     uint8_t dac_ = 0;                   // 6 bits
     uint8_t muxAddr_ = 0;               // bit0 SEL1 (PIA0 CA2), bit1 SEL2 (PIA0 CB2)

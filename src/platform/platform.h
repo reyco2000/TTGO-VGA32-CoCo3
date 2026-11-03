@@ -20,14 +20,16 @@ extern emu::Coco3 g_machine;
 // g_paused still reads true until emuTask has resumed, so it would not yet
 // acknowledge the new request.
 extern std::atomic<bool> g_pauseRequest, g_paused;
-// Any core: emuTask resets the machine before its next frame. The later of two
-// requests in the same frame wins.
-enum : int { kResetNone = 0, kResetSoft = 1, kResetHard = 2 };
+// Any core: emuTask resets the machine before its next frame. Ask with
+// menuRequestReset() (menu_logic.h, with kResetNone/Soft/Hard): of two requests in
+// the same frame, a hard one wins.
 extern std::atomic<int> g_resetRequest;
 // The RAM size, kBlockCount (512K) or kMaxBlockCount (2 MB), that emuTask gives the
 // machine at its next hard reset. Store it before the reset request: that store's
 // release publishes it. Power-on 512K, and not kept anywhere across a power cycle.
 extern std::atomic<uint32_t> g_ramBlocks;
+// The same for the CPU, emu::CpuModel::MC6809 (power-on) or HD6309. Never saved.
+extern std::atomic<emu::CpuModel> g_cpuModel;
 void emuTask(void*);
 
 // --- task_pin.cpp -----------------------------------------------------------

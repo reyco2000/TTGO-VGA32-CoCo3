@@ -6,6 +6,7 @@
 #include <dirent.h>
 #include <strings.h>
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -173,6 +174,19 @@ private:
     bool up_ = false, full_ = false;
 };
 
+// What a reset request asks for, in order: a request never lowers one already waiting.
+enum : int { kResetNone = 0, kResetSoft = 1, kResetHard = 2 };
+
+// Any core, for emuTask's next frame. A hard reset is what applies a new RAM size or CPU,
+// so it wins over a soft one in the same frame (an F12 then can't drop the change), and a
+// soft one never undoes it. Always a release read-modify-write, even when the request is
+// already as high: what was stored before it (g_ramBlocks, g_cpuModel) is published by it.
+inline void menuRequestReset(std::atomic<int>& request, int kind)
+{
+    int now = request.load(std::memory_order_relaxed);
+    while (!request.compare_exchange_weak(now, std::max(now, kind), std::memory_order_release, std::memory_order_relaxed)) {}
+}
+
 // NEW000.dsk, NEW001.dsk... the first that exists(name) says isn't there yet.
 template<class Exists>
 bool menuBlankName(Exists exists, char name[16])
@@ -188,17 +202,20 @@ enum class MenuKey : uint8_t { None, Up, Down, PageUp, PageDown, Home, End, Left
 
 // In the order on the screen.
 enum class MenuItem : uint8_t { Drive0, Drive1, Eject0, Eject1, NewBlank, Joystick, Keyboard, Monitor, Artifact,
-                                Memory, SoftReset, HardReset, Perf, Count };
+                                Memory, Cpu, SoftReset, HardReset, Perf, Count };
 
 // What a key leaves for the caller to do. settings() already shows the new state.
-// Memory: give the machine settings().ram2M's size, with a hard reset.
+// Memory and Cpu, from Enter on either row: give the machine settings().ram2M's size and
+// settings().cpu6309's CPU, both, with one hard reset. Enter on a row with a change applies
+// the other row's waiting change too, as the reset would otherwise drop it unseen.
 enum class MenuAct : uint8_t { None, Close, ListDisks, ReadFolder, CloseList, Mount, Eject, NewBlank, Joystick, Keyboard, Monitor,
-                               Artifact, Memory, Perf, SoftReset, HardReset };
+                               Artifact, Memory, Cpu, Perf, SoftReset, HardReset };
 
 struct MenuSettings {
     bool joyLeft = false, positional = false, composite = false, perfOn = false;
     uint8_t artifact = 0;       // 0 off, 1 A, 2 B: as setArtifactMode
     bool ram2M = false;         // the Memory row: 2 MB, or 512K
+    bool cpu6309 = false;       // the CPU row: HD6309, or MC6809
 };
 
 class MenuModel {
@@ -272,6 +289,8 @@ public:
     // Memory row shows it until stepped; a step that isn't applied with Enter is
     // forgotten the next time this is called (menu.cpp: on every open).
     void setRam2M(bool on) { settings_.ram2M = ram2MApplied_ = on; }
+    // The same for the CPU row: the model the machine has, or will have.
+    void setCpu6309(bool on) { settings_.cpu6309 = cpu6309Applied_ = on; }
 
     // name null or empty: nothing in the drive.
     void setDrive(int d, const char* name)
@@ -348,13 +367,20 @@ private:
         case MenuItem::SoftReset: return MenuAct::SoftReset;
         case MenuItem::HardReset: return MenuAct::HardReset;
         case MenuItem::Memory:
-            // Enter applies; the arrows only choose. Nothing to apply, nothing reset.
+            // Enter applies; the arrows only choose. Nothing to apply, nothing reset: say how.
             if (settings_.ram2M == ram2MApplied_) {
-                setStatus(ram2MApplied_ ? "Memory is already 2M" : "Memory is already 512K");
+                setStatus(ram2MApplied_ ? "Memory is already 2M: <- -> then Enter" : "Memory is already 512K: <- -> then Enter");
                 return MenuAct::None;
             }
-            ram2MApplied_ = settings_.ram2M;
+            applyMachine();
             return MenuAct::Memory;
+        case MenuItem::Cpu:
+            if (settings_.cpu6309 == cpu6309Applied_) {
+                setStatus(cpu6309Applied_ ? "CPU is already 6309: <- -> then Enter" : "CPU is already 6809: <- -> then Enter");
+                return MenuAct::None;
+            }
+            applyMachine();
+            return MenuAct::Cpu;
         default:
             return step(item, forward);
         }
@@ -383,7 +409,11 @@ private:
             return MenuAct::Artifact;
         case MenuItem::Memory:
             settings_.ram2M = !settings_.ram2M;
-            if (settings_.ram2M != ram2MApplied_) setStatus(settings_.ram2M ? "Enter resets the CoCo with 2M" : "Enter resets the CoCo with 512K");
+            machineStatus();
+            return MenuAct::None;
+        case MenuItem::Cpu:
+            settings_.cpu6309 = !settings_.cpu6309;
+            machineStatus();
             return MenuAct::None;
         case MenuItem::Perf:
             settings_.perfOn = !settings_.perfOn;
@@ -391,6 +421,22 @@ private:
         default:
             return MenuAct::None;
         }
+    }
+
+    // Memory and CPU: what Enter would give the machine, every change waiting on either row.
+    void machineStatus()
+    {
+        const bool ram = settings_.ram2M != ram2MApplied_, cpu = settings_.cpu6309 != cpu6309Applied_;
+        if (!ram && !cpu) return;
+        char t[kMenuCols + 1];
+        snprintf(t, sizeof t, "Enter resets the CoCo with %s%s%s", ram ? (settings_.ram2M ? "2M" : "512K") : "",
+                 ram && cpu ? " and " : "", cpu ? (settings_.cpu6309 ? "6309" : "6809") : "");
+        setStatus(t);
+    }
+    void applyMachine()
+    {
+        ram2MApplied_ = settings_.ram2M;
+        cpu6309Applied_ = settings_.cpu6309;
     }
 
     MenuAct listKey(MenuKey k)
@@ -489,6 +535,10 @@ private:
             join(t, "Memory: ", settings_.ram2M == ram2MApplied_ ? (settings_.ram2M ? "2M" : "512K")
                                 : settings_.ram2M ? "2M  (Enter: hard reset)" : "512K  (Enter: hard reset)");
             break;
+        case MenuItem::Cpu:
+            join(t, "CPU: ", settings_.cpu6309 == cpu6309Applied_ ? (settings_.cpu6309 ? "6309" : "6809")
+                             : settings_.cpu6309 ? "6309  (Enter: hard reset)" : "6809  (Enter: hard reset)");
+            break;
         case MenuItem::SoftReset: strcpy(t, "Soft reset"); break;
         case MenuItem::HardReset: strcpy(t, "Hard reset"); break;
         case MenuItem::Perf:     join(t, "Perf overlay: ", settings_.perfOn ? "On" : "Off"); break;
@@ -545,6 +595,7 @@ private:
     int cursor_ = 0, drive_ = 0, blankDrive_ = 0;
     bool inList_ = false;
     bool ram2MApplied_ = false;            // what the machine has: settings_.ram2M is the row's choice
+    bool cpu6309Applied_ = false;          // and the same for settings_.cpu6309
     int listCursor_ = 0, listTop_ = 0;
     char folder_[kMenuPathSize] = "/coco/";
     char cameFrom_[kMenuPathSize] = {};    // a name in the new folder to put the cursor on
