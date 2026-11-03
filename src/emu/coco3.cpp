@@ -7,6 +7,7 @@
 namespace emu {
 
 EMU_CPU6809_RUNNER(runCoco3Cpu, Coco3)
+EMU_CPU6309_EXT(runCoco3Cpu6309, Coco3)
 
 namespace {
 // MAME mc6847.cpp / gime.cpp: FS falls on line 25+192+26+1 and rises one line
@@ -30,6 +31,7 @@ Coco3::Coco3() : gime(mem), cpu(*this)
     pia1.onPbWrite = onPia1Pb;
     pia1.onCb2 = onPia1Cb2;
     cpu.setCycleNoteHandler(onSoundNote, this);
+    cpu.setExt6309(runCoco3Cpu6309);   // the 6309 extension in IRAM too (the CPU stays a 6809 until Task 26)
 }
 
 void Coco3::attachRam(int block, uint8_t* p) { mem.attachBlock(block, p); }

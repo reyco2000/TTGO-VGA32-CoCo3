@@ -96,7 +96,8 @@ private:
     bool    fdcHalt_ = false;
 };
 
-// The interpreter's IRAM entry point (see the note at the top of cpu6809.h).
+// The interpreter's IRAM entry points (see the notes in cpu6809.h).
 int runCoco3Cpu(Cpu6809<Coco3>& cpu, int cycles);
+int runCoco3Cpu6309(Cpu6809<Coco3>& cpu, int kind, int op, int c, uint16_t ea, int left);
 
 } // namespace emu
