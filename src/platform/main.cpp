@@ -5,6 +5,7 @@
 #include "esp_system.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
+#include "emu/clear_pacer.h"
 #include "emu/keymap.h"
 #include "platform/platform.h"
 
@@ -198,9 +199,9 @@ void emuTask(void*)
         // Here and not on the core that asked: nothing else may touch the machine.
         if (g_resetRequest.load(std::memory_order_relaxed) != kResetNone) {
             const int request = g_resetRequest.exchange(kResetNone, std::memory_order_acquire);
-            // A new RAM size or CPU only comes with a hard reset, which clears the RAM a
-            // little each emulated line with the CPU held: one 2 MB memset here starved the
-            // VGA interrupt of PSRAM (Task 27). 2 MB takes about a second.
+            // A new RAM size or CPU only comes with a hard reset, which clears the RAM in
+            // this task's slack, paced (ClearPacer), with the CPU held: one 2 MB memset here
+            // starved the VGA interrupt of PSRAM (Task 27). 2 MB takes about 0.6 s.
             g_machine.setRamBlocks(g_ramBlocks.load(std::memory_order_relaxed));
             g_machine.setCpuModel(g_cpuModel.load(std::memory_order_relaxed));
             const int64_t r0 = esp_timer_get_time();
@@ -233,8 +234,15 @@ void emuTask(void*)
             start = t1;
             n = 0;
         }
-        if (remain > 2 * kTickUs) vTaskDelay(TickType_t(remain / kTickUs - 1));   // lets core 1's idle task run
-        int64_t t2 = esp_timer_get_time();
+        int64_t t2;
+        if (g_machine.clearRemaining()) {
+            // The slack is the clear's, in chunks with gaps; no sleep until it's done.
+            static ClearPacer pacer;
+            t2 = pacer.run(g_machine, next, [] { return int64_t(esp_timer_get_time()); });
+        } else {
+            if (remain > 2 * kTickUs) vTaskDelay(TickType_t(remain / kTickUs - 1));   // lets core 1's idle task run
+            t2 = esp_timer_get_time();
+        }
         while (t2 < next) t2 = esp_timer_get_time();
 
         perfFrame(uint32_t(t1 - t0), uint32_t(t2 - t1), g_machine.cpuCyclesLastFrame);

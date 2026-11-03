@@ -28,8 +28,13 @@ MAME does the whole command inside the `$FF83` write. Here the sector goes to th
 on core 0, as a floppy's does, and the CPU is held until it is done and copied: emulated time,
 video and sound go on meanwhile, so a command takes some milliseconds of emulated time
 (a cache hit a few emulated lines). The instruction after the write sees the final status, as
-in MAME. A reset in the middle of a command lets the CPU go at once; the read's bytes are
-not copied.
+in MAME. A reset or a remount in the middle of a command lets the CPU go at once; the read's
+bytes are not copied, and a remounted drive keeps its `$FF`.
+
+A write may grow the file by 64 MB past its end at most; further out it fails with `$05`.
+MAME grows it to any LRN, but here the zeros are written by the disk task on core 0, and a
+wild LRN would keep it busy for minutes with every other disk waiting. A file can't pass
+4 GB (FAT) either way.
 
 Sectors go through the disk task's write-through cache, shared with the floppies (eight
 entries, drives 4 and 5 keyed by LRN). The image is never loaded whole. Writes reach the

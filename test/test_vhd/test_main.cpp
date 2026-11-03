@@ -402,21 +402,113 @@ void test_reset_during_a_command_drops_the_hold_and_copies_nothing()
     TEST_ASSERT_EQUAL_HEX8(kVhdOk, v.status(1));        // what the dropped one found
 }
 
-void test_reset_with_a_command_in_flight_then_nothing_else()
+// A remount drops the unit's held command: its answer, landing later, copies nothing and
+// leaves the remount's $FF. The other unit's command is not touched.
+void test_remount_drops_a_held_command_of_that_unit_only()
 {
     Vhd v(g_port);
     v.setBus(busRead, busWrite, nullptr);
     v.setMounted(0, true);
-    g_port.delay = 2;
-    setBuffer(v, 0x2000);
+    v.setMounted(1, true);
+    g_port.delay = 3;
+    setLrn(v, 5);
+    setBuffer(v, 0x3000);
     v.write(3, kVhdRead);
-    v.reset();
-    for (int i = 0; i < 5; i++) v.tick();               // ticks go on: the answer is taken
+    v.setMounted(1, true);                              // the other unit: nothing changes
+    TEST_ASSERT_TRUE(v.busy());
+    v.setMounted(0, true);                              // remounted under the command
+    TEST_ASSERT_FALSE(v.busy());
+    TEST_ASSERT_EQUAL_HEX8(kVhdPowerOn, v.status(0));
+    for (int i = 0; i < 10; i++) v.tick();
     TEST_ASSERT_FALSE(g_port.pending);
-    TEST_ASSERT_EQUAL_HEX8(0xEE, g_mem[0x2000]);
+    TEST_ASSERT_EQUAL_HEX8(kVhdPowerOn, v.status(0));   // not the dropped answer's $00
+    TEST_ASSERT_EQUAL_HEX8(0xEE, g_mem[0x3000]);
+    TEST_ASSERT_EQUAL_HEX32(0, v.lrn(0));
+
+    // Ejected under a command that was refused and not yet sent: just dropped.
+    g_port.refuse = 5;
     v.write(3, kVhdRead);
+    TEST_ASSERT_TRUE(v.busy());
+    v.setMounted(0, false);
+    TEST_ASSERT_FALSE(v.busy());
+    for (int i = 0; i < 10; i++) v.tick();
+    TEST_ASSERT_EQUAL(1, g_port.submits);
+}
+
+// The command is taken as written: LRN and buffer can't move under it.
+void test_a_held_command_keeps_its_lrn_and_buffer()
+{
+    Vhd v(g_port);
+    v.setBus(busRead, busWrite, nullptr);
+    v.setMounted(1, true);
+    v.write(6, 1);
+    g_port.refuse = 2;
+    setLrn(v, 4);
+    setBuffer(v, 0x4400);
+    v.write(3, kVhdRead);
+    v.setMounted(0, true);                              // the other unit's registers reset
     runUntilIdle(v);
-    TEST_ASSERT_EQUAL_UINT8_ARRAY(&g_port.files[0].d[0], &g_mem[0x2000], 256);
+    TEST_ASSERT_EQUAL_HEX32(4, g_port.last.lrn);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(&g_port.files[1].d[4 * 256], &g_mem[0x4400], 256);
+}
+
+// A refused submit is tried again each line, but the sector is read from the bus once.
+static int g_reads;
+static uint8_t countingRead(void*, uint16_t a)
+{
+    g_reads++;
+    return g_mem[a];
+}
+void test_a_write_reads_its_buffer_once_however_often_it_is_refused()
+{
+    Vhd v(g_port);
+    v.setBus(countingRead, busWrite, nullptr);
+    v.setMounted(0, true);
+    g_port.refuse = 4;
+    g_reads = 0;
+    for (int i = 0; i < 256; i++) g_mem[0xFF00 + i] = uint8_t(i);
+    setBuffer(v, 0xFF00);
+    setLrn(v, 1);
+    v.write(3, kVhdWrite);
+    runUntilIdle(v);
+    TEST_ASSERT_EQUAL(256, g_reads);
+    TEST_ASSERT_EQUAL_HEX8(kVhdOk, v.read(3));
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(&g_mem[0xFF00], &g_port.files[0].d[256], 256);
+}
+
+// Growth past the end is capped: further than kVhdMaxGrowth is $05 and the file stays.
+struct SizeOnly : DiskBackend {
+    uint32_t sz = 512, wroteAt = UINT32_MAX;
+    uint32_t size() const override { return sz; }
+    bool readAt(uint32_t, uint8_t*, uint32_t) override { return false; }
+    bool writeAt(uint32_t off, const uint8_t*, uint32_t n) override
+    {
+        wroteAt = off;
+        if (off + n > sz) sz = off + n;
+        return true;
+    }
+    bool readOnly() const override { return false; }
+};
+void test_growth_past_64mb_beyond_the_end_is_refused()
+{
+    uint8_t buf[256] = {};
+    SizeOnly f;
+    const uint32_t edge = (512 + kVhdMaxGrowth) / 256;  // starts exactly 64 MB past the end
+    TEST_ASSERT_FALSE(vhdWriteSector(f, edge + 1, buf));
+    TEST_ASSERT_EQUAL_UINT32(UINT32_MAX, f.wroteAt);
+    TEST_ASSERT_TRUE(vhdWriteSector(f, edge, buf));
+    TEST_ASSERT_EQUAL_UINT32(edge * 256, f.wroteAt);
+    TEST_ASSERT_FALSE(vhdWriteSector(f, 0xFFFFFF, buf)); // past 4 GB
+
+    Vhd v(g_port);
+    v.setBus(busRead, busWrite, nullptr);
+    v.setMounted(0, true);
+    g_port.files[0].d.assign(512, 0x11);
+    setLrn(v, 0x800000);                                // 2 GB in
+    v.write(3, kVhdWrite);
+    runUntilIdle(v);
+    TEST_ASSERT_EQUAL_HEX8(kVhdDenied, v.read(3));
+    TEST_ASSERT_EQUAL(512, g_port.files[0].d.size());
 }
 
 // --- in the machine ----------------------------------------------------------
@@ -598,6 +690,55 @@ void test_machine_reset_during_a_command_lets_the_cpu_run()
     TEST_ASSERT_EQUAL_HEX16(0x8003, g_m.cpu.r.pc);
 }
 
+// Reset under a command: the CPU goes, and the answer, with nothing held to poll it, is
+// taken between frames, so the port is free and the next command goes straight out.
+void test_machine_collects_a_dropped_answer_between_frames()
+{
+    romReset();
+    Vhd v(g_port);
+    boot(&v);
+    v.setMounted(0, true);
+    g_port.delay = 2;                                   // polls: one a frame from here
+    g_m.write(0xFF84, 0x20);
+    g_m.write(0xFF83, kVhdRead);
+    TEST_ASSERT_TRUE(v.busy());
+    g_m.reset(false);
+    for (int f = 0; f < 2; f++) {
+        g_m.runFrame();
+        TEST_ASSERT_TRUE(g_port.pending);
+    }
+    g_m.runFrame();
+    TEST_ASSERT_FALSE(g_port.pending);
+    TEST_ASSERT_FALSE(v.ioBusy());
+    TEST_ASSERT_EQUAL_HEX8(kVhdOk, v.status(0));        // what the dropped read found
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_blocks[0x39][0]);    // and nothing copied
+    g_m.write(0xFF83, kVhdRead);
+    TEST_ASSERT_EQUAL(2, g_port.submits);
+    g_m.runFrame();
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(&g_port.files[0].d[0], &g_blocks[0x39][0], 256);
+}
+
+// A remount between frames (diskCore1Service) under a held command: the CPU goes on,
+// the answer is taken, the unit says $FF.
+void test_machine_remount_under_a_held_command()
+{
+    romReset();
+    put(0x0000, {0x7F, 0xFF, 0x83, 0x7C, 0x04, 0x00, 0x20, 0xFE});   // CLR $FF83 ; INC $0400 ; BRA *
+    Vhd v(g_port);
+    boot(&v);
+    v.setMounted(0, true);
+    g_port.delay = 300;                                 // polls: one a line while held
+    g_m.runFrame();
+    TEST_ASSERT_TRUE(v.busy());
+    TEST_ASSERT_EQUAL_HEX8(0, g_blocks[0x38][0x400]);
+    v.setMounted(0, true);
+    g_m.runFrame();
+    TEST_ASSERT_EQUAL_HEX8(1, g_blocks[0x38][0x400]);
+    for (int f = 0; f < 40 && g_port.pending; f++) g_m.runFrame();
+    TEST_ASSERT_FALSE(g_port.pending);
+    TEST_ASSERT_EQUAL_HEX8(kVhdPowerOn, v.status(0));
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -617,7 +758,10 @@ int main()
     RUN_TEST(test_registers_ignore_writes_while_busy);
     RUN_TEST(test_refused_submit_is_tried_again);
     RUN_TEST(test_reset_during_a_command_drops_the_hold_and_copies_nothing);
-    RUN_TEST(test_reset_with_a_command_in_flight_then_nothing_else);
+    RUN_TEST(test_remount_drops_a_held_command_of_that_unit_only);
+    RUN_TEST(test_a_held_command_keeps_its_lrn_and_buffer);
+    RUN_TEST(test_a_write_reads_its_buffer_once_however_often_it_is_refused);
+    RUN_TEST(test_growth_past_64mb_beyond_the_end_is_refused);
     RUN_TEST(test_machine_decodes_ff80_to_ff86_as_mame);
     RUN_TEST(test_command_holds_the_cpu_until_done);
     RUN_TEST(test_buffer_through_the_mmu_in_a_high_block_512k);
@@ -625,5 +769,7 @@ int main()
     RUN_TEST(test_buffer_through_the_mmu_folds_at_512k);
     RUN_TEST(test_boots_a_program_from_a_vhd);
     RUN_TEST(test_machine_reset_during_a_command_lets_the_cpu_run);
+    RUN_TEST(test_machine_collects_a_dropped_answer_between_frames);
+    RUN_TEST(test_machine_remount_under_a_held_command);
     return UNITY_END();
 }

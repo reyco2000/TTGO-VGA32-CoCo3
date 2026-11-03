@@ -41,7 +41,10 @@ public:
 
 // The file side of coco_vhd_readwrite, for whoever serves the port. A read past the end
 // gives zeros, a last sector cut short is padded with them. A write past the end grows
-// the image, which needs a backend whose writeAt fills a gap with zeros (SdDiskBackend).
+// the image, which needs a backend whose writeAt fills a gap with zeros (SdDiskBackend),
+// but by kVhdMaxGrowth at most: a wild LRN would have the disk task writing zeros toward
+// 4 GB, minutes with every other disk request waiting. MAME has no limit.
+constexpr uint32_t kVhdMaxGrowth = 64u << 20;
 bool vhdReadSector(DiskBackend& file, uint32_t lrn, uint8_t* buf);
 bool vhdWriteSector(DiskBackend& file, uint32_t lrn, const uint8_t* buf);
 
@@ -64,7 +67,8 @@ public:
     // is gone). A new command waits for that answer.
     void reset();
     // MAME call_load: status $FF, LRN and buffer address 0. Unmounting changes no
-    // register: the next command finds nothing and says $02.
+    // register: the next command finds nothing and says $02. Either way a command of this
+    // unit still held is dropped as reset() drops one, and its answer changes nothing.
     void setMounted(int unit, bool on);
     bool mounted(int unit) const { return units_[unit].mounted; }
 
@@ -77,6 +81,8 @@ public:
     void write(uint8_t reg, uint8_t v);
 
     bool busy() const { return busy_; }
+    // A request is in flight: tick() takes its answer, held or not.
+    bool ioBusy() const { return ioBusy_; }
     // Once an emulated line while busy(): takes the port's answer and finishes the command.
     void tick();
 
@@ -91,6 +97,7 @@ private:
         uint16_t buffer = 0;
         uint8_t status = kVhdNoImage;   // device_start
         bool mounted = false;
+        uint8_t mounts = 0;             // counts setMounted: an answer from before one is stale
     };
 
     void command(uint8_t v);
@@ -107,8 +114,12 @@ private:
     bool submitted_ = false;            // and its request has gone to the port
     bool ioBusy_ = false;               // a request is in flight, buf_ is the port's
     bool ioDiscard_ = false;            // that request's command was dropped by a reset
-    uint8_t cmdUnit_ = 0, cmd_ = 0;     // the command holding the CPU
-    uint8_t ioUnit_ = 0, ioCmd_ = 0;    // the request in flight
+    bool staged_ = false;               // a write's sector is in buf_
+    // The command holding the CPU, as it was written: a remount can't change it.
+    uint8_t cmdUnit_ = 0, cmd_ = 0;
+    uint32_t cmdLrn_ = 0;
+    uint16_t cmdBuffer_ = 0;
+    uint8_t ioUnit_ = 0, ioCmd_ = 0, ioMounts_ = 0;   // the request in flight
     uint8_t buf_[256];
 };
 

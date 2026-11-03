@@ -8,6 +8,8 @@
 #include <initializer_list>
 #include <string>
 #include <vector>
+#include <algorithm>
+#include "emu/clear_pacer.h"
 #include "emu/coco3.h"
 #include "emu/jvc.h"
 #include "emu/wd1793.h"
@@ -1107,7 +1109,7 @@ void test_hard_reset_clears_the_active_size()
     }
 }
 
-// --- the hard reset's clear, spread over lines (Task 27: one 2 MB memset starved VGA) ---
+// --- the hard reset's clear, paced in real time (Task 27: one 2 MB memset starved VGA) ---
 
 static size_t countByte(uint32_t blocks, uint8_t v)
 {
@@ -1126,33 +1128,38 @@ static void spreadReset(uint32_t blocks)
     g_m.reset(true, Coco3::ClearMode::Spread);
 }
 
-void test_spread_clear_is_bounded_per_line()
+// Frames clear nothing themselves (held lines cost nothing, so a per-line bound would
+// still be one burst a frame); the CPU stays held, with the time going on.
+void test_spread_clear_holds_the_cpu_and_frames_clear_nothing()
 {
     spreadReset(64);
     const size_t total = 64 * 0x2000;
+    for (int f = 0; f < 3; f++) {
+        g_m.runFrame();
+        TEST_ASSERT_EQUAL_HEX16(0x8000, g_m.cpu.r.pc);
+        TEST_ASSERT_INT_WITHIN(6, 14901, int(g_m.cpuCyclesLastFrame));
+    }
     TEST_ASSERT_EQUAL_UINT32(total, g_m.clearRemaining());
-    TEST_ASSERT_EQUAL(total, countByte(64, 0xAA));      // nothing yet
-    g_m.runFrame();
-    const size_t frame = size_t(kLinesPerFrame) * Coco3::kClearBytesPerLine;
-    TEST_ASSERT_EQUAL(total - frame, countByte(64, 0xAA));
-    TEST_ASSERT_EQUAL_UINT32(total - frame, g_m.clearRemaining());
-    TEST_ASSERT_EQUAL_HEX16(0x8000, g_m.cpu.r.pc);      // not one instruction
-    TEST_ASSERT_INT_WITHIN(6, 14901, int(g_m.cpuCyclesLastFrame));  // the time still passes
+    TEST_ASSERT_EQUAL(total, countByte(64, 0xAA));
+    g_m.clearStep(1000);
+    TEST_ASSERT_EQUAL(total - 1000, countByte(64, 0xAA));
+    g_m.clearStep(0x2000 + 100);                        // across a block
+    TEST_ASSERT_EQUAL(total - 1000 - 0x2000 - 100, countByte(64, 0xAA));
+    TEST_ASSERT_EQUAL_UINT32(total - 1000 - 0x2000 - 100, g_m.clearRemaining());
 }
 
 static void clearCompletesBeforeTheFirstInstruction(uint32_t blocks)
 {
     spreadReset(blocks);
-    const size_t frame = size_t(kLinesPerFrame) * Coco3::kClearBytesPerLine;
-    const int frames = int((size_t(blocks) * 0x2000 + frame - 1) / frame);
-    for (int f = 1; f < frames; f++) {
+    while (g_m.clearRemaining()) {
+        g_m.clearStep(ClearPacer::kChunkBytes * 97);
         g_m.runFrame();
-        TEST_ASSERT_TRUE(g_m.clearRemaining() > 0);
-        TEST_ASSERT_EQUAL_HEX16(0x8000, g_m.cpu.r.pc);
-        TEST_ASSERT_NOT_EQUAL(0xAB, g_blocks[0x38][0x400]);  // no INC on an uncleared byte
+        if (g_m.clearRemaining()) {
+            TEST_ASSERT_EQUAL_HEX16(0x8000, g_m.cpu.r.pc);
+            TEST_ASSERT_NOT_EQUAL(0xAB, g_blocks[0x38][0x400]);  // no INC on an uncleared byte
+        }
     }
-    g_m.runFrame();
-    TEST_ASSERT_EQUAL_UINT32(0, g_m.clearRemaining());
+    g_m.clearStep(ClearPacer::kChunkBytes);             // nothing left: does nothing
     // INC ran once, on a cleared byte, and nothing past the size was touched.
     TEST_ASSERT_EQUAL_HEX8(1, g_blocks[0x38][0x400]);
     g_blocks[0x38][0x400] = 0;
@@ -1166,7 +1173,7 @@ void test_spread_clear_completes_before_the_first_instruction_2m() { clearComple
 void test_soft_reset_keeps_the_clear_and_a_hard_one_restarts_it()
 {
     spreadReset(64);
-    g_m.runFrame();
+    g_m.clearStep(5000);
     const uint32_t left = g_m.clearRemaining();
     g_m.reset(false);
     TEST_ASSERT_EQUAL_UINT32(left, g_m.clearRemaining());
@@ -1178,6 +1185,104 @@ void test_soft_reset_keeps_the_clear_and_a_hard_one_restarts_it()
     TEST_ASSERT_EQUAL_UINT32(0, g_m.clearRemaining());
     TEST_ASSERT_EQUAL(64 * 0x2000, countByte(64, 0x00));
 }
+
+// A clock for the pacer: 1 us a call, and a chunk costs what Task 27 measured, 68 ns a
+// byte of saturated PSRAM. Each chunk is logged with when it started and ended.
+struct PacerClock {
+    int64_t t = 0, last = 0;
+    uint32_t seen = 0;
+    struct Chunk { int64_t start, end; uint32_t bytes; };
+    std::vector<Chunk> chunks;
+    int64_t operator()()
+    {
+        const uint32_t left = g_m.clearRemaining();
+        if (left != seen) {
+            const uint32_t n = seen - left;
+            const int64_t start = t;
+            t += (int64_t(n) * 68 + 999) / 1000;
+            chunks.push_back({start, t, n});
+            seen = left;
+        }
+        return ++t;
+    }
+};
+
+void test_pacer_chunks_are_small_and_gapped_and_stop_at_the_deadline()
+{
+    spreadReset(64);
+    ClearPacer pacer;
+    PacerClock c;
+    c.seen = g_m.clearRemaining();
+    auto now = [&c] { return c(); };
+    const int64_t deadline = 15000;
+    const int64_t end = pacer.run(g_m, deadline, now);
+    TEST_ASSERT_TRUE(end >= deadline);
+    TEST_ASSERT_TRUE(end <= deadline + 30);             // no chunk started at the deadline
+    TEST_ASSERT_TRUE(c.chunks.size() > 100);
+    uint32_t total = 0;
+    for (size_t i = 0; i < c.chunks.size(); i++) {
+        TEST_ASSERT_TRUE(c.chunks[i].bytes <= ClearPacer::kChunkBytes);
+        TEST_ASSERT_TRUE(c.chunks[i].start < deadline);
+        if (i) TEST_ASSERT_TRUE(c.chunks[i].start - c.chunks[i - 1].end >= ClearPacer::kGapUs);
+        total += c.chunks[i].bytes;
+    }
+    // Duty: busy at most a third of the time in any window of a millisecond.
+    for (int64_t w = 0; w + 1000 <= deadline; w += 100) {
+        int64_t busy = 0;
+        for (const auto& k : c.chunks) {
+            const int64_t a = std::max(k.start, w), b = std::min(k.end, w + 1000);
+            if (b > a) busy += b - a;
+        }
+        TEST_ASSERT_TRUE(busy <= 1000 / 3);
+    }
+    TEST_ASSERT_EQUAL_UINT32(64 * 0x2000 - total, g_m.clearRemaining());
+    TEST_ASSERT_EQUAL_HEX16(0x8000, g_m.cpu.r.pc);
+}
+
+void test_pacer_makes_progress_past_the_deadline_and_keeps_the_gap()
+{
+    spreadReset(64);
+    ClearPacer pacer;
+    PacerClock c;
+    c.seen = g_m.clearRemaining();
+    c.t = 1000;
+    auto now = [&c] { return c(); };
+    pacer.run(g_m, 0, now);                             // already late: one chunk
+    TEST_ASSERT_EQUAL(1, c.chunks.size());
+    pacer.run(g_m, 0, now);                             // and not again inside the gap
+    TEST_ASSERT_EQUAL(1, c.chunks.size());
+    c.t += ClearPacer::kGapUs;
+    pacer.run(g_m, 0, now);
+    TEST_ASSERT_EQUAL(2, c.chunks.size());
+}
+
+// Frame by frame as emuTask does it: runFrame (1.5 ms of a held frame), then the slack
+// to the 16683 us deadline. Returns the frames the clear took.
+static int pacedFrames(uint32_t blocks)
+{
+    spreadReset(blocks);
+    ClearPacer pacer;
+    PacerClock c;
+    c.seen = g_m.clearRemaining();
+    auto now = [&c] { return c(); };
+    int frames = 0;
+    for (int64_t next = kFramePeriodUs; g_m.clearRemaining() && frames < 1000; next += kFramePeriodUs) {
+        g_m.runFrame();
+        TEST_ASSERT_EQUAL_HEX16(0x8000, g_m.cpu.r.pc);
+        c.t += 1500;
+        c.t = std::max(c.t, pacer.run(g_m, next, now));
+        c.t = std::max(c.t, next);
+        frames++;
+    }
+    g_m.runFrame();
+    TEST_ASSERT_EQUAL_HEX8(1, g_blocks[0x38][0x400]);
+    return frames;
+}
+
+// Expected: about 3.7 KB a millisecond of slack, so 512K in ~10 frames (0.17 s) and 2 MB
+// in ~38 (0.63 s).
+void test_pacer_clears_512k_in_about_a_sixth_of_a_second() { TEST_ASSERT_INT_WITHIN(2, 10, pacedFrames(64)); }
+void test_pacer_clears_2m_in_about_two_thirds_of_a_second() { TEST_ASSERT_INT_WITHIN(4, 38, pacedFrames(256)); }
 
 // The CPU through FF90/FFA1: 0x41 is 0x01 at 512K, its own block at 2 MB.
 void test_cpu_high_mmu_bits_by_ram_size()
@@ -1384,10 +1489,14 @@ int main(int, char**)
     RUN_TEST(test_sound_rom_tone_and_fast_clock);
     RUN_TEST(test_ram_size_changes_only_at_a_hard_reset);
     RUN_TEST(test_hard_reset_clears_the_active_size);
-    RUN_TEST(test_spread_clear_is_bounded_per_line);
+    RUN_TEST(test_spread_clear_holds_the_cpu_and_frames_clear_nothing);
     RUN_TEST(test_spread_clear_completes_before_the_first_instruction_512k);
     RUN_TEST(test_spread_clear_completes_before_the_first_instruction_2m);
     RUN_TEST(test_soft_reset_keeps_the_clear_and_a_hard_one_restarts_it);
+    RUN_TEST(test_pacer_chunks_are_small_and_gapped_and_stop_at_the_deadline);
+    RUN_TEST(test_pacer_makes_progress_past_the_deadline_and_keeps_the_gap);
+    RUN_TEST(test_pacer_clears_512k_in_about_a_sixth_of_a_second);
+    RUN_TEST(test_pacer_clears_2m_in_about_two_thirds_of_a_second);
     RUN_TEST(test_cpu_high_mmu_bits_by_ram_size);
     RUN_TEST(test_2m_constant_page_is_block_0x3f);
     RUN_TEST(test_2m_frame_records_the_ff9b_bank);

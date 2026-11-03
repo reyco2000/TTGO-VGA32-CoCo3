@@ -19,7 +19,6 @@ constexpr int kFsRiseLine = 248;
 // The drive's clock does not follow the GIME's speed: one line is always this
 // many E clocks for the FDC, at either rate.
 constexpr int kFdcCyclesPerLine = 57;
-static_assert(kBlockSize % Coco3::kClearBytesPerLine == 0, "a clear step stays in one block");
 }
 
 Coco3::Coco3() : gime(mem), cpu(*this)
@@ -293,17 +292,25 @@ void Coco3::writeOther(uint16_t a, uint8_t v)
     }
 }
 
+void Coco3::clearStep(uint32_t maxBytes)
+{
+    while (maxBytes && clearPos_ < clearEnd_) {
+        const uint32_t off = clearPos_ % kBlockSize;
+        uint32_t n = kBlockSize - off;
+        if (n > maxBytes) n = maxBytes;
+        if (n > clearEnd_ - clearPos_) n = clearEnd_ - clearPos_;
+        memset(mem.blockPtr(clearPos_ / kBlockSize) + off, 0x00, n);
+        clearPos_ += n;
+        maxBytes -= n;
+    }
+    if (clearPos_ >= clearEnd_) hold_ &= uint8_t(~kHoldClear);
+}
+
 // A line in which the CPU is held: it gets the line's cycles and runs none of them,
-// as in a HALT, unless what held it lets go here.
+// as in a HALT, unless what held it lets go here. The clear isn't done here: per line
+// it would go out in one burst a frame, held lines costing nothing (ClearPacer).
 int Coco3::holdLine(int budget)
 {
-    if (hold_ & kHoldClear) {
-        const uint32_t n = clearEnd_ - clearPos_ < kClearBytesPerLine ? clearEnd_ - clearPos_ : kClearBytesPerLine;
-        // kBlockSize is a multiple of kClearBytesPerLine: a step never crosses a block.
-        memset(mem.blockPtr(clearPos_ / kBlockSize) + clearPos_ % kBlockSize, 0x00, n);
-        clearPos_ += n;
-        if (clearPos_ >= clearEnd_) hold_ &= uint8_t(~kHoldClear);
-    }
     if (hold_ & kHoldVhd) {
         vhd_->tick();
         if (!vhd_->busy()) {
@@ -312,6 +319,13 @@ int Coco3::holdLine(int budget)
         }
     }
     return hold_ ? budget : runCoco3Cpu(cpu, budget);
+}
+
+// A command dropped by a reset or a remount leaves its answer in the port with nothing
+// held to poll it: taken here, so the port is free before the next command.
+void Coco3::collectVhd()
+{
+    if (!(hold_ & kHoldVhd)) vhd_->tick();
 }
 
 // --------------------------------------------------------------------------
@@ -391,6 +405,7 @@ EMU_HOT void Coco3::runFrame()
         }
         pushSample(used);
     }
+    if (vhd_ && __builtin_expect(vhd_->ioBusy(), 0)) collectVhd();
     gime.newFrame();
     video.publish();
     cpuCyclesLastFrame = total;

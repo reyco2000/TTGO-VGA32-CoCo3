@@ -38,14 +38,16 @@ public:
     // coco3: 0x8000 bytes. disk: 0x2000 bytes, or null for an empty slot.
     void loadRoms(const uint8_t* coco3, const uint8_t* disk);
     // How a hard reset clears the RAM. Now: one memset, fine before the display runs.
-    // Spread: kClearBytesPerLine an emulated line, the CPU held (time, video and sound
-    // going on) until all of it is clear, so 2 MB of PSRAM never starves the VGA
-    // interrupt in one go. A soft reset keeps a clear that is under way.
+    // Spread: the caller clears it with clearStep(), paced in real time (ClearPacer,
+    // emu/clear_pacer.h), and the CPU is held (time, video and sound going on) until all
+    // of it is clear, so 2 MB of PSRAM never starves the VGA interrupt. A soft reset
+    // keeps a clear that is under way.
     enum class ClearMode : uint8_t { Now, Spread };
-    static constexpr uint32_t kClearBytesPerLine = 128;
     // hard: takes setRamBlocks' size and setCpuModel's CPU, clears that RAM to 0x00
     void reset(bool hard, ClearMode clear = ClearMode::Now);
     uint32_t clearRemaining() const { return clearEnd_ - clearPos_; }
+    // Clears the next maxBytes at most of a Spread clear; the CPU runs once it's all done.
+    void clearStep(uint32_t maxBytes);
     // The two virtual hard disks at $FF80-$FF86 (MAME coco3: always fitted), or null
     // for none, when $FF80-$FF86 float. Before reset().
     void attachVhd(Vhd* v);
@@ -84,6 +86,7 @@ private:
     uint8_t readOther(uint16_t a);      // $FF30-$FF3F, $FF60-$FF8F: the VHD or floating
     void writeOther(uint16_t a, uint8_t v);
     int holdLine(int budget);           // a line with the CPU held: clear, VHD
+    void collectVhd();                  // between frames: a dropped command's answer
     static uint8_t vhdRead(void* self, uint16_t a);
     static void vhdWrite(void* self, uint16_t a, uint8_t v);
     EMU_HOT void updateComparator();

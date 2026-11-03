@@ -21,6 +21,7 @@ bool vhdWriteSector(DiskBackend& file, uint32_t lrn, const uint8_t* buf)
 {
     const uint64_t pos = uint64_t(lrn) * 256;
     if (pos + 256 > UINT32_MAX) return false;   // past what a FAT file can hold
+    if (pos > uint64_t(file.size()) + kVhdMaxGrowth) return false;
     return file.writeAt(uint32_t(pos), buf, 256);
 }
 
@@ -34,6 +35,11 @@ void Vhd::reset()
 void Vhd::setMounted(int unit, bool on)
 {
     Unit& u = units_[unit];
+    if (busy_ && cmdUnit_ == unit) {
+        if (submitted_) ioDiscard_ = true;
+        busy_ = submitted_ = false;
+    }
+    u.mounts++;
     u.mounted = on;
     if (!on) return;
     u.status = kVhdPowerOn;
@@ -83,23 +89,28 @@ void Vhd::command(uint8_t v)
         return;
     }
     busy_ = true;
-    submitted_ = false;
+    submitted_ = staged_ = false;
     cmdUnit_ = select_;
     cmd_ = v;
+    cmdLrn_ = u.lrn;
+    cmdBuffer_ = u.buffer;
     trySubmit();
 }
 
 void Vhd::trySubmit()
 {
     if (ioBusy_) return;                    // a dropped command's answer still owns buf_
-    const Unit& u = units_[cmdUnit_];
-    // The CPU is held from the command on, so memory is as it was then.
-    if (cmd_ == kVhdWrite)
-        for (int i = 0; i < 256; i++) buf_[i] = rd_(ctx_, uint16_t(u.buffer + i));
-    if (!port_.submit(VhdRequest{cmdUnit_, cmd_, u.lrn, buf_})) return;
+    // The CPU is held from the command on, so memory is as it was then. Read once: over
+    // I/O a read has effects, and a refused submit is tried again on every line.
+    if (cmd_ == kVhdWrite && !staged_) {
+        for (int i = 0; i < 256; i++) buf_[i] = rd_(ctx_, uint16_t(cmdBuffer_ + i));
+        staged_ = true;
+    }
+    if (!port_.submit(VhdRequest{cmdUnit_, cmd_, cmdLrn_, buf_})) return;
     ioBusy_ = submitted_ = true;
     ioUnit_ = cmdUnit_;
     ioCmd_ = cmd_;
+    ioMounts_ = units_[cmdUnit_].mounts;
 }
 
 void Vhd::tick()
@@ -108,8 +119,11 @@ void Vhd::tick()
     if (ioBusy_ && port_.poll(ok)) {
         ioBusy_ = false;
         if (ioDiscard_) {
+            // Dropped by a reset: the status MAME would show. Not after a remount, whose
+            // $FF or $02 stands.
             ioDiscard_ = false;
-            units_[ioUnit_].status = ok || ioCmd_ == kVhdFlush ? kVhdOk : kVhdDenied;
+            if (units_[ioUnit_].mounts == ioMounts_)
+                units_[ioUnit_].status = ok || ioCmd_ == kVhdFlush ? kVhdOk : kVhdDenied;
         } else {
             finish(ok);
         }
@@ -127,7 +141,7 @@ void Vhd::finish(bool ok)
     } else {
         // Before the status, as in MAME; busy_ keeps a buffer over $FF80-$FF86 off them.
         if (cmd_ == kVhdRead)
-            for (int i = 0; i < 256; i++) wr_(ctx_, uint16_t(u.buffer + i), buf_[i]);
+            for (int i = 0; i < 256; i++) wr_(ctx_, uint16_t(cmdBuffer_ + i), buf_[i]);
         u.status = kVhdOk;
     }
     busy_ = submitted_ = false;
