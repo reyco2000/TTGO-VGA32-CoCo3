@@ -1,0 +1,119 @@
+# CoCo 3 on the TTGO-VGA32
+
+An emulator of the Tandy Color Computer 3 for the LilyGO TTGO-VGA32 board (ESP32-PICO-D4,
+4 MB PSRAM). It drives a VGA monitor, a PS/2 keyboard and mouse, the board's audio jack and
+an SD card. [MAME](https://www.mamedev.org/) is the reference: the CPU, GIME, PIAs, floppy
+controller and hard disk are ported from MAME's sources and checked against it, then
+rewritten in plain C++ small and fast enough for the ESP32.
+
+## What it does
+
+- **CoCo 3** with 512K or 2 MB of RAM, chosen in the F3 menu.
+- **CPU:** MC6809, or HD6309 with native mode, chosen in the F3 menu.
+- **Speed:** full speed at 60 frames a second, at both the normal 0.89 MHz and the fast
+  1.79 MHz clock.
+- **Video:** every GIME text and graphics mode and the CoCo 1/2 modes, 64 colours, an RGB
+  or composite monitor with artifact colours, all on 640×480 VGA.
+- **Floppy disks:** four drives of `.dsk` (JVC) images, read and write, through an emulated
+  WD1793 (FD-502).
+- **Hard disks:** two virtual hard disks of `.vhd` images (MAME's `coco_vhd`), as used by
+  NitrOS-9.
+- **Sound:** the 6-bit DAC and the 1-bit sound output, on GPIO25.
+- **Input:**
+  - a PS/2 keyboard mapped to the CoCo matrix;
+  - a PS/2 mouse as the right or left joystick.
+
+Software checked on the board: Disk Extended Color BASIC, OS-9 Level 2, NitrOS-9 6309
+Level 2 from a hard disk, and games. See [docs/acceptance.md](docs/acceptance.md).
+
+**Not emulated:** the cassette, serial and Becker ports, cartridge ROM packs, save states,
+real joysticks and the hi-res joystick interface.
+
+## Hardware
+
+| | |
+|---|---|
+| Board | LilyGO TTGO-VGA32 v1.4 (ESP32-PICO-D4, 240 MHz, 4 MB flash, 4 MB PSRAM) |
+| Display | Any VGA monitor (640×480 at 60 Hz, 64 colours) |
+| Keyboard, mouse | PS/2, on the board's two PS/2 ports |
+| Sound | The board's audio jack (GPIO25) |
+| Storage | microSD card, FAT |
+
+## SD card
+
+```
+/coco/roms/coco3.rom    Color BASIC 3 / Extended BASIC, 32 KB  (required)
+/coco/roms/disk11.rom   Disk BASIC 1.1, 8 KB                    (for disks)
+/coco/disks/            a good place for .dsk and .vhd images; new blank disks go here
+```
+
+You supply the ROMs. The GIME character font is built in. The F3 menu can browse the
+whole card, so images can sit in any folder.
+
+## Keys
+
+| Key | |
+|---|---|
+| F3 | Menu: mount and eject disks, joystick side, keyboard layout, monitor type, artifact colours, RAM size, CPU |
+| F11 | Performance overlay |
+| F12 | Reset (soft) |
+| Ctrl+F12 | Hard reset (power cycle) |
+
+In the menu, arrows move, Left/Right change a value, Enter applies, and Esc or F3 closes.
+A change of RAM size or CPU takes effect with a hard reset. Mounts and settings are not
+saved across power cycles.
+
+## Building
+
+The project is built with [PlatformIO](https://platformio.org/). It uses the Arduino
+framework, `espressif32@6.4.0` and FabGL 1.0.9.
+
+```sh
+pio run -e ttgo -t upload                          # build and flash the board
+PLATFORMIO_BUILD_FLAGS="-DVGA_STATS" pio run -e ttgo -t upload   # with timing counters on serial
+COCO_ROMS=/path/to/roms pio test -e native         # host tests (about 500)
+```
+
+Host tests that need real ROMs read them from `COCO_ROMS`; without it they are skipped.
+The serial console runs at 115200 baud. With `VGA_STATS` it prints frame, video, audio,
+disk and stack counters every second.
+
+## How it is built
+
+- **Core 1** runs only the emulation, one scanline at a time, 262 lines a frame.
+- **Core 0** runs everything else:
+  - the VGA scanline interrupt;
+  - audio;
+  - PS/2;
+  - the SD card;
+  - the menu.
+- **Memory:**
+  - the hot code is in IRAM;
+  - the top 64K of CoCo RAM is in internal RAM, the rest in PSRAM.
+
+| Folder | |
+|---|---|
+| `src/emu/` | The machine, free of Arduino and ESP headers: 6809/6309 CPU, GIME, PIAs, memory and MMU, renderer, WD1793, JVC disks, VHD, keyboard, audio ring |
+| `src/platform/` | The ESP32 side: VGA output, audio, PS/2 input, SD disk service, menu, task setup |
+| `test/` | Unity host tests, one folder per unit |
+| `tools/mame6309/` | Scripts that record HD6309 reference traces from MAME's `coco3h` |
+
+## Documentation
+
+| | |
+|---|---|
+| [docs/gime.md](docs/gime.md) | The GIME: registers, MMU, video modes, timing, and how it maps onto the board |
+| [docs/coco3-audio.md](docs/coco3-audio.md) | The sound path from the PIAs to the DAC, and the fixes that made it clean |
+| [docs/hard-disk.md](docs/hard-disk.md) | The virtual hard disk: registers, and how it differs from MAME |
+| [docs/perf.md](docs/perf.md) | Timing budgets, measurements and what they cost |
+| [docs/acceptance.md](docs/acceptance.md) | Acceptance results on the real board |
+| [docs/superpowers/specs/](docs/superpowers/specs/) | Design spec |
+| [docs/superpowers/plans/](docs/superpowers/plans/) | Implementation plan, task by task |
+
+## License
+
+The firmware as a whole is distributed under **GPL-3.0-or-later**: see [COPYING.GPL](COPYING.GPL).
+
+- Code ported from MAME keeps MAME's BSD-3-Clause licence and copyright-holder lines.
+- The project's own files are BSD-3-Clause; see [LICENSE](LICENSE).
+- The GIME font in `src/emu/font_gime.*` comes from XRoar and is GPL-3.0-or-later.
