@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cctype>
 #include <cstring>
 
 constexpr int kMenuCols = 40, kMenuRows = 20;   // the overlay's, checked in menu.cpp
@@ -20,6 +21,8 @@ constexpr int kMenuListRows = kMenuRows - 4;    // title and folder, then these,
 constexpr size_t kMenuMaxDisks = 256;
 // A path on the volume with its NUL: what sd_disk.cpp's 128 bytes leave after /sdcard.
 constexpr size_t kMenuPathSize = 128 - 7;
+// The menu's drives: 0 and 1 are the floppies, kMenuHardDisk0 and the next the hard disks.
+constexpr int kMenuHardDisk0 = 2, kMenuDrives = 4;
 
 // 36 characters at most, the 36th then being ~.
 inline void menuDisplayName(const char* name, char out[kMenuNameCols + 1])
@@ -34,12 +37,15 @@ inline void menuDisplayName(const char* name, char out[kMenuNameCols + 1])
     out[kMenuNameCols] = 0;
 }
 
-// Ends .dsk in any case. Starting with a dot is what a Mac leaves next to the real one.
-inline bool menuIsDiskName(const char* name)
+// Ends ext (4 characters with the dot) in any case. Starting with a dot is what a Mac
+// leaves next to the real one.
+inline bool menuHasExtension(const char* name, const char* ext)
 {
     const size_t n = strlen(name);
-    return n > 4 && name[0] != '.' && strcasecmp(name + n - 4, ".dsk") == 0;
+    return n > 4 && name[0] != '.' && strcasecmp(name + n - 4, ext) == 0;
 }
+inline bool menuIsDiskName(const char* name) { return menuHasExtension(name, ".dsk"); }
+inline bool menuIsVhdName(const char* name) { return menuHasExtension(name, ".vhd"); }
 
 // What a card or a Mac keeps for itself, and on the host . and .., which FATFS doesn't give.
 inline bool menuIsHiddenName(const char* name)
@@ -88,9 +94,10 @@ public:
 
     // block aligned for a uint16_t. False if the folder can't be read, and then no rows.
     // Folders are read in a pass of their own first, so the limits can't hide them behind
-    // disks, whatever the directory's order.
-    bool load(const char* dir, bool up, void* block, size_t size, size_t maxEntries = kMenuMaxDisks)
+    // disks, whatever the directory's order. vhd: list .vhd files, not .dsk.
+    bool load(const char* dir, bool up, void* block, size_t size, size_t maxEntries = kMenuMaxDisks, bool vhd = false)
     {
+        vhd_ = vhd;
         block_ = static_cast<uint8_t*>(block);
         top_ = std::min(size, size_t(UINT16_MAX));
         count_ = folders_ = 0;
@@ -155,7 +162,7 @@ private:
         while (dirent* e = readdir(d)) {
             // FATFS says DT_DIR or DT_REG from the attribute, never DT_UNKNOWN: docs/perf.md.
             if ((e->d_type == DT_DIR) != folders || menuIsHiddenName(e->d_name)) continue;
-            if (!folders && !menuIsDiskName(e->d_name)) continue;
+            if (!folders && !(vhd_ ? menuIsVhdName(e->d_name) : menuIsDiskName(e->d_name))) continue;
             const size_t len = strlen(e->d_name) + 1;
             if (count_ >= maxEntries || (count_ + 1) * sizeof(uint16_t) + len > top_) {
                 full_ = true;
@@ -171,7 +178,7 @@ private:
 
     uint8_t* block_ = nullptr;
     size_t top_ = 0, count_ = 0, folders_ = 0;
-    bool up_ = false, full_ = false;
+    bool up_ = false, full_ = false, vhd_ = false;
 };
 
 // What a reset request asks for, in order: a request never lowers one already waiting.
@@ -201,7 +208,9 @@ bool menuBlankName(Exists exists, char name[16])
 enum class MenuKey : uint8_t { None, Up, Down, PageUp, PageDown, Home, End, Left, Right, Enter, Esc, F3, F11, F12, CtrlF12 };
 
 // In the order on the screen.
-enum class MenuItem : uint8_t { Drive0, Drive1, Eject0, Eject1, NewBlank, Joystick, Keyboard, Monitor, Artifact,
+// Eject is one row for all four drives, <- -> choosing which: the two hard disk rows fit
+// in the overlay's 20 that way.
+enum class MenuItem : uint8_t { Drive0, Drive1, Hard0, Hard1, Eject, NewBlank, Joystick, Keyboard, Monitor, Artifact,
                                 Memory, Cpu, SoftReset, HardReset, Perf, Count };
 
 // What a key leaves for the caller to do. settings() already shows the new state.
@@ -258,7 +267,7 @@ public:
             const bool root = strcmp(folder_, "/") == 0;
             snprintf(dir, sizeof dir, "%s%s", volume, folder_);
             if (!root) dir[strlen(dir) - 1] = 0;
-            if (list_.load(dir, !root, block, size)) break;
+            if (list_.load(dir, !root, block, size, kMenuMaxDisks, drive_ >= kMenuHardDisk0)) break;
             if (root) {
                 setStatus("Cannot read the card");
                 break;
@@ -282,7 +291,8 @@ public:
 
     FolderList& list() { return list_; }
     int listCursor() const { return listCursor_; }
-    int actDrive() const { return drive_; }             // of the last ListDisks, Mount, Eject or NewBlank
+    // Of the last ListDisks, Mount, Eject or NewBlank: 0-1 a floppy, kMenuHardDisk0 + n hard disk n.
+    int actDrive() const { return drive_; }
     const MenuSettings& settings() const { return settings_; }
     void setPerfOn(bool on) { settings_.perfOn = on; }
     // The RAM size the machine has, or will have from the reset already asked for. The
@@ -292,7 +302,7 @@ public:
     // The same for the CPU row: the model the machine has, or will have.
     void setCpu6309(bool on) { settings_.cpu6309 = cpu6309Applied_ = on; }
 
-    // name null or empty: nothing in the drive.
+    // name null or empty: nothing in the drive. d as actDrive().
     void setDrive(int d, const char* name)
     {
         if (name) menuDisplayName(name, driveName_[d]);
@@ -317,6 +327,7 @@ public:
 private:
     static constexpr int kItems = int(MenuItem::Count);
     static constexpr int kFirstItemRow = 2, kStatusRow = 17, kFolderRow = 1, kFirstListRow = 2, kNoteRow = 18, kHelpRow = 19;
+    static_assert(kFirstItemRow + kItems <= kStatusRow, "the items fit above the status line");
 
     MenuAct mainKey(MenuKey k)
     {
@@ -351,16 +362,22 @@ private:
         switch (item) {
         case MenuItem::Drive0:
         case MenuItem::Drive1:
-            drive_ = item == MenuItem::Drive1 ? 1 : 0;
+        case MenuItem::Hard0:
+        case MenuItem::Hard1:
+            drive_ = int(item) - int(MenuItem::Drive0);
             return MenuAct::ListDisks;
-        case MenuItem::Eject0:
-        case MenuItem::Eject1:
-            drive_ = item == MenuItem::Eject1 ? 1 : 0;
+        case MenuItem::Eject: {
+            drive_ = ejectDrive_;
             if (driveEmpty(drive_)) {
-                setStatus(drive_ ? "Drive 1 is empty" : "Drive 0 is empty");
+                char t[kMenuCols + 1];
+                driveLabel(drive_, t, sizeof t);
+                strcat(t, " is empty");
+                t[0] = char(toupper(t[0]));
+                setStatus(t);
                 return MenuAct::None;
             }
             return MenuAct::Eject;
+        }
         case MenuItem::NewBlank:
             drive_ = blankDrive_;
             return MenuAct::NewBlank;
@@ -392,6 +409,9 @@ private:
         switch (item) {
         case MenuItem::NewBlank:
             blankDrive_ ^= 1;
+            return MenuAct::None;
+        case MenuItem::Eject:
+            ejectDrive_ = (ejectDrive_ + (forward ? 1 : kMenuDrives - 1)) % kMenuDrives;
             return MenuAct::None;
         case MenuItem::Joystick:
             settings_.joyLeft = !settings_.joyLeft;
@@ -519,13 +539,20 @@ private:
         static const char* const kArtifact[3] = {"Off", "A", "B"};
         switch (item) {
         case MenuItem::Drive0:
-        case MenuItem::Drive1: {
-            const int d = item == MenuItem::Drive1 ? 1 : 0;
-            join(t, d ? "1: " : "0: ", driveEmpty(d) ? "(empty)" : driveName_[d]);
+        case MenuItem::Drive1:
+        case MenuItem::Hard0:
+        case MenuItem::Hard1: {
+            static const char* const kLabel[kMenuDrives] = {"0: ", "1: ", "Hard disk 0: ", "Hard disk 1: "};
+            const int d = int(item) - int(MenuItem::Drive0);
+            join(t, kLabel[d], driveEmpty(d) ? "(empty)" : driveName_[d]);
             break;
         }
-        case MenuItem::Eject0:   strcpy(t, "Eject drive 0"); break;
-        case MenuItem::Eject1:   strcpy(t, "Eject drive 1"); break;
+        case MenuItem::Eject: {
+            char what[16];
+            driveLabel(ejectDrive_, what, sizeof what);
+            snprintf(t, kMenuCols + 1, "Eject %s  (<- ->)", what);
+            break;
+        }
         case MenuItem::NewBlank: strcpy(t, blankDrive_ ? "New blank disk in drive 1  (<- ->)" : "New blank disk in drive 0  (<- ->)"); break;
         case MenuItem::Joystick: join(t, "Joystick: ", settings_.joyLeft ? "Left" : "Right"); break;
         case MenuItem::Keyboard: join(t, "Keyboard: ", settings_.positional ? "Positional" : "Symbol"); break;
@@ -544,6 +571,13 @@ private:
         case MenuItem::Perf:     join(t, "Perf overlay: ", settings_.perfOn ? "On" : "Off"); break;
         default:                 t[0] = 0; break;
         }
+    }
+
+    // "drive 0" or "hard disk 1".
+    static void driveLabel(int d, char* out, size_t size)
+    {
+        if (d >= kMenuHardDisk0) snprintf(out, size, "hard disk %d", d - kMenuHardDisk0);
+        else snprintf(out, size, "drive %d", d);
     }
 
     void renderMain(uint8_t* cells) const
@@ -565,7 +599,8 @@ private:
     {
         char t[kMenuCols + 1];
         const int n = list_.size();
-        snprintf(t, sizeof t, "Drive %d: pick a disk", drive_);
+        if (drive_ >= kMenuHardDisk0) snprintf(t, sizeof t, "Hard disk %d: pick a .vhd", drive_ - kMenuHardDisk0);
+        else snprintf(t, sizeof t, "Drive %d: pick a disk", drive_);
         char pos[16];
         snprintf(pos, sizeof pos, "%d/%d", n ? listCursor_ + 1 : 0, n);
         size_t len = strlen(t);
@@ -586,19 +621,20 @@ private:
         }
         const bool empty = n == 0 || (n == 1 && list_.kind(0) == FolderList::Kind::Up);
         putRow(cells, kNoteRow, status_[0] ? status_ : list_.full() ? "List full: not every disk is shown"
-                                         : empty ? "No .dsk files or folders here" : "");
+                                         : empty ? (drive_ >= kMenuHardDisk0 ? "No .vhd files or folders here"
+                                                                             : "No .dsk files or folders here") : "");
         putRow(cells, kHelpRow, "Up Down PgUp PgDn Enter   Esc back");
     }
 
     FolderList list_;
     MenuSettings settings_;
-    int cursor_ = 0, drive_ = 0, blankDrive_ = 0;
+    int cursor_ = 0, drive_ = 0, blankDrive_ = 0, ejectDrive_ = 0;
     bool inList_ = false;
     bool ram2MApplied_ = false;            // what the machine has: settings_.ram2M is the row's choice
     bool cpu6309Applied_ = false;          // and the same for settings_.cpu6309
     int listCursor_ = 0, listTop_ = 0;
     char folder_[kMenuPathSize] = "/coco/";
     char cameFrom_[kMenuPathSize] = {};    // a name in the new folder to put the cursor on
-    char driveName_[2][kMenuNameCols + 1] = {};
+    char driveName_[kMenuDrives][kMenuNameCols + 1] = {};
     char status_[kMenuCols + 1] = {};
 };

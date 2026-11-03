@@ -92,13 +92,15 @@ void readFolder()
     logHeap(what);
 }
 
-// Whatever happens, the drive ends up showing what it holds.
+// Whatever happens, the drive ends up showing what it holds. drive as MenuModel::actDrive().
 void mountPath(int drive, const char* path, const char* name)
 {
     s_model.setStatus("Mounting...");
     show();
     char err[kMenuCols + 1];
-    if (diskMount(drive, path, err, sizeof err)) {
+    const bool ok = drive >= kMenuHardDisk0 ? vhdMount(drive - kMenuHardDisk0, path, err, sizeof err)
+                                            : diskMount(drive, path, err, sizeof err);
+    if (ok) {
         s_model.setDrive(drive, name);
         s_model.setStatus("");
     } else {
@@ -132,7 +134,7 @@ bool blankExists(const char* name)
     return exists(full);
 }
 
-// Two mounted drives and this use all of kSdMaxFiles (rom_loader.cpp), one file at a time
+// Three mounted drives and this use all of kSdMaxFiles (rom_loader.cpp), one file at a time
 // here. Anything wrong removes what was made: a half-written image must not look like a disk.
 // O_EXCL as blankExists only knows what stat said: a stat that failed must not cost an image.
 bool createBlank(const char* full, char* err, size_t errLen)
@@ -160,6 +162,12 @@ bool createBlank(const char* full, char* err, size_t errLen)
 
 void newBlank(int drive)
 {
+    bool allOpen = true;
+    for (int d = 0; d < kMenuDrives; d++) allOpen = allOpen && !s_model.driveEmpty(d);
+    if (allOpen) {
+        s_model.setStatus("4 images open at most: eject one first");
+        return;
+    }
     s_model.setStatus("Making a blank disk...");
     show();
     char dir[32], name[16], full[64], path[32], err[kMenuCols + 1];
@@ -240,7 +248,8 @@ void menuKey(MenuKey key, bool first)
     case MenuAct::Eject:
         s_model.setStatus("Ejecting...");
         show();
-        diskUnmount(s_model.actDrive());
+        if (s_model.actDrive() >= kMenuHardDisk0) vhdUnmount(s_model.actDrive() - kMenuHardDisk0);
+        else diskUnmount(s_model.actDrive());
         s_model.setDrive(s_model.actDrive(), nullptr);
         s_model.setStatus("");
         break;

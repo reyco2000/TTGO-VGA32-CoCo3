@@ -249,7 +249,10 @@ RAM size: at 512K the MMU's bits 7-6 and `$FF9B` fold away. At 2 MB the MMU uses
 and `$FF9B` bits 1-0 pick the 512K bank the video reads (`LineState::bank`, ORed into the
 address per line as `record_scanline_res()` does; bits 3-2 and 5-4 are past 2 MB and wrap
 away). The F3 menu's Memory row changes the size with a hard reset, applied on core 1, which
-clears only the size now in use.
+clears only the size now in use. That clear is spread out (`Coco3::ClearMode::Spread`): 128
+bytes an emulated line, the CPU held until the last of it, so 2 MB takes 63 frames (about a
+second) and 512K 16. One 2 MB memset took 142 ms and starved the VGA interrupt of PSRAM
+(Task 27: ~430 late lines). The boot's first reset, before VGA starts, still clears at once.
 
 ### Optional build flags
 

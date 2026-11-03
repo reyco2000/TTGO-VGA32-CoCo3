@@ -622,7 +622,8 @@ void test_main_screen_lists_every_item_within_the_overlay()
 {
     MenuModel m;
     render(m);
-    for (const char* t : {"0: (empty)", "1: (empty)", "Eject drive 0", "Eject drive 1", "New blank disk", "Joystick: Right",
+    for (const char* t : {"0: (empty)", "1: (empty)", "Hard disk 0: (empty)", "Hard disk 1: (empty)", "Eject drive 0",
+                          "New blank disk", "Joystick: Right",
                           "Keyboard: Symbol", "Monitor: RGB", "Artifact: Off", "Memory: 512K", "Soft reset", "Hard reset", "Perf overlay: Off"})
         TEST_ASSERT_TRUE_MESSAGE(findRow(t) >= 0, t);
     for (size_t i = 0; i < sizeof g_cells; i++) TEST_ASSERT_NOT_EQUAL(0, g_cells[i]);  // no see-through cell
@@ -679,7 +680,8 @@ void test_drive_items_ask_for_the_list()
 void test_eject_only_with_something_in_the_drive()
 {
     MenuModel m;
-    moveTo(m, MenuItem::Eject1);
+    moveTo(m, MenuItem::Eject);
+    m.key(MenuKey::Right, true);
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
     render(m);
     TEST_ASSERT_TRUE(findRow("Drive 1 is empty") >= 0);
@@ -1174,6 +1176,114 @@ void test_odd_characters_cannot_reach_the_overlay_as_codes()
     }
 }
 
+// --- hard disks ----------------------------------------------------------------
+
+void test_vhd_names()
+{
+    TEST_ASSERT_TRUE(menuIsVhdName("os9.vhd"));
+    TEST_ASSERT_TRUE(menuIsVhdName("NITROS9.VHD"));
+    TEST_ASSERT_FALSE(menuIsVhdName("._NITROS9.VHD"));
+    TEST_ASSERT_FALSE(menuIsVhdName(".vhd"));
+    TEST_ASSERT_FALSE(menuIsVhdName("a.dsk"));
+    TEST_ASSERT_FALSE(menuIsDiskName("a.vhd"));
+}
+// Twenty rows: the items end on row 16, the status line is 17, then the note and the help.
+void test_main_screen_fits_with_the_hard_disk_rows()
+{
+    MenuModel m;
+    render(m);
+    TEST_ASSERT_EQUAL_INT(2, findRow("0: (empty)"));
+    TEST_ASSERT_EQUAL_INT(4, findRow("Hard disk 0: (empty)"));
+    TEST_ASSERT_EQUAL_INT(5, findRow("Hard disk 1: (empty)"));
+    TEST_ASSERT_EQUAL_INT(16, findRow("Perf overlay"));
+    TEST_ASSERT_EQUAL_INT(kMenuRows - 1, findRow("Esc or F3 close"));
+    m.setDrive(kMenuHardDisk0, "NITROS9.VHD");
+    m.setDrive(kMenuHardDisk0 + 1, nullptr);
+    render(m);
+    TEST_ASSERT_EQUAL_STRING("Hard disk 0: NITROS9.VHD", trimmed(findRow("Hard disk 0:")).c_str());
+    TEST_ASSERT_TRUE(m.driveEmpty(kMenuHardDisk0 + 1));
+    TEST_ASSERT_FALSE(m.driveEmpty(kMenuHardDisk0));
+}
+void test_hard_disk_rows_ask_for_the_list()
+{
+    MenuModel m;
+    moveTo(m, MenuItem::Hard0);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
+    TEST_ASSERT_EQUAL_INT(kMenuHardDisk0, m.actDrive());
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
+    TEST_ASSERT_EQUAL_INT(kMenuHardDisk0 + 1, m.actDrive());
+}
+void test_eject_steps_through_all_four_drives()
+{
+    MenuModel m;
+    moveTo(m, MenuItem::Eject);
+    const char* const rows[] = {"Eject drive 0", "Eject drive 1", "Eject hard disk 0", "Eject hard disk 1"};
+    for (int i = 0; i < 5; i++) {
+        render(m);
+        TEST_ASSERT_TRUE_MESSAGE(findRow(rows[i % 4]) >= 0, rows[i % 4]);
+        TEST_ASSERT_TRUE(inverse(findRow(rows[i % 4])));
+        m.key(MenuKey::Right, true);
+    }
+    m.key(MenuKey::Left, true);
+    m.key(MenuKey::Left, true);                     // back round to hard disk 1
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Eject hard disk 1") >= 0);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Hard disk 1 is empty") >= 0);
+    m.setDrive(kMenuHardDisk0 + 1, "OS9.VHD");
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Eject);
+    TEST_ASSERT_EQUAL_INT(kMenuHardDisk0 + 1, m.actDrive());
+}
+// The hard disk rows list .vhd files, the drives .dsk, from the same folder.
+void test_hard_disk_list_shows_only_vhd_files()
+{
+    touch(g_a, "game.dsk");
+    touch(g_a, "nitros9.vhd");
+    touch(g_a, "BIG.VHD");
+    touch(g_a, "._BIG.VHD");
+    MenuModel m;
+    m.setFolder("/a/");
+    moveTo(m, MenuItem::Hard1);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
+    m.readFolder(g_root, g_block, sizeof g_block);
+    m.showList(m.actDrive());
+    TEST_ASSERT_TRUE(has(m.list(), "nitros9.vhd"));
+    TEST_ASSERT_TRUE(has(m.list(), "BIG.VHD"));
+    TEST_ASSERT_FALSE(has(m.list(), "game.dsk"));
+    TEST_ASSERT_FALSE(has(m.list(), "._BIG.VHD"));
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Hard disk 1: pick a .vhd") == 0);
+    TEST_ASSERT_TRUE(enterOn(m, "nitros9.vhd") == MenuAct::Mount);
+    TEST_ASSERT_EQUAL_INT(kMenuHardDisk0 + 1, m.actDrive());
+    char path[kMenuPathSize];
+    TEST_ASSERT_TRUE(m.diskPath(path, sizeof path));
+    TEST_ASSERT_EQUAL_STRING("/a/nitros9.vhd", path);
+
+    m.hideList();
+    m.key(MenuKey::Home, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
+    m.readFolder(g_root, g_block, sizeof g_block);
+    m.showList(m.actDrive());
+    TEST_ASSERT_TRUE(has(m.list(), "game.dsk"));
+    TEST_ASSERT_FALSE(has(m.list(), "nitros9.vhd"));
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Drive 0: pick a disk") == 0);
+}
+void test_empty_hard_disk_list_says_no_vhd()
+{
+    touch(g_a, "game.dsk");
+    MenuModel m;
+    m.setFolder("/a/");
+    moveTo(m, MenuItem::Hard0);
+    m.key(MenuKey::Enter, true);
+    m.readFolder(g_root, g_block, sizeof g_block);
+    m.showList(m.actDrive());
+    render(m);
+    TEST_ASSERT_TRUE(findRow("No .vhd files") >= 0);
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -1254,5 +1364,11 @@ int main(int, char**)
     RUN_TEST(test_empty_root_says_so_and_enter_does_nothing);
     RUN_TEST(test_empty_folder_says_so_and_up_still_works);
     RUN_TEST(test_odd_characters_cannot_reach_the_overlay_as_codes);
+    RUN_TEST(test_vhd_names);
+    RUN_TEST(test_main_screen_fits_with_the_hard_disk_rows);
+    RUN_TEST(test_hard_disk_rows_ask_for_the_list);
+    RUN_TEST(test_eject_steps_through_all_four_drives);
+    RUN_TEST(test_hard_disk_list_shows_only_vhd_files);
+    RUN_TEST(test_empty_hard_disk_list_says_no_vhd);
     return UNITY_END();
 }

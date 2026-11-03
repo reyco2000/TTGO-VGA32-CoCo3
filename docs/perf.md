@@ -291,7 +291,8 @@ image hashed the same across it, and `LOAD` and `RUN` worked.
   for it. That question stays unanswered in general.
 - Cost: the committed firmware has 29912 bytes of internal RAM free after boot, largest
   block 21492. `kSdMaxFiles` went from 4 to 3 to save 4.1 KB, since FATFS is built for
-  4096-byte sectors, so at most 3 images can be open.
+  4096-byte sectors, so at most 3 images can be open. Task 28 put it back to 4 for the two
+  hard disks (`docs/hard-disk.md`): 4.1 KB less internal heap, not yet measured on the board.
 - SD doesn't disable the flash cache: `libsdmmc`, `libdriver` and the FATFS mount path don't
   reference `spi_flash`, and the VGA interrupt read PSRAM all through the runs with no
   cache-disabled panic.

@@ -14,8 +14,10 @@ constexpr int kSdMiso = 2, kSdMosi = 12, kSdClk = 14, kSdCs = 13;
 // sector. See docs/perf.md.
 constexpr int kSdMaxKHz = 20000;
 // Each costs about 4.1 KB of internal RAM, as FATFS is built for 4096-byte sectors and
-// its buffers stay internal (sd_disk.cpp). Two for the menu's drives, one to make a disk.
-constexpr int kSdMaxFiles = 3;
+// its buffers stay internal (sd_disk.cpp). Four: the menu's two drives and two hard disks,
+// or fewer of those and one to make a disk with. Not five: 4.1 KB more of a heap the
+// menu's list also needs (docs/perf.md). menu.cpp says so when all four are in use.
+constexpr int kSdMaxFiles = 4;
 
 // What the machine's ROMs have to be; see Coco3::loadRoms().
 constexpr size_t kCoco3RomSize = 0x8000, kDiskRomSize = 0x2000;

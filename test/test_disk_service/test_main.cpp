@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include "emu/jvc.h"
+#include "emu/vhd.h"
 #include "emu/wd1793.h"
 #include "platform/sd_backend.h"
 #include "platform/sector_cache.h"
@@ -415,6 +416,78 @@ void test_backend_failure_through_the_cache()
     TEST_ASSERT_EQUAL_HEX8(0x66, readFile(p)[0]);
 }
 
+// --- Hard disks through the same cache ---------------------------------------
+
+static SectorResult vrd(DiskBackend* f, uint8_t unit, uint32_t lrn, uint8_t* buf)
+{
+    return serveVhd(cache, f, VhdRequest{unit, kVhdRead, lrn, buf});
+}
+
+// A floppy's track, side and sector packed would be 0x000001 for track 0 sector 1, the
+// same number as LRN 1: the drive ids keep them apart, and the 24 bits of an LRN all count.
+void test_vhd_keys_never_meet_floppy_keys()
+{
+    MemBackend hd;
+    hd.d.resize(0x10002 * 256);
+    for (size_t i = 0; i < hd.d.size(); i += 256) hd.d[i] = uint8_t(0xC0 + (i >> 8));
+    hd.d[0x10001 * 256] = 0x5C;
+    uint8_t a[256], b[256];
+    TEST_ASSERT_TRUE(rd(img, 0, 0, 1, a) == SectorResult::Read);
+    TEST_ASSERT_TRUE(vrd(&hd, 0, 1, b) == SectorResult::Read);
+    TEST_ASSERT_EQUAL_HEX8(0xC1, b[0]);
+    TEST_ASSERT_TRUE(rd(img, 0, 0, 1, a) == SectorResult::Hit);
+    TEST_ASSERT_EQUAL_HEX8(mb.d[offsetOf(0, 1)], a[0]);
+    TEST_ASSERT_TRUE(vrd(&hd, 0, 1, b) == SectorResult::Hit);
+    TEST_ASSERT_EQUAL_HEX8(0xC1, b[0]);
+    TEST_ASSERT_TRUE(vrd(&hd, 0, 0x10001, b) == SectorResult::Read);   // high byte of the LRN
+    TEST_ASSERT_EQUAL_HEX8(0x5C, b[0]);
+    TEST_ASSERT_TRUE(vrd(&hd, 1, 1, b) == SectorResult::Read);         // the other unit
+    TEST_ASSERT_TRUE(vrd(&hd, 0, 1, b) == SectorResult::Hit);
+    TEST_ASSERT_EQUAL_HEX8(0xC1, b[0]);
+}
+
+void test_vhd_write_updates_the_cache_and_a_failure_drops_only_that_unit()
+{
+    MemBackend hd;
+    hd.d.assign(16 * 256, 0x11);
+    uint8_t buf[256];
+    memset(buf, 0x22, sizeof buf);
+    TEST_ASSERT_TRUE(serveVhd(cache, &hd, VhdRequest{0, kVhdWrite, 3, buf}) == SectorResult::Written);
+    TEST_ASSERT_EQUAL_HEX8(0x22, hd.d[3 * 256]);
+    const int reads = hd.reads;
+    TEST_ASSERT_TRUE(vrd(&hd, 0, 3, buf) == SectorResult::Hit);
+    TEST_ASSERT_EQUAL(reads, hd.reads);
+    TEST_ASSERT_EQUAL_HEX8(0x22, buf[255]);
+    rd(img, 0, 5, 3, buf);                                              // a floppy's sector
+    hd.failWrite = true;
+    TEST_ASSERT_TRUE(serveVhd(cache, &hd, VhdRequest{0, kVhdWrite, 3, buf}) == SectorResult::Failed);
+    TEST_ASSERT_TRUE(vrd(&hd, 0, 3, buf) == SectorResult::Read);       // gone from the cache
+    TEST_ASSERT_TRUE(rd(img, 0, 5, 3, buf) == SectorResult::Hit);      // the floppy's stayed
+    TEST_ASSERT_TRUE(serveVhd(cache, nullptr, VhdRequest{1, kVhdRead, 0, buf}) == SectorResult::Failed);
+}
+
+// MAME coco_vhd_readwrite: a short last sector padded with zeros, nothing past the end.
+void test_vhd_sector_reads_pad_and_writes_grow_a_real_file()
+{
+    const std::string p = tmpFile("hd.vhd");
+    writeFile(p, std::vector<uint8_t>(256 + 40, 0x6A));
+    SdDiskBackend b;
+    TEST_ASSERT_TRUE(b.open(p.c_str()));
+    uint8_t buf[256];
+    TEST_ASSERT_TRUE(vhdReadSector(b, 1, buf));
+    for (int i = 0; i < 256; i++) TEST_ASSERT_EQUAL_HEX8(i < 40 ? 0x6A : 0, buf[i]);
+    memset(buf, 0xEE, sizeof buf);
+    TEST_ASSERT_TRUE(vhdReadSector(b, 9, buf));
+    for (int i = 0; i < 256; i++) TEST_ASSERT_EQUAL_HEX8(0, buf[i]);
+    memset(buf, 0x3C, sizeof buf);
+    TEST_ASSERT_TRUE(vhdWriteSector(b, 3, buf));
+    b.close();
+    const std::vector<uint8_t> f = readFile(p);
+    TEST_ASSERT_EQUAL(4 * 256, f.size());
+    for (size_t i = 256 + 40; i < 3 * 256; i++) TEST_ASSERT_EQUAL_HEX8(0, f[i]);
+    for (size_t i = 3 * 256; i < 4 * 256; i++) TEST_ASSERT_EQUAL_HEX8(0x3C, f[i]);
+}
+
 int main()
 {
     char dir[] = "/tmp/t20XXXXXX";
@@ -440,6 +513,9 @@ int main()
     RUN_TEST(test_backend_directory_or_missing_will_not_open);
     RUN_TEST(test_backend_read_only_file_opens_and_refuses_writes);
     RUN_TEST(test_backend_failure_through_the_cache);
+    RUN_TEST(test_vhd_keys_never_meet_floppy_keys);
+    RUN_TEST(test_vhd_write_updates_the_cache_and_a_failure_drops_only_that_unit);
+    RUN_TEST(test_vhd_sector_reads_pad_and_writes_grow_a_real_file);
     const int r = UNITY_END();
     const std::string rm = "rm -rf " + tmpDir;
     if (system(rm.c_str()) != 0) return 1;

@@ -86,22 +86,27 @@ void audioPrintStats(emu::AudioRing<emu::kAudioRingSize>&, uint32_t fillMin, uin
 
 // --- sd_disk.cpp ------------------------------------------------------------
 // Call from core 0, once, after the card is mounted and before machine.reset(): starts
-// diskTask on core 0 and gives the machine its floppy controller, all drives empty.
+// diskTask on core 0 and gives the machine its floppy controller and its two virtual hard
+// disks (emu/vhd.h), all drives empty.
 void diskBegin(emu::Coco3& machine);
 void diskTask(void*);
 // emuTask calls this between frames and while paused: drive changes reach the controller
 // here. Costs one atomic load when there are none.
 void diskCore1Service();
-// These three: from core 0, not from diskTask, with emuTask started, and paused or not.
+// These five: from core 0, not from diskTask, with emuTask started, and paused or not.
 // They wait for the request in flight, then the card, and for mount and unmount also for
 // the next frame boundary or pause tick, so up to about a frame plus the card's time.
 // A request still queued for the old image finishes on it first.
 //
 // path is relative to the volume, like kDiskDir + name. On failure the drive is left empty
-// and errMsg has one line for the user. An image in two drives at once is refused. At most
-// kSdMaxFiles (rom_loader.cpp) images can be open.
+// and errMsg has one line for the user. An image in two drives at once is refused, hard
+// disks included. At most kSdMaxFiles (rom_loader.cpp) images can be open.
 bool diskMount(int drive, const char* path, char* errMsg, size_t errLen);
 void diskUnmount(int drive);    // flush + close
+// The same for hard disk unit 0 or 1 and a .vhd: any file mounts (MAME checks nothing),
+// and a read-only one answers its writes with $05. Not kept across a power cycle.
+bool vhdMount(int unit, const char* path, char* errMsg, size_t errLen);
+void vhdUnmount(int unit);      // flush + close
 // Writes are flushed within 500 ms of the first one since the last flush.
 void diskFlushAll();
 #ifdef VGA_STATS

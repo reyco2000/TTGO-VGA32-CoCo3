@@ -17,6 +17,7 @@
 namespace emu {
 
 class Wd1793;
+class Vhd;
 
 class Coco3 {
 public:
@@ -36,7 +37,18 @@ public:
     void setCpuModel(CpuModel m) { cpuModel_ = m; }
     // coco3: 0x8000 bytes. disk: 0x2000 bytes, or null for an empty slot.
     void loadRoms(const uint8_t* coco3, const uint8_t* disk);
-    void reset(bool hard);              // hard: takes setRamBlocks' size and setCpuModel's CPU, clears that RAM to 0x00
+    // How a hard reset clears the RAM. Now: one memset, fine before the display runs.
+    // Spread: kClearBytesPerLine an emulated line, the CPU held (time, video and sound
+    // going on) until all of it is clear, so 2 MB of PSRAM never starves the VGA
+    // interrupt in one go. A soft reset keeps a clear that is under way.
+    enum class ClearMode : uint8_t { Now, Spread };
+    static constexpr uint32_t kClearBytesPerLine = 128;
+    // hard: takes setRamBlocks' size and setCpuModel's CPU, clears that RAM to 0x00
+    void reset(bool hard, ClearMode clear = ClearMode::Now);
+    uint32_t clearRemaining() const { return clearEnd_ - clearPos_; }
+    // The two virtual hard disks at $FF80-$FF86 (MAME coco3: always fitted), or null
+    // for none, when $FF80-$FF86 float. Before reset().
+    void attachVhd(Vhd* v);
     EMU_HOT void runFrame();
 
     EMU_HOT uint8_t read(uint16_t a) { return a < 0xFE00 ? mem.read(a) : readHigh(a); }
@@ -61,12 +73,19 @@ public:
     uint32_t cpuCyclesLastFrame = 0;
 
 private:
+    enum : uint8_t { kHoldClear = 1, kHoldVhd = 2 };
+
     EMU_HOT uint8_t readHigh(uint16_t a);
     EMU_HOT void writeHigh(uint16_t a, uint8_t v);
     EMU_HOT void syncIrqLines();
     EMU_HOT uint8_t readScs(uint16_t a);
     EMU_HOT void writeScs(uint16_t a, uint8_t v);
     EMU_HOT void syncFdcLines();
+    uint8_t readOther(uint16_t a);      // $FF30-$FF3F, $FF60-$FF8F: the VHD or floating
+    void writeOther(uint16_t a, uint8_t v);
+    int holdLine(int budget);           // a line with the CPU held: clear, VHD
+    static uint8_t vhdRead(void* self, uint16_t a);
+    static void vhdWrite(void* self, uint16_t a, uint8_t v);
     EMU_HOT void updateComparator();
     EMU_HOT void refreshPia0Inputs();
     EMU_HOT void refreshComparator();
@@ -98,6 +117,9 @@ private:
     uint32_t soundSum_ = 0;             // level x cycles, up to soundAt_
     bool    fdcNmi_ = false;            // last levels of the cartridge lines
     bool    fdcHalt_ = false;
+    uint8_t hold_ = 0;                  // kHold*: the CPU doesn't run while any is set
+    uint32_t clearPos_ = 0, clearEnd_ = 0;  // bytes of RAM, the spread clear's progress
+    Vhd*    vhd_ = nullptr;
 };
 
 // The interpreter's IRAM entry points (see the notes in cpu6809.h).

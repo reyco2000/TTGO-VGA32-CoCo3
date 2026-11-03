@@ -1107,6 +1107,78 @@ void test_hard_reset_clears_the_active_size()
     }
 }
 
+// --- the hard reset's clear, spread over lines (Task 27: one 2 MB memset starved VGA) ---
+
+static size_t countByte(uint32_t blocks, uint8_t v)
+{
+    size_t n = 0;
+    for (uint32_t b = 0; b < blocks; b++)
+        for (int i = 0; i < 0x2000; i++) n += g_blocks[b][i] == v;
+    return n;
+}
+
+static void spreadReset(uint32_t blocks)
+{
+    for (int b = 0; b < 256; b++) memset(g_blocks[b], 0xAA, 0x2000);
+    put(0x0000, {0x7C, 0x04, 0x00, 0x20, 0xFE});        // INC $0400 ; BRA *
+    g_m.loadRoms(g_rom, g_cart);
+    g_m.setRamBlocks(blocks);
+    g_m.reset(true, Coco3::ClearMode::Spread);
+}
+
+void test_spread_clear_is_bounded_per_line()
+{
+    spreadReset(64);
+    const size_t total = 64 * 0x2000;
+    TEST_ASSERT_EQUAL_UINT32(total, g_m.clearRemaining());
+    TEST_ASSERT_EQUAL(total, countByte(64, 0xAA));      // nothing yet
+    g_m.runFrame();
+    const size_t frame = size_t(kLinesPerFrame) * Coco3::kClearBytesPerLine;
+    TEST_ASSERT_EQUAL(total - frame, countByte(64, 0xAA));
+    TEST_ASSERT_EQUAL_UINT32(total - frame, g_m.clearRemaining());
+    TEST_ASSERT_EQUAL_HEX16(0x8000, g_m.cpu.r.pc);      // not one instruction
+    TEST_ASSERT_INT_WITHIN(6, 14901, int(g_m.cpuCyclesLastFrame));  // the time still passes
+}
+
+static void clearCompletesBeforeTheFirstInstruction(uint32_t blocks)
+{
+    spreadReset(blocks);
+    const size_t frame = size_t(kLinesPerFrame) * Coco3::kClearBytesPerLine;
+    const int frames = int((size_t(blocks) * 0x2000 + frame - 1) / frame);
+    for (int f = 1; f < frames; f++) {
+        g_m.runFrame();
+        TEST_ASSERT_TRUE(g_m.clearRemaining() > 0);
+        TEST_ASSERT_EQUAL_HEX16(0x8000, g_m.cpu.r.pc);
+        TEST_ASSERT_NOT_EQUAL(0xAB, g_blocks[0x38][0x400]);  // no INC on an uncleared byte
+    }
+    g_m.runFrame();
+    TEST_ASSERT_EQUAL_UINT32(0, g_m.clearRemaining());
+    // INC ran once, on a cleared byte, and nothing past the size was touched.
+    TEST_ASSERT_EQUAL_HEX8(1, g_blocks[0x38][0x400]);
+    g_blocks[0x38][0x400] = 0;
+    TEST_ASSERT_EQUAL(size_t(blocks) * 0x2000, countByte(blocks, 0x00));
+    if (blocks < 256) TEST_ASSERT_EQUAL_HEX8(0xAA, g_blocks[blocks][0]);
+}
+
+void test_spread_clear_completes_before_the_first_instruction_512k() { clearCompletesBeforeTheFirstInstruction(64); }
+void test_spread_clear_completes_before_the_first_instruction_2m() { clearCompletesBeforeTheFirstInstruction(256); }
+
+void test_soft_reset_keeps_the_clear_and_a_hard_one_restarts_it()
+{
+    spreadReset(64);
+    g_m.runFrame();
+    const uint32_t left = g_m.clearRemaining();
+    g_m.reset(false);
+    TEST_ASSERT_EQUAL_UINT32(left, g_m.clearRemaining());
+    g_m.runFrame();
+    TEST_ASSERT_EQUAL_HEX16(0x8000, g_m.cpu.r.pc);
+    g_m.reset(true, Coco3::ClearMode::Spread);
+    TEST_ASSERT_EQUAL_UINT32(64 * 0x2000, g_m.clearRemaining());
+    g_m.reset(true);                                    // ClearMode::Now: all at once
+    TEST_ASSERT_EQUAL_UINT32(0, g_m.clearRemaining());
+    TEST_ASSERT_EQUAL(64 * 0x2000, countByte(64, 0x00));
+}
+
 // The CPU through FF90/FFA1: 0x41 is 0x01 at 512K, its own block at 2 MB.
 void test_cpu_high_mmu_bits_by_ram_size()
 {
@@ -1312,6 +1384,10 @@ int main(int, char**)
     RUN_TEST(test_sound_rom_tone_and_fast_clock);
     RUN_TEST(test_ram_size_changes_only_at_a_hard_reset);
     RUN_TEST(test_hard_reset_clears_the_active_size);
+    RUN_TEST(test_spread_clear_is_bounded_per_line);
+    RUN_TEST(test_spread_clear_completes_before_the_first_instruction_512k);
+    RUN_TEST(test_spread_clear_completes_before_the_first_instruction_2m);
+    RUN_TEST(test_soft_reset_keeps_the_clear_and_a_hard_one_restarts_it);
     RUN_TEST(test_cpu_high_mmu_bits_by_ram_size);
     RUN_TEST(test_2m_constant_page_is_block_0x3f);
     RUN_TEST(test_2m_frame_records_the_ff9b_bank);
