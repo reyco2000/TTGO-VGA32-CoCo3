@@ -45,7 +45,7 @@ device/emu framework, which is too heavy for the ESP32.
 
 Cassette, serial/RS-232/Becker port, cartridge ROM packs (`.ccc`), save states,
 real joysticks, Hi-Res joystick interface, CoCo 3 mouse-as-mouse (e.g. hi-res interface),
-hard disk / VHD, networking. The design must not block adding real joysticks or
+hard disk / VHD (added after acceptance as MAME's `coco_vhd`, Task 28), networking. The design must not block adding real joysticks or
 cartridges later.
 
 ## 4. Anti-goals (failure even if it "works")
