@@ -215,7 +215,7 @@ void menuOpen()
     s_model.setCpu6309(g_cpuModel.load(std::memory_order_relaxed) == CpuModel::HD6309);
     s_model.setStatus("");
     show();
-    vgaSetOverlay(s_cells, true);
+    vgaSetOverlay(s_cells, true, true);
     s_active = true;
     Serial.printf("menu: open in %u ms\n", unsigned(millis() - s_openedAt));
 }

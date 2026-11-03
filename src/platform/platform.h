@@ -151,7 +151,9 @@ constexpr int kVgaOverlayCols = 40, kVgaOverlayRows = 20, kVgaOverlayCellLines =
 void vgaBegin();
 // rows: kVgaOverlayCols * kVgaOverlayRows bytes in internal RAM, read during the
 // VGA interrupt until overlay is off. Stays yours; changing it can only tear.
-void vgaSetOverlay(const uint8_t* rows, bool on);
+// opaque: no cell is 0, so the overlay draws every pixel of its lines and the picture
+// under it is not rendered at all. Leave it false when any cell can be 0.
+void vgaSetOverlay(const uint8_t* rows, bool on, bool opaque = false);
 // Colours of the given monitor; the picture may tear for a frame. RGB at start.
 void vgaSetMonitor(emu::MonitorType monitor);
 #ifdef VGA_STATS

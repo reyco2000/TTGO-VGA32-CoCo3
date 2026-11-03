@@ -69,6 +69,8 @@ static void render(const MenuModel& m)
 {
     memset(g_cells, 0, sizeof g_cells);
     m.render(g_cells);
+    // vgaSetOverlay(..., opaque) relies on this: the picture under the menu is not rendered.
+    for (int i = 0; i < kMenuCols * kMenuRows; i++) TEST_ASSERT_NOT_EQUAL_UINT8(0, g_cells[i]);
 }
 // The first row on the screen holding this text, or -1.
 static int findRow(const char* text)

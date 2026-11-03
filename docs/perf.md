@@ -328,7 +328,9 @@ closing was 9611 us (WIDTH 80) and 9590 us (HSCREEN 2), so **closing makes no ca
 burst**: `emuTask` restarts its schedule on resume and nothing is owed. HSCREEN 2's 14456.9 in the 8 s
 window is one printed window's edge over 7.3 s (one window read 15562), not a rate.
 
-The whole-screen overlay adds about 4000 cycles to the callback and 12 points of core 0,
+The F3 menu covers every cell, so while it is open `drawLine` skips `renderLine` (the PSRAM reads
+and the render) on the 240 lines it covers and draws only the overlay; the perf overlay has empty
+cells, so it still renders the picture. The figures below were taken before that skip. The whole-screen overlay adds about 4000 cycles to the callback and 12 points of core 0,
 because every line now also draws 40 cells over the picture it has rendered. 25360 is
 inside the last clean point of 28000. The core 0 load falls back on closing.
 
