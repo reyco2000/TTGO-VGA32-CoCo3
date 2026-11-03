@@ -2,11 +2,13 @@
 // copyright-holders:Nathan Woods, reyco
 #include "emu/coco3.h"
 #include <cstring>
+#include "emu/vhd.h"
 #include "emu/wd1793.h"
 
 namespace emu {
 
 EMU_CPU6809_RUNNER(runCoco3Cpu, Coco3)
+EMU_CPU6309_EXT(runCoco3Cpu6309, Coco3)
 
 namespace {
 // MAME mc6847.cpp / gime.cpp: FS falls on line 25+192+26+1 and rises one line
@@ -30,6 +32,7 @@ Coco3::Coco3() : gime(mem), cpu(*this)
     pia1.onPbWrite = onPia1Pb;
     pia1.onCb2 = onPia1Cb2;
     cpu.setCycleNoteHandler(onSoundNote, this);
+    cpu.setExt6309(runCoco3Cpu6309);   // the 6309 extension in IRAM too; setCpuModel() picks the model
 }
 
 void Coco3::attachRam(int block, uint8_t* p) { mem.attachBlock(block, p); }
@@ -42,13 +45,30 @@ void Coco3::loadRoms(const uint8_t* coco3, const uint8_t* disk)
     gime.setFloatingBus(mem.romVector(0xFFFF));
 }
 
-void Coco3::reset(bool hard)
+void Coco3::attachVhd(Vhd* v)
+{
+    vhd_ = v;
+    if (v) v->setBus(vhdRead, vhdWrite, this);
+}
+
+uint8_t Coco3::vhdRead(void* self, uint16_t a) { return static_cast<Coco3*>(self)->read(a); }
+void Coco3::vhdWrite(void* self, uint16_t a, uint8_t v) { static_cast<Coco3*>(self)->write(a, v); }
+
+void Coco3::reset(bool hard, ClearMode clear)
 {
     if (hard) {
-        // Only the size the machine now has: blocks past 512K are out of sight at 512K,
-        // and clearing 2 MB, 1.9 MB of it PSRAM, already makes this the longest frame.
+        // Only the size the machine now has: blocks past 512K are out of sight at 512K.
+        // Task 27: 2 MB in one memset, 1.9 MB of it PSRAM, took 142 ms and left the VGA
+        // interrupt ~430 late lines short of PSRAM, hence Spread from the running machine.
         mem.setBlockCount(ramBlocks_);
-        for (uint32_t b = 0; b < mem.blockCount(); b++) memset(mem.blockPtr(b), 0x00, kBlockSize);
+        clearPos_ = 0;
+        clearEnd_ = mem.blockCount() * kBlockSize;
+        if (clear == ClearMode::Now) {
+            for (uint32_t b = 0; b < mem.blockCount(); b++) memset(mem.blockPtr(b), 0x00, kBlockSize);
+            clearPos_ = clearEnd_;
+        }
+        hold_ = clearPos_ < clearEnd_ ? kHoldClear : 0;
+        cpu.setModel(cpuModel_);        // cpu.reset() below applies it; a soft one re-applies the current model
     }
     gime.reset();
     pia0.reset();
@@ -78,6 +98,8 @@ void Coco3::reset(bool hard)
     if (fdc) fdc->reset();
     fdcNmi_ = fdcHalt_ = false;
     cpu.setHalt(false);
+    if (vhd_) vhd_->reset();            // a command in flight lets go of the CPU
+    hold_ &= uint8_t(~kHoldVhd);
 
     syncIrqLines();
     cpu.reset();
@@ -225,7 +247,7 @@ EMU_HOT uint8_t Coco3::readHigh(uint16_t a)
     else if (a < 0xFF10)  v = pia0.read(a & 3);
     else if (a >= 0xFF20 && a < 0xFF30) v = pia1.read(a & 3);
     else if (a >= 0xFF40 && a < 0xFF60) return readScs(a);
-    else                  return mem.romVector(0xFFFF);   // floating
+    else                  return readOther(a);
     syncIrqLines();                                       // reads acknowledge interrupts
     return v;
 }
@@ -243,8 +265,67 @@ EMU_HOT void Coco3::writeHigh(uint16_t a, uint8_t v)
     else if (a < 0xFF10)  pia0.write(a & 3, v);
     else if (a >= 0xFF20 && a < 0xFF30) pia1.write(a & 3, v);
     else if (a >= 0xFF40 && a < 0xFF60) { writeScs(a, v); return; }
-    else return;
+    else { writeOther(a, v); return; }
     syncIrqLines();
+}
+
+// Off the hot path, in flash: only what no chip claims gets here.
+// MAME coco.cpp ff60_read: $FF80-$FF85 (offsets 32-37) to current_vhd(), the rest
+// floating. MAME floating_bus_read(): the byte at $FFFF.
+uint8_t Coco3::readOther(uint16_t a)
+{
+    if (vhd_ && a >= 0xFF80 && a <= 0xFF85 && vhd_->selected()) return vhd_->read(uint8_t(a - 0xFF80));
+    return mem.romVector(0xFFFF);
+}
+
+// ff60_write: $FF86 (offset 38) selects the drive whatever is selected now.
+void Coco3::writeOther(uint16_t a, uint8_t v)
+{
+    if (!vhd_ || a < 0xFF80 || a > 0xFF86) return;
+    if (a == 0xFF86) vhd_->write(6, v);
+    else if (vhd_->selected()) vhd_->write(uint8_t(a - 0xFF80), v);
+    if (vhd_->busy() && !(hold_ & kHoldVhd)) {
+        // MAME is done inside this write. Here the CPU stops after this instruction
+        // and waits for the sector, so the next one sees the final status.
+        hold_ |= kHoldVhd;
+        cpu.setHalt(true);
+    }
+}
+
+void Coco3::clearStep(uint32_t maxBytes)
+{
+    while (maxBytes && clearPos_ < clearEnd_) {
+        const uint32_t off = clearPos_ % kBlockSize;
+        uint32_t n = kBlockSize - off;
+        if (n > maxBytes) n = maxBytes;
+        if (n > clearEnd_ - clearPos_) n = clearEnd_ - clearPos_;
+        memset(mem.blockPtr(clearPos_ / kBlockSize) + off, 0x00, n);
+        clearPos_ += n;
+        maxBytes -= n;
+    }
+    if (clearPos_ >= clearEnd_) hold_ &= uint8_t(~kHoldClear);
+}
+
+// A line in which the CPU is held: it gets the line's cycles and runs none of them,
+// as in a HALT, unless what held it lets go here. The clear isn't done here: per line
+// it would go out in one burst a frame, held lines costing nothing (ClearPacer).
+int Coco3::holdLine(int budget)
+{
+    if (hold_ & kHoldVhd) {
+        vhd_->tick();
+        if (!vhd_->busy()) {
+            hold_ &= uint8_t(~kHoldVhd);
+            if (!fdcHalt_) cpu.setHalt(false);  // the cartridge's HALT may still want it
+        }
+    }
+    return hold_ ? budget : runCoco3Cpu(cpu, budget);
+}
+
+// A command dropped by a reset or a remount leaves its answer in the port with nothing
+// held to poll it: taken here, so the port is free before the next command.
+void Coco3::collectVhd()
+{
+    if (!(hold_ & kHoldVhd)) vhd_->tick();
 }
 
 // --------------------------------------------------------------------------
@@ -297,7 +378,7 @@ EMU_HOT void Coco3::runFrame()
         const int budget = accum_ >> 16;
         int used = 0;
         if (budget > 0) {
-            used = runCoco3Cpu(cpu, budget);
+            used = __builtin_expect(hold_ != 0, 0) ? holdLine(budget) : runCoco3Cpu(cpu, budget);
             accum_ -= int32_t(used) * 0x10000;
             total += uint32_t(used);
         }
@@ -324,6 +405,7 @@ EMU_HOT void Coco3::runFrame()
         }
         pushSample(used);
     }
+    if (vhd_ && __builtin_expect(vhd_->ioBusy(), 0)) collectVhd();
     gime.newFrame();
     video.publish();
     cpuCyclesLastFrame = total;

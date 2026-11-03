@@ -19,6 +19,7 @@ device/emu framework, which is too heavy for the ESP32.
 
 1. Boot CoCo 3 with Disk Extended Color BASIC from user-supplied ROMs.
 2. 512K RAM CoCo 3 (OS-9 Level 2 capable memory map); 2 MB selectable in the F3 menu (added after acceptance, Task 23).
+   HD6309 selectable in the F3 menu (6809 at power-on), with native mode at full speed (added after acceptance, Tasks 24-27).
 3. Always full speed, 60 FPS, in both normal (0.89 MHz) and fast (1.79 MHz, `$FFD9`) modes.
 4. VGA video for all GIME text and graphics modes plus CoCo 1/2 compatible (VDG-style) modes, 64-color palette.
 5. PS/2 keyboard mapped to the CoCo keyboard matrix.
@@ -44,7 +45,7 @@ device/emu framework, which is too heavy for the ESP32.
 
 Cassette, serial/RS-232/Becker port, cartridge ROM packs (`.ccc`), save states,
 real joysticks, Hi-Res joystick interface, CoCo 3 mouse-as-mouse (e.g. hi-res interface),
-hard disk / VHD, networking. The design must not block adding real joysticks or
+hard disk / VHD (added after acceptance as MAME's `coco_vhd`, Task 28), networking. The design must not block adding real joysticks or
 cartridges later.
 
 ## 4. Anti-goals (failure even if it "works")

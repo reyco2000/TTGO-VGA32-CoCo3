@@ -20,14 +20,16 @@ extern emu::Coco3 g_machine;
 // g_paused still reads true until emuTask has resumed, so it would not yet
 // acknowledge the new request.
 extern std::atomic<bool> g_pauseRequest, g_paused;
-// Any core: emuTask resets the machine before its next frame. The later of two
-// requests in the same frame wins.
-enum : int { kResetNone = 0, kResetSoft = 1, kResetHard = 2 };
+// Any core: emuTask resets the machine before its next frame. Ask with
+// menuRequestReset() (menu_logic.h, with kResetNone/Soft/Hard): of two requests in
+// the same frame, a hard one wins.
 extern std::atomic<int> g_resetRequest;
 // The RAM size, kBlockCount (512K) or kMaxBlockCount (2 MB), that emuTask gives the
 // machine at its next hard reset. Store it before the reset request: that store's
 // release publishes it. Power-on 512K, and not kept anywhere across a power cycle.
 extern std::atomic<uint32_t> g_ramBlocks;
+// The same for the CPU, emu::CpuModel::MC6809 (power-on) or HD6309. Never saved.
+extern std::atomic<emu::CpuModel> g_cpuModel;
 void emuTask(void*);
 
 // --- task_pin.cpp -----------------------------------------------------------
@@ -84,22 +86,27 @@ void audioPrintStats(emu::AudioRing<emu::kAudioRingSize>&, uint32_t fillMin, uin
 
 // --- sd_disk.cpp ------------------------------------------------------------
 // Call from core 0, once, after the card is mounted and before machine.reset(): starts
-// diskTask on core 0 and gives the machine its floppy controller, all drives empty.
+// diskTask on core 0 and gives the machine its floppy controller and its two virtual hard
+// disks (emu/vhd.h), all drives empty.
 void diskBegin(emu::Coco3& machine);
 void diskTask(void*);
 // emuTask calls this between frames and while paused: drive changes reach the controller
 // here. Costs one atomic load when there are none.
 void diskCore1Service();
-// These three: from core 0, not from diskTask, with emuTask started, and paused or not.
+// These five: from core 0, not from diskTask, with emuTask started, and paused or not.
 // They wait for the request in flight, then the card, and for mount and unmount also for
 // the next frame boundary or pause tick, so up to about a frame plus the card's time.
 // A request still queued for the old image finishes on it first.
 //
 // path is relative to the volume, like kDiskDir + name. On failure the drive is left empty
-// and errMsg has one line for the user. An image in two drives at once is refused. At most
-// kSdMaxFiles (rom_loader.cpp) images can be open.
+// and errMsg has one line for the user. An image in two drives at once is refused, hard
+// disks included. At most kSdMaxFiles (rom_loader.cpp) images can be open.
 bool diskMount(int drive, const char* path, char* errMsg, size_t errLen);
 void diskUnmount(int drive);    // flush + close
+// The same for hard disk unit 0 or 1 and a .vhd: any file mounts (MAME checks nothing),
+// and a read-only one answers its writes with $05. Not kept across a power cycle.
+bool vhdMount(int unit, const char* path, char* errMsg, size_t errLen);
+void vhdUnmount(int unit);      // flush + close
 // Writes are flushed within 500 ms of the first one since the last flush.
 void diskFlushAll();
 #ifdef VGA_STATS
@@ -144,7 +151,9 @@ constexpr int kVgaOverlayCols = 40, kVgaOverlayRows = 20, kVgaOverlayCellLines =
 void vgaBegin();
 // rows: kVgaOverlayCols * kVgaOverlayRows bytes in internal RAM, read during the
 // VGA interrupt until overlay is off. Stays yours; changing it can only tear.
-void vgaSetOverlay(const uint8_t* rows, bool on);
+// opaque: no cell is 0, so the overlay draws every pixel of its lines and the picture
+// under it is not rendered at all. Leave it false when any cell can be 0.
+void vgaSetOverlay(const uint8_t* rows, bool on, bool opaque = false);
 // Colours of the given monitor; the picture may tear for a frame. RGB at start.
 void vgaSetMonitor(emu::MonitorType monitor);
 #ifdef VGA_STATS

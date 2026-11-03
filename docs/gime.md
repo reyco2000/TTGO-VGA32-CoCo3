@@ -249,7 +249,14 @@ RAM size: at 512K the MMU's bits 7-6 and `$FF9B` fold away. At 2 MB the MMU uses
 and `$FF9B` bits 1-0 pick the 512K bank the video reads (`LineState::bank`, ORed into the
 address per line as `record_scanline_res()` does; bits 3-2 and 5-4 are past 2 MB and wrap
 away). The F3 menu's Memory row changes the size with a hard reset, applied on core 1, which
-clears only the size now in use.
+clears only the size now in use. That clear is paced in real time (`Coco3::ClearMode::Spread`,
+`emu/clear_pacer.h`): emuTask clears 256 bytes (about 17 us of saturated PSRAM) then waits at
+least 50 us, in its slack before each frame's deadline, with the CPU held until the last byte.
+That is about a quarter of PSRAM's time, spread over the frame; 2 MB takes about 38 frames
+(0.63 s) and 512K about 10 (0.17 s). One 2 MB memset took 142 ms and starved the VGA
+interrupt of PSRAM (Task 27: ~430 late lines); a bound per emulated line would not have
+helped, since held lines cost nothing and a frame's share would still go out in one burst.
+The boot's first reset, before VGA starts, still clears at once.
 
 ### Optional build flags
 

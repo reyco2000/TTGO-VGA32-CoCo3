@@ -3,6 +3,7 @@
 // The part of the F3 menu that knows nothing of the board: the listing and what each key
 // does. What it does to the machine is checked on the board: docs/perf.md.
 #include <unity.h>
+#include <atomic>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -68,6 +69,8 @@ static void render(const MenuModel& m)
 {
     memset(g_cells, 0, sizeof g_cells);
     m.render(g_cells);
+    // vgaSetOverlay(..., opaque) relies on this: the picture under the menu is not rendered.
+    for (int i = 0; i < kMenuCols * kMenuRows; i++) TEST_ASSERT_NOT_EQUAL_UINT8(0, g_cells[i]);
 }
 // The first row on the screen holding this text, or -1.
 static int findRow(const char* text)
@@ -621,7 +624,8 @@ void test_main_screen_lists_every_item_within_the_overlay()
 {
     MenuModel m;
     render(m);
-    for (const char* t : {"0: (empty)", "1: (empty)", "Eject drive 0", "Eject drive 1", "New blank disk", "Joystick: Right",
+    for (const char* t : {"0: (empty)", "1: (empty)", "Hard disk 0: (empty)", "Hard disk 1: (empty)", "Eject drive 0",
+                          "New blank disk", "Joystick: Right",
                           "Keyboard: Symbol", "Monitor: RGB", "Artifact: Off", "Memory: 512K", "Soft reset", "Hard reset", "Perf overlay: Off"})
         TEST_ASSERT_TRUE_MESSAGE(findRow(t) >= 0, t);
     for (size_t i = 0; i < sizeof g_cells; i++) TEST_ASSERT_NOT_EQUAL(0, g_cells[i]);  // no see-through cell
@@ -678,7 +682,8 @@ void test_drive_items_ask_for_the_list()
 void test_eject_only_with_something_in_the_drive()
 {
     MenuModel m;
-    moveTo(m, MenuItem::Eject1);
+    moveTo(m, MenuItem::Eject);
+    m.key(MenuKey::Right, true);
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
     render(m);
     TEST_ASSERT_TRUE(findRow("Drive 1 is empty") >= 0);
@@ -804,6 +809,147 @@ void test_memory_reopened_shows_what_the_machine_has()
     TEST_ASSERT_TRUE(findRow("Memory: 2M") >= 0);
     TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+}
+// The CPU row: the Memory row's pattern.
+void test_cpu_row_sits_under_memory_and_starts_at_6809()
+{
+    MenuModel m;
+    TEST_ASSERT_FALSE(m.settings().cpu6309);
+    render(m);
+    TEST_ASSERT_EQUAL_INT(findRow("Memory: 512K") + 1, findRow("CPU: 6809"));
+    TEST_ASSERT_EQUAL_INT(findRow("CPU: 6809") + 1, findRow("Soft reset"));
+    moveTo(m, MenuItem::Cpu);
+    render(m);
+    TEST_ASSERT_TRUE(inverse(findRow("CPU: 6809")));
+    for (size_t i = 0; i < sizeof g_cells; i++) TEST_ASSERT_NOT_EQUAL(0, g_cells[i]);
+}
+void test_cpu_steps_without_resetting()
+{
+    MenuModel m;
+    moveTo(m, MenuItem::Cpu);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.settings().cpu6309);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("CPU: 6309  (Enter: hard reset)") >= 0);
+    TEST_ASSERT_TRUE(findRow("Enter resets the CoCo with 6309") >= 0);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::None);
+    TEST_ASSERT_FALSE(m.settings().cpu6309);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("CPU: 6809") >= 0);
+    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
+    TEST_ASSERT_TRUE(findRow("Enter resets") < 0);
+}
+void test_cpu_enter_applies_a_change_once()
+{
+    MenuModel m;
+    moveTo(m, MenuItem::Cpu);
+    m.key(MenuKey::Right, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Cpu);
+    TEST_ASSERT_TRUE(m.settings().cpu6309);
+    TEST_ASSERT_FALSE(m.settings().ram2M);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("CPU: 6309") >= 0);
+    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    m.key(MenuKey::Left, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Cpu);
+    TEST_ASSERT_FALSE(m.settings().cpu6309);
+}
+// Enter with nothing to apply says how to change it, on both rows.
+void test_enter_without_a_change_gives_the_how_to()
+{
+    MenuModel m;
+    moveTo(m, MenuItem::Cpu);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("CPU is already 6809: <- -> then Enter") >= 0);
+    m.setCpu6309(true);
+    m.key(MenuKey::Enter, true);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("CPU is already 6309: <- -> then Enter") >= 0);
+    m.key(MenuKey::Up, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Memory is already 512K: <- -> then Enter") >= 0);
+    TEST_ASSERT_EQUAL_size_t(40, trimmed(findRow("Memory is already 512K")).size());   // the whole of it fits
+    m.setRam2M(true);
+    m.key(MenuKey::Enter, true);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Memory is already 2M: <- -> then Enter") >= 0);
+}
+void test_cpu_reopened_shows_what_the_machine_has()
+{
+    MenuModel m;
+    moveTo(m, MenuItem::Cpu);
+    m.key(MenuKey::Right, true);    // stepped, never applied
+    m.setCpu6309(false);            // what menu.cpp does on open
+    TEST_ASSERT_FALSE(m.settings().cpu6309);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("CPU: 6809") >= 0);
+    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
+    m.setCpu6309(true);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("CPU: 6309") >= 0);
+    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+}
+// Both rows changed: one hard reset gives both, from either row, as the status says.
+void test_memory_and_cpu_pending_together_apply_together()
+{
+    MenuModel m;
+    moveTo(m, MenuItem::Memory);
+    m.key(MenuKey::Right, true);
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Right, true);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Memory: 2M  (Enter: hard reset)") >= 0);
+    TEST_ASSERT_TRUE(findRow("CPU: 6309  (Enter: hard reset)") >= 0);
+    TEST_ASSERT_TRUE(findRow("Enter resets the CoCo with 2M and 6309") >= 0);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Cpu);
+    TEST_ASSERT_TRUE(m.settings().ram2M);
+    TEST_ASSERT_TRUE(m.settings().cpu6309);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
+    m.key(MenuKey::Up, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);     // the Memory row's went too
+
+    // From the Memory row, with the CPU's waiting; undoing one leaves the other's status.
+    m.key(MenuKey::Left, true);
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Left, true);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Enter resets the CoCo with 512K and 6809") >= 0);
+    m.key(MenuKey::Up, true);
+    m.key(MenuKey::Right, true);    // Memory back to what it has
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Enter resets the CoCo with 6809") >= 0);
+    m.key(MenuKey::Left, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Memory);
+    TEST_ASSERT_FALSE(m.settings().ram2M);
+    TEST_ASSERT_FALSE(m.settings().cpu6309);
+    // Enter on a row with no change of its own doesn't apply the other's.
+    m.key(MenuKey::Right, true);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Memory: 2M  (Enter: hard reset)") >= 0);
+}
+// F12 and Ctrl+F12, the menu's resets: hard wins in either order, and none is lost.
+void test_reset_requests_hard_wins_over_soft()
+{
+    std::atomic<int> r{kResetNone};
+    menuRequestReset(r, kResetSoft);
+    TEST_ASSERT_EQUAL_INT(kResetSoft, r.load());
+    menuRequestReset(r, kResetHard);
+    TEST_ASSERT_EQUAL_INT(kResetHard, r.load());
+    menuRequestReset(r, kResetSoft);    // an F12 after a size or CPU change's hard reset
+    TEST_ASSERT_EQUAL_INT(kResetHard, r.load());
+    menuRequestReset(r, kResetHard);
+    TEST_ASSERT_EQUAL_INT(kResetHard, r.load());
+    r.store(kResetNone);                // emuTask took it
+    menuRequestReset(r, kResetSoft);
+    menuRequestReset(r, kResetSoft);
+    TEST_ASSERT_EQUAL_INT(kResetSoft, r.load());
 }
 void test_resets_ask_for_themselves()
 {
@@ -1032,6 +1178,114 @@ void test_odd_characters_cannot_reach_the_overlay_as_codes()
     }
 }
 
+// --- hard disks ----------------------------------------------------------------
+
+void test_vhd_names()
+{
+    TEST_ASSERT_TRUE(menuIsVhdName("os9.vhd"));
+    TEST_ASSERT_TRUE(menuIsVhdName("NITROS9.VHD"));
+    TEST_ASSERT_FALSE(menuIsVhdName("._NITROS9.VHD"));
+    TEST_ASSERT_FALSE(menuIsVhdName(".vhd"));
+    TEST_ASSERT_FALSE(menuIsVhdName("a.dsk"));
+    TEST_ASSERT_FALSE(menuIsDiskName("a.vhd"));
+}
+// Twenty rows: the items end on row 16, the status line is 17, then the note and the help.
+void test_main_screen_fits_with_the_hard_disk_rows()
+{
+    MenuModel m;
+    render(m);
+    TEST_ASSERT_EQUAL_INT(2, findRow("0: (empty)"));
+    TEST_ASSERT_EQUAL_INT(4, findRow("Hard disk 0: (empty)"));
+    TEST_ASSERT_EQUAL_INT(5, findRow("Hard disk 1: (empty)"));
+    TEST_ASSERT_EQUAL_INT(16, findRow("Perf overlay"));
+    TEST_ASSERT_EQUAL_INT(kMenuRows - 1, findRow("Esc or F3 close"));
+    m.setDrive(kMenuHardDisk0, "NITROS9.VHD");
+    m.setDrive(kMenuHardDisk0 + 1, nullptr);
+    render(m);
+    TEST_ASSERT_EQUAL_STRING("Hard disk 0: NITROS9.VHD", trimmed(findRow("Hard disk 0:")).c_str());
+    TEST_ASSERT_TRUE(m.driveEmpty(kMenuHardDisk0 + 1));
+    TEST_ASSERT_FALSE(m.driveEmpty(kMenuHardDisk0));
+}
+void test_hard_disk_rows_ask_for_the_list()
+{
+    MenuModel m;
+    moveTo(m, MenuItem::Hard0);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
+    TEST_ASSERT_EQUAL_INT(kMenuHardDisk0, m.actDrive());
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
+    TEST_ASSERT_EQUAL_INT(kMenuHardDisk0 + 1, m.actDrive());
+}
+void test_eject_steps_through_all_four_drives()
+{
+    MenuModel m;
+    moveTo(m, MenuItem::Eject);
+    const char* const rows[] = {"Eject drive 0", "Eject drive 1", "Eject hard disk 0", "Eject hard disk 1"};
+    for (int i = 0; i < 5; i++) {
+        render(m);
+        TEST_ASSERT_TRUE_MESSAGE(findRow(rows[i % 4]) >= 0, rows[i % 4]);
+        TEST_ASSERT_TRUE(inverse(findRow(rows[i % 4])));
+        m.key(MenuKey::Right, true);
+    }
+    m.key(MenuKey::Left, true);
+    m.key(MenuKey::Left, true);                     // back round to hard disk 1
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Eject hard disk 1") >= 0);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Hard disk 1 is empty") >= 0);
+    m.setDrive(kMenuHardDisk0 + 1, "OS9.VHD");
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Eject);
+    TEST_ASSERT_EQUAL_INT(kMenuHardDisk0 + 1, m.actDrive());
+}
+// The hard disk rows list .vhd files, the drives .dsk, from the same folder.
+void test_hard_disk_list_shows_only_vhd_files()
+{
+    touch(g_a, "game.dsk");
+    touch(g_a, "nitros9.vhd");
+    touch(g_a, "BIG.VHD");
+    touch(g_a, "._BIG.VHD");
+    MenuModel m;
+    m.setFolder("/a/");
+    moveTo(m, MenuItem::Hard1);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
+    m.readFolder(g_root, g_block, sizeof g_block);
+    m.showList(m.actDrive());
+    TEST_ASSERT_TRUE(has(m.list(), "nitros9.vhd"));
+    TEST_ASSERT_TRUE(has(m.list(), "BIG.VHD"));
+    TEST_ASSERT_FALSE(has(m.list(), "game.dsk"));
+    TEST_ASSERT_FALSE(has(m.list(), "._BIG.VHD"));
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Hard disk 1: pick a .vhd") == 0);
+    TEST_ASSERT_TRUE(enterOn(m, "nitros9.vhd") == MenuAct::Mount);
+    TEST_ASSERT_EQUAL_INT(kMenuHardDisk0 + 1, m.actDrive());
+    char path[kMenuPathSize];
+    TEST_ASSERT_TRUE(m.diskPath(path, sizeof path));
+    TEST_ASSERT_EQUAL_STRING("/a/nitros9.vhd", path);
+
+    m.hideList();
+    m.key(MenuKey::Home, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
+    m.readFolder(g_root, g_block, sizeof g_block);
+    m.showList(m.actDrive());
+    TEST_ASSERT_TRUE(has(m.list(), "game.dsk"));
+    TEST_ASSERT_FALSE(has(m.list(), "nitros9.vhd"));
+    render(m);
+    TEST_ASSERT_TRUE(findRow("Drive 0: pick a disk") == 0);
+}
+void test_empty_hard_disk_list_says_no_vhd()
+{
+    touch(g_a, "game.dsk");
+    MenuModel m;
+    m.setFolder("/a/");
+    moveTo(m, MenuItem::Hard0);
+    m.key(MenuKey::Enter, true);
+    m.readFolder(g_root, g_block, sizeof g_block);
+    m.showList(m.actDrive());
+    render(m);
+    TEST_ASSERT_TRUE(findRow("No .vhd files") >= 0);
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -1089,6 +1343,13 @@ int main(int, char**)
     RUN_TEST(test_memory_enter_applies_a_change_once);
     RUN_TEST(test_memory_enter_without_a_change_does_not_reset);
     RUN_TEST(test_memory_reopened_shows_what_the_machine_has);
+    RUN_TEST(test_cpu_row_sits_under_memory_and_starts_at_6809);
+    RUN_TEST(test_cpu_steps_without_resetting);
+    RUN_TEST(test_cpu_enter_applies_a_change_once);
+    RUN_TEST(test_enter_without_a_change_gives_the_how_to);
+    RUN_TEST(test_cpu_reopened_shows_what_the_machine_has);
+    RUN_TEST(test_memory_and_cpu_pending_together_apply_together);
+    RUN_TEST(test_reset_requests_hard_wins_over_soft);
     RUN_TEST(test_resets_ask_for_themselves);
     RUN_TEST(test_function_keys_work_from_any_screen);
     RUN_TEST(test_status_line_shows_one_line_and_clears_on_a_key);
@@ -1105,5 +1366,11 @@ int main(int, char**)
     RUN_TEST(test_empty_root_says_so_and_enter_does_nothing);
     RUN_TEST(test_empty_folder_says_so_and_up_still_works);
     RUN_TEST(test_odd_characters_cannot_reach_the_overlay_as_codes);
+    RUN_TEST(test_vhd_names);
+    RUN_TEST(test_main_screen_fits_with_the_hard_disk_rows);
+    RUN_TEST(test_hard_disk_rows_ask_for_the_list);
+    RUN_TEST(test_eject_steps_through_all_four_drives);
+    RUN_TEST(test_hard_disk_list_shows_only_vhd_files);
+    RUN_TEST(test_empty_hard_disk_list_says_no_vhd);
     return UNITY_END();
 }
