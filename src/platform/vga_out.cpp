@@ -42,6 +42,13 @@ std::atomic<const uint8_t*> s_overlay{nullptr};
 // Set before s_overlay is: every cell is non-zero, so the overlay covers its lines and
 // the picture under them need not be rendered.
 std::atomic<bool> s_overlayOpaque{false};
+// The pixel overlay (the F3 menu): kWidth * kVisibleRows device pixels in PSRAM, each
+// pixel x of a line at index x ^ 2, the order the I2S FIFO takes them in. When set it
+// is the whole picture.
+constexpr int kVisibleRows = kHeight / 2;
+static_assert(kVgaPixelWidth == kWidth && kVgaPixelHeight == kVisibleRows, "pixel overlay size");
+std::atomic<const uint8_t*> s_pixelOverlay{nullptr};
+uint8_t* s_pixelBuffer;
 
 #ifdef VIDEO_PER_FRAME_STATE
 LineState s_line0;          // the frame's mode and palette
@@ -123,7 +130,18 @@ IRAM_ATTR void noteLine(int line, uint32_t cycles)
 // One CoCo line to the buffer its two VGA lines share.
 IRAM_ATTR void drawLine(const LineState* frame, int line, uint8_t* dest)
 {
-    // One load per line. An opaque overlay (the F3 menu: no cell is 0) writes all 640
+    // One load per line. The pixel overlay is already in device order: copied straight
+    // across, with no render, no cells and no reads of video RAM.
+    const uint8_t* fb = s_pixelOverlay.load(std::memory_order_acquire);
+    if (fb) {
+        if (unsigned(line) >= unsigned(kVisibleRows)) return;
+        const uint32_t* src = reinterpret_cast<const uint32_t*>(fb + line * kWidth);
+        uint32_t* dst = reinterpret_cast<uint32_t*>(dest);
+        for (int i = 0; i < kWidth / 4; i++) dst[i] = src[i];
+        return;
+    }
+
+    // An opaque overlay (the F3 menu: no cell is 0) writes all 640
     // pixels of the lines it covers, so the render and its PSRAM reads are skipped.
     const uint8_t* cells = s_overlay.load(std::memory_order_acquire);
     const bool covered = cells && s_overlayOpaque.load(std::memory_order_relaxed) &&
@@ -243,6 +261,10 @@ void vgaBegin()
         for (int x = 0; x < kWidth; x++) buf[x] = s_raw[0];
     }
 
+    // Allocated once and never freed: the interrupt may read it at any time once set.
+    s_pixelBuffer = static_cast<uint8_t*>(ps_malloc(size_t(kWidth) * kVisibleRows));
+    if (s_pixelBuffer) memset(s_pixelBuffer, s_raw[0], size_t(kWidth) * kVisibleRows);
+
     s_vga->run();
 
     // run() names core 0 the busy one. FabGL's quietCore() picks where its other
@@ -254,6 +276,21 @@ void vgaSetOverlay(const uint8_t* rows, bool on, bool opaque)
 {
     s_overlayOpaque.store(opaque, std::memory_order_relaxed);
     s_overlay.store(on ? rows : nullptr, std::memory_order_release);
+}
+
+void vgaSetPixelOverlay(const uint8_t* fb, bool on)
+{
+    s_pixelOverlay.store(on ? fb : nullptr, std::memory_order_release);
+}
+
+uint8_t* vgaPixelBuffer()
+{
+    return s_pixelBuffer;
+}
+
+const uint8_t* vgaRawPalette()
+{
+    return s_raw;
 }
 
 #ifdef VGA_STATS
