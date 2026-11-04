@@ -40,8 +40,6 @@ uint32_t s_overlayFg, s_overlayBg;      // the pixel in all 4 bytes of a word
 uint32_t s_overlayMask[4];              // from 2 font bits, leftmost highest: their 2 pixels each
 
 std::atomic<const uint8_t*> s_overlay{nullptr};
-// Set before s_overlay is: every cell is non-zero, so the overlay covers its lines and
-// the picture under them need not be rendered.
 // The pixel overlay (the F3 menu): kWidth * kVisibleRows pixels of 4 bits, menu palette
 // indices, in PSRAM, laid out as menu_canvas.h says. When set it is the whole picture.
 // Half the bytes of one device pixel each: PSRAM reads (cache misses, the buffer being
