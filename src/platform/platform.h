@@ -61,8 +61,9 @@ void inputPrintStats();         // one line to Serial per call
 // (first false for a typematic repeat), and when menuActive goes false the menu has shut:
 // the machine runs again with no time owed.
 //
-// The overlay: the menu covers the whole screen and wins while it is up. The perf overlay
-// keeps its on/off state underneath, F11 or the item changing it, and comes back on close.
+// The overlay: the menu is the pixel overlay (vgaSetPixelOverlay), the whole picture while
+// it is up; it does not open if vgaPixelBuffer() is null. The perf overlay keeps its on/off
+// state underneath, F11 or the Setup row changing it, and comes back on close.
 //
 // Swapping a disk: a write the machine has assembled but not yet sent to the disk service
 // lands on the image then in the drive, as it would on a real floppy with a disk changed

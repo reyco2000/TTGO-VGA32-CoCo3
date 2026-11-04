@@ -1,9 +1,12 @@
 // license:BSD-3-Clause
 // copyright-holders:reyco
-// The part of the F3 menu that knows nothing of the board: the listing and what each key
-// does. What it does to the machine is checked on the board: docs/perf.md.
+// The part of the F3 menu that knows nothing of the board: the listing, what each key
+// does, and what it paints (on a host MenuCanvas, with a recorder of the text drawn).
+// What it does to the machine is checked on the board: docs/perf.md.
 #include <unity.h>
+#include <array>
 #include <atomic>
+#include <initializer_list>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -14,9 +17,99 @@
 #include <vector>
 #include "platform/menu_logic.h"
 
+using namespace menudraw;
+
 static char g_root[64], g_a[96], g_b[96];
-static uint8_t g_cells[kMenuCols * kMenuRows];
 alignas(4) static uint8_t g_block[16 * 1024];   // what menu.cpp gets from internal RAM
+
+// --- the canvas -----------------------------------------------------------------
+
+static constexpr int W = 640, H = 240;
+static constexpr uint8_t kUntouched = 0xFF;     // never a raw pixel of the identity LUT
+static uint8_t g_fb[W * H], g_before[W * H];
+static uint8_t g_raw[64];
+// The board's font sizes (FabGL 6x8, 8x8, 8x14); every glyph a pattern, so text paints.
+static uint8_t g_glyphs[256 * 14];
+static const MenuFont kFonts[3] = {{6, 8, g_glyphs}, {8, 8, g_glyphs}, {8, 14, g_glyphs}};
+
+struct Text {
+    std::string s;
+    int x, y;
+    uint16_t fg, bg;
+};
+
+// MenuCanvas, keeping a note of every string drawn.
+struct RecCanvas {
+    MenuCanvas c{g_fb, g_raw};
+    std::vector<Text> texts;
+    RecCanvas() { c.setFonts(&kFonts[0], &kFonts[1], &kFonts[2]); }
+    void fillScreen(uint16_t col) { c.fillScreen(col); }
+    void drawPixel(int32_t x, int32_t y, uint16_t col) { c.drawPixel(x, y, col); }
+    void fillRect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t col) { c.fillRect(x, y, w, h, col); }
+    void drawRect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t col) { c.drawRect(x, y, w, h, col); }
+    void drawFastHLine(int32_t x, int32_t y, int32_t w, uint16_t col) { c.drawFastHLine(x, y, w, col); }
+    void drawFastVLine(int32_t x, int32_t y, int32_t h, uint16_t col) { c.drawFastVLine(x, y, h, col); }
+    void drawLine(int32_t a, int32_t b, int32_t d, int32_t e, uint16_t col) { c.drawLine(a, b, d, e, col); }
+    void fillEllipse(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t col) { c.fillEllipse(x, y, w, h, col); }
+    void setTextFont(uint8_t f) { c.setTextFont(f); }
+    void setTextColor(uint16_t fg, uint16_t bg) { c.setTextColor(fg, bg); }
+    void setTextDatum(uint8_t d) { c.setTextDatum(d); }
+    int16_t textWidth(const char* s) const { return c.textWidth(s); }
+    int16_t fontHeight() const { return c.fontHeight(); }
+    void drawString(const char* s, int32_t x, int32_t y)
+    {
+        if (s[0]) texts.push_back({s, int(x), int(y), c.textcolor, c.textbgcolor});
+        c.drawString(s, x, y);
+    }
+};
+static RecCanvas g_canvas;
+
+static uint8_t px(int x, int y) { return g_fb[y * W + (x ^ 2)]; }
+static uint8_t raw(uint16_t c) { return g_raw[rgb565to222(c)]; }
+
+// The whole screen, as on a change of screen, with only what it drew in the notes.
+static void render(MenuModel& m)
+{
+    g_canvas.texts.clear();
+    m.invalidate();
+    m.render(g_canvas);
+}
+// What a key's repaint draws, from a screen already on the buffer.
+static void renderChanges(MenuModel& m)
+{
+    g_canvas.texts.clear();
+    m.render(g_canvas);
+}
+// The last string drawn holding this text (the one on top), or null.
+static const Text* find(const char* text)
+{
+    for (auto t = g_canvas.texts.rbegin(); t != g_canvas.texts.rend(); ++t)
+        if (t->s.find(text) != std::string::npos) return &*t;
+    return nullptr;
+}
+static const Text* findFirst(const char* text)
+{
+    for (const Text& t : g_canvas.texts)
+        if (t.s.find(text) != std::string::npos) return &t;
+    return nullptr;
+}
+// Exactly this string, drawn at this y.
+static bool drawnAt(const char* text, int y)
+{
+    for (const Text& t : g_canvas.texts)
+        if (t.s == text && t.y == y) return true;
+    return false;
+}
+static bool shown(const char* text) { return find(text) != nullptr; }
+// Drawn on the accent bar: the cursor's row or tile.
+static bool highlighted(const char* text)
+{
+    const Text* t = find(text);
+    TEST_ASSERT_NOT_NULL_MESSAGE(t, text);
+    return t->bg == SVW_DKBLUE;
+}
+
+// --- the volume -----------------------------------------------------------------
 
 static void touch(const char* dir, const std::string& name)
 {
@@ -49,36 +142,12 @@ void setUp()
     snprintf(g_b, sizeof g_b, "%s/b", g_root);
     mkdir(g_a, 0700);
     mkdir(g_b, 0700);
+    memset(g_fb, kUntouched, sizeof g_fb);
+    for (int i = 0; i < 64; i++) g_raw[i] = uint8_t(i);
+    for (size_t i = 0; i < sizeof g_glyphs; i++) g_glyphs[i] = uint8_t(0x5A ^ i);
+    g_canvas.texts.clear();
 }
 void tearDown() { removeDir(g_root); }
-
-static std::string row(int r)
-{
-    std::string s;
-    for (int c = 0; c < kMenuCols; c++) s += char(g_cells[r * kMenuCols + c] & 0x7F);
-    return s;
-}
-static bool inverse(int r) { return g_cells[r * kMenuCols] & 0x80; }
-static std::string trimmed(int r)
-{
-    std::string s = row(r);
-    while (!s.empty() && s.back() == ' ') s.pop_back();
-    return s;
-}
-static void render(const MenuModel& m)
-{
-    memset(g_cells, 0, sizeof g_cells);
-    m.render(g_cells);
-    // vgaSetOverlay(..., opaque) relies on this: the picture under the menu is not rendered.
-    for (int i = 0; i < kMenuCols * kMenuRows; i++) TEST_ASSERT_NOT_EQUAL_UINT8(0, g_cells[i]);
-}
-// The first row on the screen holding this text, or -1.
-static int findRow(const char* text)
-{
-    for (int r = 0; r < kMenuRows; r++)
-        if (row(r).find(text) != std::string::npos) return r;
-    return -1;
-}
 
 static bool load(FolderList& l, const char* dir, bool up = false, size_t maxEntries = kMenuMaxDisks,
                  size_t size = sizeof g_block)
@@ -118,6 +187,36 @@ static MenuAct enterOn(MenuModel& m, const char* name)
     const MenuAct act = m.key(MenuKey::Enter, true);
     if (act == MenuAct::ReadFolder) m.readFolder(g_root, g_block, sizeof g_block);
     return act;
+}
+
+// From the main menu: onto this tile and into it.
+static void openTile(MenuModel& m, MenuTile t)
+{
+    for (int i = 0; i < 3; i++) {
+        m.key(MenuKey::Up, true);
+        m.key(MenuKey::Left, true);
+    }
+    const int n = int(t);
+    if (n >= 3) m.key(MenuKey::Down, true);
+    for (int i = 0; i < n % 3; i++) m.key(MenuKey::Right, true);
+    TEST_ASSERT_EQUAL_INT(n, m.tile());
+    m.key(MenuKey::Enter, true);
+}
+static void toRow(MenuModel& m, int r)
+{
+    for (int i = 0; i < 8; i++) m.key(MenuKey::Up, true);
+    for (int i = 0; i < r; i++) m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(r, m.row());
+}
+static void openDisksRow(MenuModel& m, DisksRow r)
+{
+    openTile(m, MenuTile::Disks);
+    toRow(m, int(r));
+}
+static void openMachineRow(MenuModel& m, MachineRow r)
+{
+    openTile(m, MenuTile::Machine);
+    toRow(m, int(r));
 }
 
 // --- names ------------------------------------------------------------------
@@ -469,7 +568,7 @@ void test_cursor_returns_to_the_folder_it_came_from()
     TEST_ASSERT_TRUE(enterOn(m, "..") == MenuAct::ReadFolder);
     TEST_ASSERT_EQUAL_STRING("f30", m.list().name(m.listCursor()));
     render(m);
-    TEST_ASSERT_TRUE(inverse(findRow("f30/")));     // and on the screen
+    TEST_ASSERT_TRUE(highlighted("f30"));     // and on the screen
 }
 void test_a_new_folder_starts_at_the_top()
 {
@@ -480,14 +579,15 @@ void test_a_new_folder_starts_at_the_top()
     TEST_ASSERT_TRUE(enterOn(m, "sub") == MenuAct::ReadFolder);
     TEST_ASSERT_EQUAL_INT(0, m.listCursor());
     render(m);
-    TEST_ASSERT_TRUE(inverse(findRow("..")));
+    TEST_ASSERT_TRUE(highlighted(".."));
 }
 void test_the_folder_is_remembered_between_lists()
 {
     MenuModel m;
+    openTile(m, MenuTile::Disks);
     browse(m, "/");
     enterOn(m, "b");
-    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::CloseList);
     m.hideList();
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
     TEST_ASSERT_EQUAL_STRING("/b/", m.folder());
@@ -502,7 +602,7 @@ void test_a_start_folder_that_is_not_there_falls_back_quietly()
     m.showList(0);
     TEST_ASSERT_TRUE(has(m.list(), "a"));
     render(m);
-    TEST_ASSERT_EQUAL_INT(-1, findRow("Cannot"));
+    TEST_ASSERT_FALSE(shown("Cannot"));
 }
 void test_a_folder_that_cannot_be_read_says_so_and_stays_usable()
 {
@@ -516,8 +616,8 @@ void test_a_folder_that_cannot_be_read_says_so_and_stays_usable()
     m.readFolder(g_root, g_block, sizeof g_block);
     TEST_ASSERT_EQUAL_STRING("/a/", m.folder());
     render(m);
-    TEST_ASSERT_TRUE(findRow("Cannot read gone") >= 0);
-    TEST_ASSERT_TRUE(findRow("here.dsk") >= 0);
+    TEST_ASSERT_TRUE(shown("Cannot read gone"));
+    TEST_ASSERT_TRUE(shown("here.dsk"));
     TEST_ASSERT_TRUE(enterOn(m, "here.dsk") == MenuAct::Mount);
 }
 void test_a_card_that_cannot_be_read_says_so_and_esc_leaves()
@@ -527,7 +627,7 @@ void test_a_card_that_cannot_be_read_says_so_and_esc_leaves()
     m.readFolder("/tmp/no/such/card", g_block, sizeof g_block);
     m.showList(0);
     render(m);
-    TEST_ASSERT_TRUE(findRow("Cannot read the card") >= 0);
+    TEST_ASSERT_TRUE(shown("Cannot read the card"));
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
     TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::CloseList);
 }
@@ -539,7 +639,9 @@ void test_the_card_failing_on_open_is_on_the_status_line()
     TEST_ASSERT_EQUAL_INT(0, m.list().size());
     m.showList(0);
     render(m);
-    TEST_ASSERT_TRUE(findRow("Cannot read the card") >= 0);
+    const Text* t = find("Cannot read the card");
+    TEST_ASSERT_NOT_NULL(t);
+    TEST_ASSERT_EQUAL_INT(STATUS_Y, t->y);
 }
 
 // With the slashes 82 long; kMenuPathSize leaves room for 120, so a further 40 won't go.
@@ -560,7 +662,7 @@ void test_a_folder_too_long_is_refused_and_nothing_moves()
     TEST_ASSERT_EQUAL_STRING(f.c_str(), m.folder());
     TEST_ASSERT_EQUAL_STRING(n40b.c_str(), m.list().name(m.listCursor()));
     render(m);
-    TEST_ASSERT_TRUE(findRow("Folder path too long") >= 0);
+    TEST_ASSERT_TRUE(shown("Folder path too long"));
 }
 void test_the_longest_folder_that_fits_goes_in()
 {
@@ -590,7 +692,7 @@ void test_a_disk_path_too_long_is_refused_and_the_list_stays()
     TEST_ASSERT_TRUE(enterOn(m, "A.DSK") == MenuAct::None);
     TEST_ASSERT_TRUE(m.inList());
     render(m);
-    TEST_ASSERT_TRUE(findRow("Path too long") >= 0);
+    TEST_ASSERT_TRUE(shown("Path too long"));
 }
 void test_a_folder_at_the_limit_shows_shortened_from_the_left()
 {
@@ -600,8 +702,11 @@ void test_a_folder_at_the_limit_shows_shortened_from_the_left()
     MenuModel m;
     browse(m, f.c_str());
     render(m);
-    TEST_ASSERT_EQUAL_CHAR('~', row(1)[0]);
-    TEST_ASSERT_TRUE(trimmed(1).size() == kMenuCols && trimmed(1).find("/end/") == kMenuCols - 5);
+    const Text* t = find("/end/");
+    TEST_ASSERT_NOT_NULL(t);
+    TEST_ASSERT_EQUAL_INT(FB_FOLDER_Y, t->y);
+    TEST_ASSERT_EQUAL_CHAR('~', t->s[0]);
+    TEST_ASSERT_TRUE(t->s.size() == kMenuCols && t->s.find("/end/") == kMenuCols - 5);
 }
 
 // --- blank names ------------------------------------------------------------
@@ -618,322 +723,173 @@ void test_blank_name_skips_what_exists()
     TEST_ASSERT_FALSE(menuBlankName([](const char*) { return true; }, name));
 }
 
-// --- the main screen --------------------------------------------------------
+// --- the main menu -------------------------------------------------------------
 
-void test_main_screen_lists_every_item_within_the_overlay()
+void test_main_menu_shows_six_tiles_on_disks()
 {
     MenuModel m;
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
     render(m);
-    for (const char* t : {"0: (empty)", "1: (empty)", "Hard disk 0: (empty)", "Hard disk 1: (empty)", "Eject drive 0",
-                          "New blank disk", "Joystick: Right",
-                          "Keyboard: Symbol", "Monitor: RGB", "Artifact: Off", "Memory: 512K", "Soft reset", "Hard reset", "Perf overlay: Off"})
-        TEST_ASSERT_TRUE_MESSAGE(findRow(t) >= 0, t);
-    for (size_t i = 0; i < sizeof g_cells; i++) TEST_ASSERT_NOT_EQUAL(0, g_cells[i]);  // no see-through cell
+    TEST_ASSERT_TRUE(shown("COCO SUPERVISOR"));
+    TEST_ASSERT_TRUE(shown("Arrows   ENTER Select   ESC/F3 Exit"));
+    const char* const labels[] = {"Disks", "Machine", "Setup", "Reset", "About", "Resume"};
+    for (int i = 0; i < 6; i++) {
+        const Text* t = find(labels[i]);
+        TEST_ASSERT_NOT_NULL_MESSAGE(t, labels[i]);
+        TEST_ASSERT_EQUAL_INT(tileX(i) + TILE_W / 2, t->x);     // centred: TC_DATUM
+        TEST_ASSERT_EQUAL_INT(tileY(i) + 39, t->y);
+        TEST_ASSERT_EQUAL_INT(i == 0, highlighted(labels[i]));
+    }
 }
-void test_cursor_moves_inverts_and_wraps()
+// sv_menu_on_key: no wrap at any edge.
+void test_grid_moves_stop_at_the_edges()
 {
     MenuModel m;
-    render(m);
-    TEST_ASSERT_TRUE(inverse(findRow("0: (empty)")));
-    TEST_ASSERT_FALSE(inverse(findRow("1: (empty)")));
-    m.key(MenuKey::Down, true);
-    render(m);
-    TEST_ASSERT_FALSE(inverse(findRow("0: (empty)")));
-    TEST_ASSERT_TRUE(inverse(findRow("1: (empty)")));
+    m.key(MenuKey::Left, true);
     m.key(MenuKey::Up, true);
+    TEST_ASSERT_EQUAL_INT(0, m.tile());
+    m.key(MenuKey::Right, true);
+    TEST_ASSERT_EQUAL_INT(1, m.tile());
+    m.key(MenuKey::Right, true);
+    m.key(MenuKey::Right, true);
+    TEST_ASSERT_EQUAL_INT(2, m.tile());
     m.key(MenuKey::Up, true);
-    render(m);
-    TEST_ASSERT_TRUE(inverse(findRow("Perf overlay")));
+    TEST_ASSERT_EQUAL_INT(2, m.tile());
     m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(5, m.tile());
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Right, true);
+    TEST_ASSERT_EQUAL_INT(5, m.tile());
+    m.key(MenuKey::Left, true);
+    TEST_ASSERT_EQUAL_INT(4, m.tile());
+    m.key(MenuKey::Left, true);
+    m.key(MenuKey::Left, true);
+    TEST_ASSERT_EQUAL_INT(3, m.tile());
+    m.key(MenuKey::Up, true);
+    TEST_ASSERT_EQUAL_INT(0, m.tile());
     render(m);
-    TEST_ASSERT_TRUE(inverse(findRow("0: (empty)")));
+    TEST_ASSERT_TRUE(highlighted("Disks"));
 }
-static void moveTo(MenuModel& m, MenuItem item)
+void test_enter_on_each_tile()
 {
-    for (int i = 0; i < int(item); i++) m.key(MenuKey::Down, true);
+    const MenuScreen screens[] = {MenuScreen::Disks, MenuScreen::Machine, MenuScreen::Setup,
+                                  MenuScreen::Main, MenuScreen::About};
+    for (int t = 0; t < 5; t++) {
+        MenuModel m;
+        openTile(m, MenuTile(t));
+        TEST_ASSERT_TRUE(m.screen() == screens[t]);
+        TEST_ASSERT_TRUE(m.popup() == (t == 3 ? MenuPopup::Reset : MenuPopup::None));
+    }
+    MenuModel m;
+    for (int i = 0; i < 3; i++) m.key(MenuKey::Right, true);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(int(MenuTile::Resume), m.tile());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Close);
 }
-void test_esc_and_f3_close_from_main()
+void test_esc_goes_back_to_the_tile_that_opened_the_screen()
 {
+    const MenuTile tiles[] = {MenuTile::Disks, MenuTile::Machine, MenuTile::Setup, MenuTile::About};
+    for (MenuTile t : tiles) {
+        MenuModel m;
+        openTile(m, t);
+        m.key(MenuKey::Down, true);
+        TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
+        TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
+        TEST_ASSERT_EQUAL_INT(int(t), m.tile());
+    }
     MenuModel m;
     TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::Close);
-    TEST_ASSERT_TRUE(m.key(MenuKey::F3, true) == MenuAct::Close);
 }
+void test_enter_on_about_goes_back_too()
+{
+    MenuModel m;
+    openTile(m, MenuTile::About);
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
+    TEST_ASSERT_EQUAL_INT(int(MenuTile::About), m.tile());
+}
+// Every screen, popup and step of one.
+void test_f3_closes_from_every_state()
+{
+    for (int s = 0; s < 10; s++) {
+        MenuModel m;
+        switch (s) {
+        case 1: openTile(m, MenuTile::Disks); break;
+        case 2: openTile(m, MenuTile::Disks); browse(m, "/"); break;
+        case 3: openTile(m, MenuTile::Machine); break;
+        case 4: openTile(m, MenuTile::Setup); break;
+        case 5: openTile(m, MenuTile::About); break;
+        case 6: openTile(m, MenuTile::Reset); break;
+        case 7: openMachineRow(m, MachineRow::Memory); m.key(MenuKey::Enter, true); break;
+        case 8: openMachineRow(m, MachineRow::Cpu); m.key(MenuKey::Enter, true); break;
+        case 9:
+            openMachineRow(m, MachineRow::Cpu);
+            m.key(MenuKey::Enter, true);
+            m.key(MenuKey::Down, true);
+            m.key(MenuKey::Enter, true);
+            TEST_ASSERT_TRUE(m.confirming());
+            break;
+        default: break;
+        }
+        TEST_ASSERT_TRUE_MESSAGE(m.key(MenuKey::F3, true) == MenuAct::Close, std::to_string(s).c_str());
+    }
+}
+// Typematic repeats move cursors and nothing else.
 void test_held_keys_only_move_the_cursor()
 {
     MenuModel m;
-    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, false) == MenuAct::None);
-    TEST_ASSERT_TRUE(m.key(MenuKey::F3, false) == MenuAct::None);
-    TEST_ASSERT_TRUE(m.key(MenuKey::F11, false) == MenuAct::None);
-    TEST_ASSERT_TRUE(m.key(MenuKey::F12, false) == MenuAct::None);
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, false) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
     m.key(MenuKey::Down, false);
-    render(m);
-    TEST_ASSERT_TRUE(inverse(findRow("1: (empty)")));
-}
-void test_drive_items_ask_for_the_list()
-{
-    MenuModel m;
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
-    TEST_ASSERT_EQUAL_INT(0, m.actDrive());
-    m.key(MenuKey::Down, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
-    TEST_ASSERT_EQUAL_INT(1, m.actDrive());
-}
-void test_eject_only_with_something_in_the_drive()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Eject);
-    m.key(MenuKey::Right, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Drive 1 is empty") >= 0);
-    m.setDrive(1, "GAME.DSK");
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Eject);
-    TEST_ASSERT_EQUAL_INT(1, m.actDrive());
-}
-void test_new_blank_targets_either_drive()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::NewBlank);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("drive 0") >= 0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::NewBlank);
-    TEST_ASSERT_EQUAL_INT(0, m.actDrive());
-    m.key(MenuKey::Right, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::NewBlank);
-    TEST_ASSERT_EQUAL_INT(1, m.actDrive());
-    m.key(MenuKey::Left, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::NewBlank);
-    TEST_ASSERT_EQUAL_INT(0, m.actDrive());
-}
-void test_toggles_report_and_show_their_state()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Joystick);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Joystick);
-    TEST_ASSERT_TRUE(m.settings().joyLeft);
-    m.key(MenuKey::Down, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Keyboard);
-    TEST_ASSERT_TRUE(m.settings().positional);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Joystick: Left") >= 0);
-    TEST_ASSERT_TRUE(findRow("Keyboard: Positional") >= 0);
-}
-void test_artifact_cycles_both_ways()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Artifact);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Artifact);
-    TEST_ASSERT_EQUAL_UINT8(1, m.settings().artifact);
-    m.key(MenuKey::Right, true);
-    TEST_ASSERT_EQUAL_UINT8(2, m.settings().artifact);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Artifact: B") >= 0);
-    m.key(MenuKey::Right, true);
-    TEST_ASSERT_EQUAL_UINT8(0, m.settings().artifact);
-    m.key(MenuKey::Left, true);
-    TEST_ASSERT_EQUAL_UINT8(2, m.settings().artifact);
-}
-// Boots with artifacts off on RGB: an RGB monitor shows none. A composite one always does.
-void test_monitor_brings_the_artifact_mode_it_implies()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Monitor);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Monitor);
-    TEST_ASSERT_TRUE(m.settings().composite);
-    TEST_ASSERT_EQUAL_UINT8(1, m.settings().artifact);
-    m.key(MenuKey::Enter, true);
-    TEST_ASSERT_FALSE(m.settings().composite);
-    TEST_ASSERT_EQUAL_UINT8(0, m.settings().artifact);
-}
-// The row shows what the machine has until stepped; only Enter applies, with a hard reset.
-void test_memory_starts_at_512k()
-{
-    MenuModel m;
-    TEST_ASSERT_FALSE(m.settings().ram2M);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Memory: 512K") >= 0);
-}
-void test_memory_steps_without_resetting()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Memory);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
-    TEST_ASSERT_TRUE(m.settings().ram2M);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Memory: 2M") >= 0);
-    TEST_ASSERT_TRUE(findRow("Enter: hard reset") >= 0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::None);
-    TEST_ASSERT_FALSE(m.settings().ram2M);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Memory: 512K") >= 0);
-    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
-}
-void test_memory_enter_applies_a_change_once()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Memory);
-    m.key(MenuKey::Right, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Memory);
-    TEST_ASSERT_TRUE(m.settings().ram2M);
-    // Applied: the same Enter again is no change, so no reset.
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("already 2M") >= 0);
-    m.key(MenuKey::Left, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Memory);
-    TEST_ASSERT_FALSE(m.settings().ram2M);
-}
-void test_memory_enter_without_a_change_does_not_reset()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Memory);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("already 512K") >= 0);
-    // There and back is no change either.
-    m.key(MenuKey::Right, true);
-    m.key(MenuKey::Right, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
-    TEST_ASSERT_FALSE(m.settings().ram2M);
-}
-void test_memory_reopened_shows_what_the_machine_has()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Memory);
-    m.key(MenuKey::Right, true);    // stepped, never applied
-    m.setRam2M(false);              // what menu.cpp does on open
-    TEST_ASSERT_FALSE(m.settings().ram2M);
-    m.setRam2M(true);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Memory: 2M") >= 0);
-    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
-}
-// The CPU row: the Memory row's pattern.
-void test_cpu_row_sits_under_memory_and_starts_at_6809()
-{
-    MenuModel m;
-    TEST_ASSERT_FALSE(m.settings().cpu6309);
-    render(m);
-    TEST_ASSERT_EQUAL_INT(findRow("Memory: 512K") + 1, findRow("CPU: 6809"));
-    TEST_ASSERT_EQUAL_INT(findRow("CPU: 6809") + 1, findRow("Soft reset"));
-    moveTo(m, MenuItem::Cpu);
-    render(m);
-    TEST_ASSERT_TRUE(inverse(findRow("CPU: 6809")));
-    for (size_t i = 0; i < sizeof g_cells; i++) TEST_ASSERT_NOT_EQUAL(0, g_cells[i]);
-}
-void test_cpu_steps_without_resetting()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Cpu);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
-    TEST_ASSERT_TRUE(m.settings().cpu6309);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("CPU: 6309  (Enter: hard reset)") >= 0);
-    TEST_ASSERT_TRUE(findRow("Enter resets the CoCo with 6309") >= 0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::None);
-    TEST_ASSERT_FALSE(m.settings().cpu6309);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("CPU: 6809") >= 0);
-    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
-    TEST_ASSERT_TRUE(findRow("Enter resets") < 0);
-}
-void test_cpu_enter_applies_a_change_once()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Cpu);
-    m.key(MenuKey::Right, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Cpu);
-    TEST_ASSERT_TRUE(m.settings().cpu6309);
-    TEST_ASSERT_FALSE(m.settings().ram2M);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("CPU: 6309") >= 0);
-    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
-    m.key(MenuKey::Left, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Cpu);
-    TEST_ASSERT_FALSE(m.settings().cpu6309);
-}
-// Enter with nothing to apply says how to change it, on both rows.
-void test_enter_without_a_change_gives_the_how_to()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Cpu);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("CPU is already 6809: <- -> then Enter") >= 0);
-    m.setCpu6309(true);
-    m.key(MenuKey::Enter, true);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("CPU is already 6309: <- -> then Enter") >= 0);
+    TEST_ASSERT_EQUAL_INT(3, m.tile());
     m.key(MenuKey::Up, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Memory is already 512K: <- -> then Enter") >= 0);
-    TEST_ASSERT_EQUAL_size_t(40, trimmed(findRow("Memory is already 512K")).size());   // the whole of it fits
-    m.setRam2M(true);
-    m.key(MenuKey::Enter, true);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Memory is already 2M: <- -> then Enter") >= 0);
+    openTile(m, MenuTile::Setup);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, false) == MenuAct::None);
+    TEST_ASSERT_FALSE(m.settings().joyLeft);
+    m.key(MenuKey::Down, false);
+    TEST_ASSERT_EQUAL_INT(1, m.row());
+    TEST_ASSERT_TRUE(m.key(MenuKey::F3, false) == MenuAct::None);
 }
-void test_cpu_reopened_shows_what_the_machine_has()
+void test_function_keys_work_from_any_screen()
 {
     MenuModel m;
-    moveTo(m, MenuItem::Cpu);
-    m.key(MenuKey::Right, true);    // stepped, never applied
-    m.setCpu6309(false);            // what menu.cpp does on open
-    TEST_ASSERT_FALSE(m.settings().cpu6309);
+    TEST_ASSERT_TRUE(m.key(MenuKey::F11, true) == MenuAct::Perf);
+    TEST_ASSERT_TRUE(m.settings().perfOn);
+    TEST_ASSERT_TRUE(m.key(MenuKey::F12, true) == MenuAct::SoftReset);
+    TEST_ASSERT_TRUE(m.key(MenuKey::CtrlF12, true) == MenuAct::HardReset);
+    openTile(m, MenuTile::Setup);
     render(m);
-    TEST_ASSERT_TRUE(findRow("CPU: 6809") >= 0);
-    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
-    m.setCpu6309(true);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("CPU: 6309") >= 0);
-    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(shown("On"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::F11, true) == MenuAct::Perf);
+    renderChanges(m);       // the Perf row, live
+    TEST_ASSERT_TRUE(shown("Perf overlay"));
+    TEST_ASSERT_TRUE(shown("Off"));
+    m.key(MenuKey::Esc, true);
+    openTile(m, MenuTile::Disks);
+    m.showList(0);
+    TEST_ASSERT_TRUE(m.key(MenuKey::F11, true) == MenuAct::Perf);
+    TEST_ASSERT_TRUE(m.settings().perfOn);
+    TEST_ASSERT_TRUE(m.key(MenuKey::F12, true) == MenuAct::SoftReset);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::CloseList);
+    m.hideList();
+    m.key(MenuKey::Esc, true);
+    openTile(m, MenuTile::Reset);
+    TEST_ASSERT_TRUE(m.key(MenuKey::CtrlF12, true) == MenuAct::HardReset);
 }
-// Both rows changed: one hard reset gives both, from either row, as the status says.
-void test_memory_and_cpu_pending_together_apply_together()
+void test_reopen_starts_on_main_on_the_last_tile()
 {
     MenuModel m;
-    moveTo(m, MenuItem::Memory);
-    m.key(MenuKey::Right, true);
-    m.key(MenuKey::Down, true);
-    m.key(MenuKey::Right, true);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Memory: 2M  (Enter: hard reset)") >= 0);
-    TEST_ASSERT_TRUE(findRow("CPU: 6309  (Enter: hard reset)") >= 0);
-    TEST_ASSERT_TRUE(findRow("Enter resets the CoCo with 2M and 6309") >= 0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Cpu);
-    TEST_ASSERT_TRUE(m.settings().ram2M);
-    TEST_ASSERT_TRUE(m.settings().cpu6309);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
-    m.key(MenuKey::Up, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);     // the Memory row's went too
+    openTile(m, MenuTile::Setup);
+    m.reopen();
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
+    TEST_ASSERT_EQUAL_INT(int(MenuTile::Setup), m.tile());
+    openTile(m, MenuTile::Reset);
+    m.reopen();
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::None);
+}
 
-    // From the Memory row, with the CPU's waiting; undoing one leaves the other's status.
-    m.key(MenuKey::Left, true);
-    m.key(MenuKey::Down, true);
-    m.key(MenuKey::Left, true);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Enter resets the CoCo with 512K and 6809") >= 0);
-    m.key(MenuKey::Up, true);
-    m.key(MenuKey::Right, true);    // Memory back to what it has
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Enter resets the CoCo with 6809") >= 0);
-    m.key(MenuKey::Left, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Memory);
-    TEST_ASSERT_FALSE(m.settings().ram2M);
-    TEST_ASSERT_FALSE(m.settings().cpu6309);
-    // Enter on a row with no change of its own doesn't apply the other's.
-    m.key(MenuKey::Right, true);
-    m.key(MenuKey::Down, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Memory: 2M  (Enter: hard reset)") >= 0);
-}
+// --- reset ------------------------------------------------------------------
+
 // F12 and Ctrl+F12, the menu's resets: hard wins in either order, and none is lost.
 void test_reset_requests_hard_wins_over_soft()
 {
@@ -951,42 +907,301 @@ void test_reset_requests_hard_wins_over_soft()
     menuRequestReset(r, kResetSoft);
     TEST_ASSERT_EQUAL_INT(kResetSoft, r.load());
 }
-void test_resets_ask_for_themselves()
+void test_reset_popup_soft_hard_cancel()
 {
     MenuModel m;
-    moveTo(m, MenuItem::SoftReset);
+    openTile(m, MenuTile::Reset);
+    TEST_ASSERT_EQUAL_INT(0, m.popupCursor());
+    render(m);
+    TEST_ASSERT_TRUE(shown("Reset machine?"));
+    TEST_ASSERT_TRUE(highlighted("Soft reset"));
+    TEST_ASSERT_FALSE(highlighted("Hard reset"));
+    TEST_ASSERT_TRUE(shown("Cancel"));
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::SoftReset);
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::None);
+
+    openTile(m, MenuTile::Reset);
     m.key(MenuKey::Down, true);
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::HardReset);
+
+    openTile(m, MenuTile::Reset);
+    for (int i = 0; i < 4; i++) m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(2, m.popupCursor());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::None);
+    TEST_ASSERT_EQUAL_INT(int(MenuTile::Reset), m.tile());
+
+    openTile(m, MenuTile::Reset);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
+    openTile(m, MenuTile::Reset);
+    TEST_ASSERT_EQUAL_INT(0, m.popupCursor());      // Soft again
 }
-void test_function_keys_work_from_any_screen()
+
+// --- machine ----------------------------------------------------------------
+
+void test_memory_picker_marks_the_current_size()
 {
     MenuModel m;
-    TEST_ASSERT_TRUE(m.key(MenuKey::F11, true) == MenuAct::Perf);
-    TEST_ASSERT_TRUE(m.settings().perfOn);
+    openMachineRow(m, MachineRow::Memory);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::Memory);
+    TEST_ASSERT_EQUAL_INT(0, m.popupCursor());
     render(m);
-    TEST_ASSERT_TRUE(findRow("Perf overlay: On") >= 0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::F12, true) == MenuAct::SoftReset);
-    TEST_ASSERT_TRUE(m.key(MenuKey::CtrlF12, true) == MenuAct::HardReset);
+    TEST_ASSERT_TRUE(shown("CoCo 3 Memory"));
+    TEST_ASSERT_TRUE(highlighted("512K"));
+    const Text* cur = find("(current)");
+    TEST_ASSERT_NOT_NULL(cur);
+    TEST_ASSERT_EQUAL_INT(find("512K")->y, cur->y);
+    // The machine's own size: nothing happens, the popup goes.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Machine);
+    TEST_ASSERT_EQUAL_INT(int(MachineRow::Memory), m.row());
+}
+void test_memory_picker_confirms_with_no_first()
+{
+    MenuModel m;
+    openMachineRow(m, MachineRow::Memory);
     m.key(MenuKey::Enter, true);
-    m.showList(0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::F11, true) == MenuAct::Perf);
-    TEST_ASSERT_FALSE(m.settings().perfOn);
-    TEST_ASSERT_TRUE(m.key(MenuKey::F12, true) == MenuAct::SoftReset);
-    TEST_ASSERT_TRUE(m.key(MenuKey::F3, true) == MenuAct::Close);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.confirming());
+    TEST_ASSERT_EQUAL_INT(0, m.popupCursor());
+    render(m);
+    TEST_ASSERT_TRUE(shown("Set CoCo 3 memory to 2048K and reset?"));
+    TEST_ASSERT_TRUE(highlighted("No"));
+    TEST_ASSERT_FALSE(highlighted("Yes"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);     // No
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::None);
+    TEST_ASSERT_FALSE(m.settings().ram2M);
+}
+void test_memory_picker_yes_gives_the_memory_act()
+{
+    MenuModel m;
+    m.setCpu6309(true);
+    openMachineRow(m, MachineRow::Memory);
+    m.key(MenuKey::Enter, true);
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Enter, true);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Memory);
+    TEST_ASSERT_TRUE(m.settings().ram2M);
+    TEST_ASSERT_TRUE(m.settings().cpu6309);         // the other as the machine has it
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::None);
+    // Asked again, 2048K is now the current one.
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_EQUAL_INT(1, m.popupCursor());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+}
+void test_cpu_picker_yes_gives_the_cpu_act()
+{
+    MenuModel m;
+    m.setRam2M(true);
+    openMachineRow(m, MachineRow::Cpu);
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::Cpu);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Choose CPU"));
+    TEST_ASSERT_TRUE(highlighted("6809  (Motorola MC6809)"));
+    TEST_ASSERT_EQUAL_INT(find("6809  (Motorola")->y, find("(current)")->y);
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.confirming());
+    render(m);
+    TEST_ASSERT_TRUE(shown("Switch to the HD6309 and reset?"));
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Cpu);
+    TEST_ASSERT_TRUE(m.settings().cpu6309);
+    TEST_ASSERT_TRUE(m.settings().ram2M);
+}
+void test_picker_esc_steps_back_one()
+{
+    MenuModel m;
+    m.setCpu6309(true);
+    openMachineRow(m, MachineRow::Cpu);
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_EQUAL_INT(1, m.popupCursor());      // the machine's, preselected
+    m.key(MenuKey::Up, true);
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.confirming());
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_FALSE(m.confirming());
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::Cpu);
+    TEST_ASSERT_EQUAL_INT(0, m.popupCursor());      // on the one picked
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Machine);
+    TEST_ASSERT_EQUAL_INT(int(MachineRow::Cpu), m.row());
+    TEST_ASSERT_TRUE(m.settings().cpu6309);
+}
+void test_machine_rows_show_the_machine()
+{
+    MenuModel m;
+    m.setRam2M(true);
+    m.setCpu6309(true);
+    openTile(m, MenuTile::Machine);
+    render(m);
+    TEST_ASSERT_TRUE(shown("2048K"));
+    TEST_ASSERT_TRUE(shown("HD6309"));
+    TEST_ASSERT_TRUE(shown("RGB"));
+    TEST_ASSERT_TRUE(highlighted("Memory"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::None);     // a picker's row: Enter only
+}
+void test_monitor_brings_the_artifact_mode_it_implies()
+{
+    MenuModel m;
+    openMachineRow(m, MachineRow::Monitor);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Monitor);
+    TEST_ASSERT_TRUE(m.settings().composite);
+    TEST_ASSERT_EQUAL_UINT8(1, m.settings().artifact);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Monitor);
+    TEST_ASSERT_FALSE(m.settings().composite);
+    TEST_ASSERT_EQUAL_UINT8(0, m.settings().artifact);
+    m.key(MenuKey::Left, true);
+    render(m);
+    TEST_ASSERT_TRUE(drawnAt("Composite", m.rowY(int(MachineRow::Monitor)) + 1));
+    TEST_ASSERT_TRUE(drawnAt("A", m.rowY(int(MachineRow::Artifact)) + 1));
+}
+void test_artifact_cycles_both_ways()
+{
+    MenuModel m;
+    openMachineRow(m, MachineRow::Artifact);
+    const uint8_t fwd[] = {1, 2, 0};
+    for (uint8_t want : fwd) {
+        TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Artifact);
+        TEST_ASSERT_EQUAL_UINT8(want, m.settings().artifact);
+    }
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::Artifact);
+    TEST_ASSERT_EQUAL_UINT8(2, m.settings().artifact);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Artifact);
+    TEST_ASSERT_EQUAL_UINT8(0, m.settings().artifact);
+}
+
+// --- setup ------------------------------------------------------------------
+
+void test_setup_rows_toggle_live()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Setup);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Settings"));
+    TEST_ASSERT_TRUE(shown("Right"));
+    TEST_ASSERT_TRUE(shown("Symbol"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Joystick);
+    TEST_ASSERT_TRUE(m.settings().joyLeft);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Joystick);
+    TEST_ASSERT_FALSE(m.settings().joyLeft);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::Keyboard);
+    TEST_ASSERT_TRUE(m.settings().positional);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Perf);
+    TEST_ASSERT_TRUE(m.settings().perfOn);
+    m.key(MenuKey::Down, true);                     // the last row: no wrap
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Perf), m.row());
+    render(m);
+    TEST_ASSERT_TRUE(shown("Positional"));
+    TEST_ASSERT_TRUE(highlighted("Perf overlay"));
+}
+
+// --- disks ------------------------------------------------------------------
+
+void test_disks_rows_and_their_values()
+{
+    MenuModel m;
+    m.setDrive(0, "GAME.DSK");
+    m.setDrive(kMenuHardDisk0, "NITROS9.VHD");
+    openTile(m, MenuTile::Disks);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Disk Manager"));
+    TEST_ASSERT_EQUAL_UINT16(SVW_DKBLUE, findFirst("Drive 0")->bg);
+    TEST_ASSERT_TRUE(shown("GAME.DSK"));
+    TEST_ASSERT_TRUE(shown("NITROS9.VHD"));
+    TEST_ASSERT_TRUE(shown("(empty)"));
+    TEST_ASSERT_TRUE(shown("Hard disk 1"));
+    TEST_ASSERT_TRUE(shown("New blank disk"));
+    // Up/Down don't wrap.
+    m.key(MenuKey::Up, true);
+    TEST_ASSERT_EQUAL_INT(0, m.row());
+    for (int i = 0; i < 8; i++) m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(int(DisksRow::NewBlank), m.row());
+    m.setDrive(0, nullptr);
+    TEST_ASSERT_TRUE(m.driveEmpty(0));
+    TEST_ASSERT_FALSE(m.driveEmpty(kMenuHardDisk0));
+}
+void test_drive_rows_ask_for_the_list()
+{
+    for (int d = 0; d < kMenuDrives; d++) {
+        MenuModel m;
+        openDisksRow(m, DisksRow(d));
+        TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
+        TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
+        TEST_ASSERT_EQUAL_INT(d, m.actDrive());
+    }
+}
+void test_eject_steps_through_all_four_drives()
+{
+    MenuModel m;
+    openDisksRow(m, DisksRow::Eject);
+    const char* const names[] = {"Drive 0", "Drive 1", "Hard disk 0", "Hard disk 1"};
+    for (int i = 0; i < 5; i++) {
+        render(m);
+        TEST_ASSERT_TRUE_MESSAGE(drawnAt(names[i % 4], m.rowY(int(DisksRow::Eject)) + 1), names[i % 4]);
+        m.key(MenuKey::Right, true);
+    }
+    m.key(MenuKey::Left, true);
+    m.key(MenuKey::Left, true);                     // back round to hard disk 1
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Hard disk 1 is empty"));
+    m.setDrive(kMenuHardDisk0 + 1, "OS9.VHD");
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Eject);
+    TEST_ASSERT_EQUAL_INT(kMenuHardDisk0 + 1, m.actDrive());
+}
+void test_eject_only_with_something_in_the_drive()
+{
+    MenuModel m;
+    openDisksRow(m, DisksRow::Eject);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Drive 0 is empty"));
+    m.setDrive(0, "A.DSK");
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Eject);
+    TEST_ASSERT_EQUAL_INT(0, m.actDrive());
+}
+void test_new_blank_targets_either_drive()
+{
+    MenuModel m;
+    openDisksRow(m, DisksRow::NewBlank);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::NewBlank);
+    TEST_ASSERT_EQUAL_INT(0, m.actDrive());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_TRUE(drawnAt("Drive 1", m.rowY(int(DisksRow::NewBlank)) + 1));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::NewBlank);
+    TEST_ASSERT_EQUAL_INT(1, m.actDrive());
+    m.key(MenuKey::Left, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::NewBlank);
+    TEST_ASSERT_EQUAL_INT(0, m.actDrive());
 }
 void test_status_line_shows_one_line_and_clears_on_a_key()
 {
     MenuModel m;
+    openTile(m, MenuTile::Disks);
     m.setStatus("Bad disk image: bad size");
     render(m);
-    TEST_ASSERT_TRUE(findRow("Bad disk image: bad size") >= 0);
+    const Text* t = find("Bad disk image: bad size");
+    TEST_ASSERT_NOT_NULL(t);
+    TEST_ASSERT_EQUAL_INT(STATUS_Y, t->y);
     m.key(MenuKey::Down, true);
     render(m);
-    TEST_ASSERT_EQUAL_INT(-1, findRow("Bad disk image"));
-    m.setStatus(std::string(100, 'x').c_str());     // stays inside the row
+    TEST_ASSERT_FALSE(shown("Bad disk image"));
+    m.setStatus(std::string(100, 'x').c_str());     // stays inside the box
     render(m);
-    TEST_ASSERT_EQUAL_size_t(40, trimmed(findRow("xxxx")).size());
+    TEST_ASSERT_EQUAL_size_t(40, find("xxxx")->s.size());
 }
 
 // --- the file list ----------------------------------------------------------
@@ -1006,18 +1221,17 @@ void test_scrolling_reaches_the_last_of_150_files()
     fill(m, 150);
     m.showList(0);
     render(m);
-    TEST_ASSERT_TRUE(findRow("f000.dsk") >= 0);
-    TEST_ASSERT_TRUE(row(0).find("1/150") != std::string::npos);
+    TEST_ASSERT_TRUE(shown("f000.dsk"));
+    TEST_ASSERT_TRUE(shown("1/150"));
     for (int i = 0; i < 149; i++) {
         m.key(MenuKey::Down, false);
         render(m);
         char want[16];
         snprintf(want, sizeof want, "f%03d.dsk", i + 1);
-        const int r = findRow(want);
-        TEST_ASSERT_TRUE_MESSAGE(r >= 1, want);
-        TEST_ASSERT_TRUE_MESSAGE(inverse(r), want);
+        TEST_ASSERT_TRUE_MESSAGE(shown(want), want);
+        TEST_ASSERT_TRUE_MESSAGE(highlighted(want), want);
     }
-    TEST_ASSERT_TRUE(row(0).find("150/150") != std::string::npos);
+    TEST_ASSERT_TRUE(shown("150/150"));
     TEST_ASSERT_EQUAL_INT(149, m.listCursor());
     m.key(MenuKey::Down, true);     // stays at the end
     TEST_ASSERT_EQUAL_INT(149, m.listCursor());
@@ -1032,7 +1246,7 @@ void test_paging_and_ends()
     m.key(MenuKey::End, true);
     TEST_ASSERT_EQUAL_INT(149, m.listCursor());
     render(m);
-    TEST_ASSERT_TRUE(inverse(findRow("f149.dsk")));
+    TEST_ASSERT_TRUE(highlighted("f149.dsk"));
     m.key(MenuKey::PageDown, true);
     TEST_ASSERT_EQUAL_INT(149, m.listCursor());
     m.key(MenuKey::PageUp, true);
@@ -1053,16 +1267,20 @@ void test_enter_mounts_the_entry_under_the_cursor()
     TEST_ASSERT_EQUAL_INT(1, m.actDrive());
     TEST_ASSERT_EQUAL_STRING("f020.dsk", m.list().name(m.listCursor()));
 }
-void test_esc_leaves_the_list_and_keeps_the_place_on_main()
+void test_esc_leaves_the_list_for_the_drive_row()
 {
     MenuModel m;
     fill(m, 3);
-    m.key(MenuKey::Down, true);
-    m.showList(1);
+    openDisksRow(m, DisksRow::Drive1);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
+    m.showList(m.actDrive());
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Browser);
     TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::CloseList);
     m.hideList();
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Disks);
+    TEST_ASSERT_EQUAL_INT(int(DisksRow::Drive1), m.row());
     render(m);
-    TEST_ASSERT_TRUE(inverse(findRow("1: (empty)")));
+    TEST_ASSERT_TRUE(highlighted("Drive 1"));
 }
 void test_truncated_names_show_with_a_tilde_and_stay_apart_by_cursor()
 {
@@ -1073,60 +1291,39 @@ void test_truncated_names_show_with_a_tilde_and_stay_apart_by_cursor()
     load(m.list(), g_a);
     m.showList(0);
     render(m);
-    TEST_ASSERT_EQUAL_CHAR('~', row(2)[35]);
-    TEST_ASSERT_EQUAL_CHAR('~', row(3)[35]);
+    int tildes = 0;
+    for (const Text& t : g_canvas.texts)
+        if (t.s.size() == size_t(kMenuNameCols) && t.s[35] == '~') tildes++;
+    TEST_ASSERT_EQUAL_INT(2, tildes);
     m.key(MenuKey::Down, true);
     TEST_ASSERT_TRUE(base + "TWO.dsk" == m.list().name(m.listCursor()));
 }
-void test_same_name_in_two_folders_is_told_apart_by_the_folder_row()
+void test_same_name_in_two_folders_is_told_apart_by_the_folder_line()
 {
     touch(g_a, "GAME.DSK");
     touch(g_b, "GAME.DSK");
     MenuModel m;
     browse(m, "/a/");
     render(m);
-    const std::string inA = row(findRow("GAME.DSK"));
-    TEST_ASSERT_TRUE(findRow("/a/") == 1);
+    TEST_ASSERT_EQUAL_INT(FB_FOLDER_Y, find("/a/")->y);
     browse(m, "/b/");
     render(m);
-    TEST_ASSERT_TRUE(findRow("/b/") == 1);
-    TEST_ASSERT_TRUE(inA == row(findRow("GAME.DSK")));  // nothing on the row itself: no tag
-    TEST_ASSERT_EQUAL_CHAR(' ', inA[kMenuCols - 1]);
+    TEST_ASSERT_EQUAL_INT(FB_FOLDER_Y, find("/b/")->y);
 }
-void test_folder_rows_end_in_a_slash_and_disk_rows_do_not()
+void test_folder_rows_say_dir_and_disk_rows_do_not()
 {
     makeDir("/a/sub");
     touch(g_a, "x.dsk");
     MenuModel m;
     browse(m, "/a/");
     render(m);
-    TEST_ASSERT_TRUE(findRow("..") >= 0);
-    TEST_ASSERT_EQUAL_STRING("sub/", trimmed(findRow("sub")).c_str());
-    TEST_ASSERT_EQUAL_STRING("x.dsk", trimmed(findRow("x.dsk")).c_str());
-}
-void test_a_long_folder_name_keeps_its_slash()
-{
-    const std::string n(50, 'n');
-    makeDir(("/a/" + n).c_str());
-    MenuModel m;
-    browse(m, "/a/");
-    render(m);
-    const std::string r = trimmed(findRow("nnnn"));
-    TEST_ASSERT_EQUAL_size_t(kMenuNameCols + 1, r.size());
-    TEST_ASSERT_EQUAL_CHAR('~', r[kMenuNameCols - 1]);
-    TEST_ASSERT_EQUAL_CHAR('/', r[kMenuNameCols]);
-}
-void test_mounted_drive_shows_the_name_and_no_folder_note()
-{
-    MenuModel m;
-    m.setDrive(0, "GAME.DSK");
-    m.setDrive(1, "GAME.DSK");
-    render(m);
-    TEST_ASSERT_EQUAL_STRING("0: GAME.DSK", trimmed(findRow("0: GAME.DSK")).c_str());
-    TEST_ASSERT_EQUAL_STRING("1: GAME.DSK", trimmed(findRow("1: GAME.DSK")).c_str());
-    TEST_ASSERT_EQUAL_INT(-1, findRow("/coco/"));
-    m.setDrive(0, nullptr);
-    TEST_ASSERT_TRUE(m.driveEmpty(0));
+    int dirs = 0;
+    for (const Text& t : g_canvas.texts) dirs += t.s == "<DIR>";
+    TEST_ASSERT_EQUAL_INT(2, dirs);     // .. and sub
+    TEST_ASSERT_TRUE(drawnAt("<DIR>", find("..")->y));
+    TEST_ASSERT_TRUE(drawnAt("<DIR>", find("sub")->y));
+    TEST_ASSERT_FALSE(drawnAt("<DIR>", find("x.dsk")->y));
+    TEST_ASSERT_EQUAL_STRING("x.dsk", find("x.dsk")->s.c_str());
 }
 void test_full_list_says_so()
 {
@@ -1139,7 +1336,7 @@ void test_full_list_says_so()
     TEST_ASSERT_TRUE(load(m.list(), g_a, false, 10));
     m.showList(0);
     render(m);
-    TEST_ASSERT_TRUE(findRow("List full") >= 0);
+    TEST_ASSERT_TRUE(shown("List full"));
 }
 void test_empty_root_says_so_and_enter_does_nothing()
 {
@@ -1147,7 +1344,7 @@ void test_empty_root_says_so_and_enter_does_nothing()
     load(m.list(), g_a);
     m.showList(0);
     render(m);
-    TEST_ASSERT_TRUE(findRow("No .dsk files") >= 0);
+    TEST_ASSERT_TRUE(shown("No .dsk files"));
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
     m.key(MenuKey::Down, true);
     m.key(MenuKey::End, true);
@@ -1159,23 +1356,10 @@ void test_empty_folder_says_so_and_up_still_works()
     browse(m, "/a/");
     TEST_ASSERT_EQUAL_INT(1, m.list().size());
     render(m);
-    TEST_ASSERT_TRUE(findRow("No .dsk files") >= 0);
-    TEST_ASSERT_TRUE(inverse(findRow("..")));
+    TEST_ASSERT_TRUE(shown("No .dsk files"));
+    TEST_ASSERT_TRUE(highlighted(".."));
     TEST_ASSERT_TRUE(enterOn(m, "..") == MenuAct::ReadFolder);
     TEST_ASSERT_EQUAL_STRING("/", m.folder());
-}
-void test_odd_characters_cannot_reach_the_overlay_as_codes()
-{
-    touch(g_a, "caf\xC3\xA9.dsk");
-    MenuModel m;
-    load(m.list(), g_a);
-    m.showList(0);
-    render(m);
-    TEST_ASSERT_EQUAL_CHAR('?', row(2)[3]);
-    for (int c = 0; c < kMenuCols; c++) {
-        const uint8_t v = g_cells[2 * kMenuCols + c] & 0x7F;
-        TEST_ASSERT_TRUE(v >= 0x20 && v < 0x7F);
-    }
 }
 
 // --- hard disks ----------------------------------------------------------------
@@ -1189,55 +1373,6 @@ void test_vhd_names()
     TEST_ASSERT_FALSE(menuIsVhdName("a.dsk"));
     TEST_ASSERT_FALSE(menuIsDiskName("a.vhd"));
 }
-// Twenty rows: the items end on row 16, the status line is 17, then the note and the help.
-void test_main_screen_fits_with_the_hard_disk_rows()
-{
-    MenuModel m;
-    render(m);
-    TEST_ASSERT_EQUAL_INT(2, findRow("0: (empty)"));
-    TEST_ASSERT_EQUAL_INT(4, findRow("Hard disk 0: (empty)"));
-    TEST_ASSERT_EQUAL_INT(5, findRow("Hard disk 1: (empty)"));
-    TEST_ASSERT_EQUAL_INT(16, findRow("Perf overlay"));
-    TEST_ASSERT_EQUAL_INT(kMenuRows - 1, findRow("Esc or F3 close"));
-    m.setDrive(kMenuHardDisk0, "NITROS9.VHD");
-    m.setDrive(kMenuHardDisk0 + 1, nullptr);
-    render(m);
-    TEST_ASSERT_EQUAL_STRING("Hard disk 0: NITROS9.VHD", trimmed(findRow("Hard disk 0:")).c_str());
-    TEST_ASSERT_TRUE(m.driveEmpty(kMenuHardDisk0 + 1));
-    TEST_ASSERT_FALSE(m.driveEmpty(kMenuHardDisk0));
-}
-void test_hard_disk_rows_ask_for_the_list()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Hard0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
-    TEST_ASSERT_EQUAL_INT(kMenuHardDisk0, m.actDrive());
-    m.key(MenuKey::Down, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
-    TEST_ASSERT_EQUAL_INT(kMenuHardDisk0 + 1, m.actDrive());
-}
-void test_eject_steps_through_all_four_drives()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Eject);
-    const char* const rows[] = {"Eject drive 0", "Eject drive 1", "Eject hard disk 0", "Eject hard disk 1"};
-    for (int i = 0; i < 5; i++) {
-        render(m);
-        TEST_ASSERT_TRUE_MESSAGE(findRow(rows[i % 4]) >= 0, rows[i % 4]);
-        TEST_ASSERT_TRUE(inverse(findRow(rows[i % 4])));
-        m.key(MenuKey::Right, true);
-    }
-    m.key(MenuKey::Left, true);
-    m.key(MenuKey::Left, true);                     // back round to hard disk 1
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Eject hard disk 1") >= 0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Hard disk 1 is empty") >= 0);
-    m.setDrive(kMenuHardDisk0 + 1, "OS9.VHD");
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Eject);
-    TEST_ASSERT_EQUAL_INT(kMenuHardDisk0 + 1, m.actDrive());
-}
 // The hard disk rows list .vhd files, the drives .dsk, from the same folder.
 void test_hard_disk_list_shows_only_vhd_files()
 {
@@ -1247,7 +1382,7 @@ void test_hard_disk_list_shows_only_vhd_files()
     touch(g_a, "._BIG.VHD");
     MenuModel m;
     m.setFolder("/a/");
-    moveTo(m, MenuItem::Hard1);
+    openDisksRow(m, DisksRow::Hard1);
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
     m.readFolder(g_root, g_block, sizeof g_block);
     m.showList(m.actDrive());
@@ -1256,7 +1391,7 @@ void test_hard_disk_list_shows_only_vhd_files()
     TEST_ASSERT_FALSE(has(m.list(), "game.dsk"));
     TEST_ASSERT_FALSE(has(m.list(), "._BIG.VHD"));
     render(m);
-    TEST_ASSERT_TRUE(findRow("Hard disk 1: pick a .vhd") == 0);
+    TEST_ASSERT_EQUAL_INT(SVW_TITLE_Y, find("Hard disk 1: pick a .vhd")->y);
     TEST_ASSERT_TRUE(enterOn(m, "nitros9.vhd") == MenuAct::Mount);
     TEST_ASSERT_EQUAL_INT(kMenuHardDisk0 + 1, m.actDrive());
     char path[kMenuPathSize];
@@ -1264,26 +1399,267 @@ void test_hard_disk_list_shows_only_vhd_files()
     TEST_ASSERT_EQUAL_STRING("/a/nitros9.vhd", path);
 
     m.hideList();
-    m.key(MenuKey::Home, true);
+    toRow(m, int(DisksRow::Drive0));
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
     m.readFolder(g_root, g_block, sizeof g_block);
     m.showList(m.actDrive());
     TEST_ASSERT_TRUE(has(m.list(), "game.dsk"));
     TEST_ASSERT_FALSE(has(m.list(), "nitros9.vhd"));
     render(m);
-    TEST_ASSERT_TRUE(findRow("Drive 0: pick a disk") == 0);
+    TEST_ASSERT_EQUAL_INT(SVW_TITLE_Y, find("Drive 0: pick a disk")->y);
 }
 void test_empty_hard_disk_list_says_no_vhd()
 {
     touch(g_a, "game.dsk");
     MenuModel m;
     m.setFolder("/a/");
-    moveTo(m, MenuItem::Hard0);
+    openDisksRow(m, DisksRow::Hard0);
     m.key(MenuKey::Enter, true);
     m.readFolder(g_root, g_block, sizeof g_block);
     m.showList(m.actDrive());
     render(m);
-    TEST_ASSERT_TRUE(findRow("No .vhd files") >= 0);
+    TEST_ASSERT_TRUE(shown("No .vhd files"));
+}
+
+// --- painting ---------------------------------------------------------------
+
+// Nothing outside the 560x192 box: the rest of the buffer stays as it was (black on the
+// board, from vgaBegin).
+static void assertOnlyInsideTheBox(const char* what)
+{
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const bool inside = x >= SVW_BOX_X && x < SVW_BOX_X + SVW_BOX_W && y >= SVW_BOX_Y && y < SVW_BOX_Y + SVW_BOX_H;
+            if (!inside && px(x, y) != kUntouched) {
+                char msg[96];
+                snprintf(msg, sizeof msg, "%s: pixel (%d, %d) outside the box", what, x, y);
+                TEST_FAIL_MESSAGE(msg);
+            }
+        }
+}
+void test_every_screen_and_popup_paints_inside_the_box()
+{
+    for (int s = 0; s < 10; s++) {
+        memset(g_fb, kUntouched, sizeof g_fb);
+        MenuModel m;
+        m.setDrive(0, std::string(60, 'L').c_str());
+        m.setStatus(std::string(60, 'S').c_str());
+        switch (s) {
+        case 1: openTile(m, MenuTile::Disks); break;
+        case 2: {
+            for (int i = 0; i < 30; i++) touch(g_b, std::string(50, char('a' + i % 26)) + std::to_string(i) + ".dsk");
+            openTile(m, MenuTile::Disks);
+            browse(m, "/b/");
+            m.key(MenuKey::End, true);
+            break;
+        }
+        case 3: openTile(m, MenuTile::Machine); break;
+        case 4: openTile(m, MenuTile::Setup); break;
+        case 5: openTile(m, MenuTile::About); break;
+        case 6: openTile(m, MenuTile::Reset); break;
+        case 7: openMachineRow(m, MachineRow::Memory); m.key(MenuKey::Enter, true); break;
+        case 8: openMachineRow(m, MachineRow::Cpu); m.key(MenuKey::Enter, true); break;
+        case 9:
+            openMachineRow(m, MachineRow::Cpu);
+            m.key(MenuKey::Enter, true);
+            m.key(MenuKey::Down, true);
+            m.key(MenuKey::Enter, true);
+            break;
+        default: break;
+        }
+        m.setStatus(std::string(60, 'S').c_str());
+        render(m);
+        m.key(MenuKey::Down, true);
+        renderChanges(m);
+        assertOnlyInsideTheBox(std::to_string(s).c_str());
+        // The box itself is painted whole: its corners are its border.
+        TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + 1, SVW_BOX_Y));
+        TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + SVW_BOX_W - 1, SVW_BOX_Y + SVW_BOX_H - 2));
+    }
+}
+
+// Every pixel that differs from g_before lies in one of the rectangles {x, y, w, h}.
+static void assertChangesOnlyIn(std::initializer_list<std::array<int, 4>> rects, const char* what)
+{
+    int changed = 0;
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            if (g_fb[y * W + x] == g_before[y * W + x]) continue;
+            changed++;
+            const int sx = x ^ 2;       // the buffer index's pixel
+            bool in = false;
+            for (const auto& r : rects) in = in || (sx >= r[0] && sx < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]);
+            if (!in) {
+                char msg[96];
+                snprintf(msg, sizeof msg, "%s: pixel (%d, %d) changed", what, sx, y);
+                TEST_FAIL_MESSAGE(msg);
+            }
+        }
+    TEST_ASSERT_TRUE_MESSAGE(changed > 0, what);
+}
+void test_a_tile_move_repaints_only_the_two_tiles()
+{
+    MenuModel m;
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Right, true);
+    renderChanges(m);
+    assertChangesOnlyIn({{tileX(0), tileY(0), TILE_W, TILE_H}, {tileX(1), tileY(1), TILE_W, TILE_H}}, "right");
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Down, true);
+    renderChanges(m);
+    assertChangesOnlyIn({{tileX(1), tileY(1), TILE_W, TILE_H}, {tileX(4), tileY(4), TILE_W, TILE_H}}, "down");
+    // And it looks as a full repaint would.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    render(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    // A key that moves nothing paints nothing.
+    m.key(MenuKey::Down, true);
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+}
+void test_a_row_move_repaints_only_the_two_rows()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Disks);
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Down, true);
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(0), SVW_LIST_W, SVW_ROW_H}, {SVW_LIST_X, m.rowY(1), SVW_LIST_W, SVW_ROW_H}},
+                        "down");
+    memcpy(g_before, g_fb, sizeof g_fb);
+    render(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+}
+void test_a_value_change_repaints_only_its_row()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Setup);
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Right, true);
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(0), SVW_LIST_W, SVW_ROW_H}}, "joystick");
+    // F11 from the Setup screen, on the Perf row not under the cursor.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::F11, true);
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(2), SVW_LIST_W, SVW_ROW_H}}, "perf");
+}
+void test_the_status_line_repaints_on_its_own()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Disks);
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setStatus("Mounting...");
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, STATUS_Y - 1, SVW_LIST_W, 10}}, "status");
+    // The drive row a mount changes, with the status that goes.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setDrive(1, "GAME.DSK");
+    m.setStatus("");
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(1), SVW_LIST_W, SVW_ROW_H}, {SVW_LIST_X, STATUS_Y - 1, SVW_LIST_W, 10}},
+                        "mount");
+}
+void test_a_file_list_move_repaints_two_rows_and_the_position()
+{
+    MenuModel m;
+    fill(m, 30);
+    m.showList(0);
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Down, true);
+    renderChanges(m);
+    assertChangesOnlyIn({{FB_LIST_X, FB_LIST_Y, FB_LIST_W, 2 * FB_ROW_H}, {FB_LIST_X, FB_FOLDER_Y - 1, FB_LIST_W, 10}},
+                        "down");
+    memcpy(g_before, g_fb, sizeof g_fb);
+    render(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    // A page past the bottom scrolls: the list and its bar, still nothing else.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::PageDown, true);
+    renderChanges(m);
+    assertChangesOnlyIn({{FB_LIST_X, FB_LIST_Y, FB_SB_X + 4 - FB_LIST_X, FB_ROWS * FB_ROW_H},
+                         {FB_LIST_X, FB_FOLDER_Y - 1, FB_LIST_W, 10}},
+                        "page");
+}
+void test_a_popup_paints_over_and_closing_repaints_underneath()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Machine);
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Enter, true);
+    renderChanges(m);
+    const int h = SVP_TITLE_H + 8 + 10 + 4 + 2 * SVP_ROW_H + 6;
+    const int px0 = (W - SVP_W) / 2, py0 = (H - h) / 2;
+    assertChangesOnlyIn({{px0, py0, SVP_W, h}}, "open");
+    TEST_ASSERT_TRUE(shown("CoCo 3 Memory"));
+    TEST_ASSERT_FALSE(shown("Machine"));            // the list underneath is left alone
+    // A move in it: the two option rows.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Down, true);
+    renderChanges(m);
+    const int ry = py0 + SVP_TITLE_H + 8 + 10 + 4;
+    assertChangesOnlyIn({{px0 + 4, ry, SVP_W - 8, 2 * SVP_ROW_H}}, "move");
+    m.key(MenuKey::Esc, true);
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("Machine"));
+    TEST_ASSERT_TRUE(highlighted("Memory"));
+}
+void test_about_shows_the_credits_and_the_version_badge()
+{
+    MenuModel m;
+    m.setAboutStats(123 * 1024 + 5, 3000 * 1024);
+    openTile(m, MenuTile::About);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Tandy Color Computer 3 Emulator"));
+    TEST_ASSERT_TRUE(shown("ESP32 TTGO VGA"));
+    TEST_ASSERT_TRUE(shown("(C) 2026 Reinaldo Torres"));
+    TEST_ASSERT_TRUE(shown("Based on MAME"));
+    TEST_ASSERT_TRUE(shown("Co-developed with Claude Code"));
+    TEST_ASSERT_TRUE(shown("Heap:123K  PSRAM:3000K"));
+    TEST_ASSERT_TRUE(shown("ESC Back   F3 Exit"));
+    char date[11], want[48];
+    firmwareBuildDate(date);
+    snprintf(want, sizeof want, "v0.1.0  Build %s", date);
+    const Text* ver = find(want);
+    TEST_ASSERT_NOT_NULL(ver);
+    TEST_ASSERT_EQUAL_size_t(strlen(want), ver->s.size());
+    TEST_ASSERT_EQUAL_UINT16(SVW_WHITE, ver->bg);
+    // The badge: white, its text's width and 16, a blue edge, centred in the box.
+    const int w = int(strlen(want)) * 8 + 16, cx = SVW_BOX_X + SVW_BOX_W / 2, x = cx - w / 2;
+    const int y = ver->y - 3;
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(x, y + 6));
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(x + w - 1, y + 6));
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_GREEN), px(x - 1, y + 6));
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_GREEN), px(x + w, y + 6));
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_WHITE), px(x + 2, y + 1));
+    // The logo, in blue under the top strip.
+    int logo = 0;
+    for (int yy = SVW_BOX_Y + 13; yy < SVW_BOX_Y + 13 + 24; yy++)
+        for (int xx = cx - 91; xx < cx + 91; xx++) logo += px(xx, yy) == raw(SVW_DKBLUE);
+    TEST_ASSERT_TRUE(logo > 500);
+}
+void test_build_date_reads_as_dd_mm_yyyy()
+{
+    char d[11];
+    firmwareBuildDate(d, "Nov  4 2026");
+    TEST_ASSERT_EQUAL_STRING("04.11.2026", d);
+    firmwareBuildDate(d, "Jan 31 2025");
+    TEST_ASSERT_EQUAL_STRING("31.01.2025", d);
+    firmwareBuildDate(d, "Dec 25 1999");
+    TEST_ASSERT_EQUAL_STRING("25.12.1999", d);
+    firmwareBuildDate(d, "Foo 1 2026");
+    TEST_ASSERT_EQUAL_STRING("??.??.????", d);
+    firmwareBuildDate(d);           // this build's
+    TEST_ASSERT_EQUAL_size_t(10, strlen(d));
+    TEST_ASSERT_EQUAL_CHAR('.', d[2]);
+    TEST_ASSERT_EQUAL_CHAR('.', d[5]);
+    TEST_ASSERT_EQUAL_STRING("0.1.0", FIRMWARE_VERSION);
 }
 
 int main(int, char**)
@@ -1328,49 +1704,53 @@ int main(int, char**)
     RUN_TEST(test_a_disk_path_too_long_is_refused_and_the_list_stays);
     RUN_TEST(test_a_folder_at_the_limit_shows_shortened_from_the_left);
     RUN_TEST(test_blank_name_skips_what_exists);
-    RUN_TEST(test_main_screen_lists_every_item_within_the_overlay);
-    RUN_TEST(test_cursor_moves_inverts_and_wraps);
-    RUN_TEST(test_esc_and_f3_close_from_main);
+    RUN_TEST(test_main_menu_shows_six_tiles_on_disks);
+    RUN_TEST(test_grid_moves_stop_at_the_edges);
+    RUN_TEST(test_enter_on_each_tile);
+    RUN_TEST(test_esc_goes_back_to_the_tile_that_opened_the_screen);
+    RUN_TEST(test_enter_on_about_goes_back_too);
+    RUN_TEST(test_f3_closes_from_every_state);
     RUN_TEST(test_held_keys_only_move_the_cursor);
-    RUN_TEST(test_drive_items_ask_for_the_list);
+    RUN_TEST(test_function_keys_work_from_any_screen);
+    RUN_TEST(test_reopen_starts_on_main_on_the_last_tile);
+    RUN_TEST(test_reset_requests_hard_wins_over_soft);
+    RUN_TEST(test_reset_popup_soft_hard_cancel);
+    RUN_TEST(test_memory_picker_marks_the_current_size);
+    RUN_TEST(test_memory_picker_confirms_with_no_first);
+    RUN_TEST(test_memory_picker_yes_gives_the_memory_act);
+    RUN_TEST(test_cpu_picker_yes_gives_the_cpu_act);
+    RUN_TEST(test_picker_esc_steps_back_one);
+    RUN_TEST(test_machine_rows_show_the_machine);
+    RUN_TEST(test_monitor_brings_the_artifact_mode_it_implies);
+    RUN_TEST(test_artifact_cycles_both_ways);
+    RUN_TEST(test_setup_rows_toggle_live);
+    RUN_TEST(test_disks_rows_and_their_values);
+    RUN_TEST(test_drive_rows_ask_for_the_list);
+    RUN_TEST(test_eject_steps_through_all_four_drives);
     RUN_TEST(test_eject_only_with_something_in_the_drive);
     RUN_TEST(test_new_blank_targets_either_drive);
-    RUN_TEST(test_toggles_report_and_show_their_state);
-    RUN_TEST(test_artifact_cycles_both_ways);
-    RUN_TEST(test_monitor_brings_the_artifact_mode_it_implies);
-    RUN_TEST(test_memory_starts_at_512k);
-    RUN_TEST(test_memory_steps_without_resetting);
-    RUN_TEST(test_memory_enter_applies_a_change_once);
-    RUN_TEST(test_memory_enter_without_a_change_does_not_reset);
-    RUN_TEST(test_memory_reopened_shows_what_the_machine_has);
-    RUN_TEST(test_cpu_row_sits_under_memory_and_starts_at_6809);
-    RUN_TEST(test_cpu_steps_without_resetting);
-    RUN_TEST(test_cpu_enter_applies_a_change_once);
-    RUN_TEST(test_enter_without_a_change_gives_the_how_to);
-    RUN_TEST(test_cpu_reopened_shows_what_the_machine_has);
-    RUN_TEST(test_memory_and_cpu_pending_together_apply_together);
-    RUN_TEST(test_reset_requests_hard_wins_over_soft);
-    RUN_TEST(test_resets_ask_for_themselves);
-    RUN_TEST(test_function_keys_work_from_any_screen);
     RUN_TEST(test_status_line_shows_one_line_and_clears_on_a_key);
     RUN_TEST(test_scrolling_reaches_the_last_of_150_files);
     RUN_TEST(test_paging_and_ends);
     RUN_TEST(test_enter_mounts_the_entry_under_the_cursor);
-    RUN_TEST(test_esc_leaves_the_list_and_keeps_the_place_on_main);
+    RUN_TEST(test_esc_leaves_the_list_for_the_drive_row);
     RUN_TEST(test_truncated_names_show_with_a_tilde_and_stay_apart_by_cursor);
-    RUN_TEST(test_same_name_in_two_folders_is_told_apart_by_the_folder_row);
-    RUN_TEST(test_folder_rows_end_in_a_slash_and_disk_rows_do_not);
-    RUN_TEST(test_a_long_folder_name_keeps_its_slash);
-    RUN_TEST(test_mounted_drive_shows_the_name_and_no_folder_note);
+    RUN_TEST(test_same_name_in_two_folders_is_told_apart_by_the_folder_line);
+    RUN_TEST(test_folder_rows_say_dir_and_disk_rows_do_not);
     RUN_TEST(test_full_list_says_so);
     RUN_TEST(test_empty_root_says_so_and_enter_does_nothing);
     RUN_TEST(test_empty_folder_says_so_and_up_still_works);
-    RUN_TEST(test_odd_characters_cannot_reach_the_overlay_as_codes);
     RUN_TEST(test_vhd_names);
-    RUN_TEST(test_main_screen_fits_with_the_hard_disk_rows);
-    RUN_TEST(test_hard_disk_rows_ask_for_the_list);
-    RUN_TEST(test_eject_steps_through_all_four_drives);
     RUN_TEST(test_hard_disk_list_shows_only_vhd_files);
     RUN_TEST(test_empty_hard_disk_list_says_no_vhd);
+    RUN_TEST(test_every_screen_and_popup_paints_inside_the_box);
+    RUN_TEST(test_a_tile_move_repaints_only_the_two_tiles);
+    RUN_TEST(test_a_row_move_repaints_only_the_two_rows);
+    RUN_TEST(test_a_value_change_repaints_only_its_row);
+    RUN_TEST(test_the_status_line_repaints_on_its_own);
+    RUN_TEST(test_a_file_list_move_repaints_two_rows_and_the_position);
+    RUN_TEST(test_a_popup_paints_over_and_closing_repaints_underneath);
+    RUN_TEST(test_about_shows_the_credits_and_the_version_badge);
+    RUN_TEST(test_build_date_reads_as_dd_mm_yyyy);
     return UNITY_END();
 }

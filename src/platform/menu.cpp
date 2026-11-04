@@ -2,7 +2,8 @@
 // copyright-holders:reyco
 // The F3 menu's effects on the machine. Runs on inputTask (platform.h says why), at low
 // priority on core 0: VGA and audio, in their interrupt and higher-priority task, go on
-// through whatever the card is doing here. All the VGA interrupt sees of it is the cells.
+// through whatever the card is doing here. All the VGA interrupt sees of it is the pixel
+// overlay, painted here through MenuCanvas (menu_logic.h decides what, menu_draw.h how).
 #include <Arduino.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -14,6 +15,7 @@
 #include "esp_heap_caps.h"
 #include "emu/jvc.h"
 #include "emu/render.h"
+#include "platform/menu_canvas.h"
 #include "platform/platform.h"
 #include "platform/sd_backend.h"
 
@@ -21,7 +23,8 @@ using namespace emu;
 
 namespace {
 
-static_assert(kMenuCols == kVgaOverlayCols && kMenuRows == kVgaOverlayRows, "the menu is drawn on the overlay");
+static_assert(kVgaPixelWidth == menudraw::DISPLAY_WIDTH && kVgaPixelHeight == menudraw::DISPLAY_HEIGHT,
+              "the menu is drawn on the pixel overlay");
 static_assert(std::char_traits<char>::length(kSdMountPath) + kMenuPathSize == 128, "sd_disk.cpp's kMaxPath");
 
 // The list's block: 256 names of 37 characters. RAM a byte can be stored to, as plain
@@ -33,13 +36,15 @@ constexpr uint32_t kListCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
 constexpr size_t kHeapFloor = 6 * 1024;
 constexpr int kBlankTracks = 35, kBlankSides = 1;
 
-// Internal RAM, as vgaSetOverlay wants.
-uint8_t s_cells[kVgaOverlayCols * kVgaOverlayRows];
+// The pixel overlay's buffer (PSRAM, vgaPixelBuffer) and the canvas on it, set up at the
+// first open. Painted while it is on screen: a change can only tear for a frame.
+uint8_t* s_pixels;
+MenuCanvas s_canvas{nullptr, nullptr};
 MenuModel s_model;
 bool s_active;
 uint32_t s_openedAt;
 
-void show() { s_model.render(s_cells); }
+void show() { s_model.render(s_canvas); }
 
 void logHeap(const char* what)
 {
@@ -55,7 +60,7 @@ void close()
 {
     freeList();
     s_model.hideList();
-    vgaSetOverlay(s_cells, false);
+    vgaSetPixelOverlay(s_pixels, false);
     perfOverlaySuspend(false);
     s_active = false;
     g_pauseRequest.store(false, std::memory_order_release);
@@ -72,7 +77,7 @@ void reset(int kind)
 }
 
 // The list on the screen stays there until this has the next one: the old one is freed
-// first, but the cells keep what they showed.
+// first, but the pixels keep what they showed.
 void readFolder()
 {
     s_model.setStatus("Reading the card...");
@@ -204,6 +209,16 @@ bool menuActive() { return s_active; }
 void menuOpen()
 {
     if (s_active) return;
+    if (!s_pixels) {
+        s_pixels = vgaPixelBuffer();
+        if (!s_pixels) {
+            Serial.println("menu: no pixel overlay buffer (PSRAM allocation failed), menu not opened");
+            return;
+        }
+        s_canvas = MenuCanvas(s_pixels, vgaRawPalette());
+        const MenuFont* fonts = menuBoardFonts();
+        s_canvas.setFonts(&fonts[0], &fonts[1], &fonts[2]);
+    }
     s_openedAt = millis();
     g_pauseRequest.store(true, std::memory_order_release);
     while (!g_paused.load(std::memory_order_acquire)) vTaskDelay(1);
@@ -213,9 +228,10 @@ void menuOpen()
     s_model.setPerfOn(perfOverlayOn());
     s_model.setRam2M(g_ramBlocks.load(std::memory_order_relaxed) == kMaxBlockCount);
     s_model.setCpu6309(g_cpuModel.load(std::memory_order_relaxed) == CpuModel::HD6309);
-    s_model.setStatus("");
-    show();
-    vgaSetOverlay(s_cells, true, true);
+    s_model.setAboutStats(heap_caps_get_free_size(kListCaps), ESP.getFreePsram());
+    s_model.reopen();
+    show();     // the whole screen, before it goes up
+    vgaSetPixelOverlay(s_pixels, true);
     s_active = true;
     Serial.printf("menu: open in %u ms\n", unsigned(millis() - s_openedAt));
 }
@@ -274,8 +290,8 @@ void menuKey(MenuKey key, bool first)
         break;
     case MenuAct::Memory:
     case MenuAct::Cpu:
-        // Both rows' choices, whichever row it was: emuTask, on core 1, gives them to the
-        // machine at the hard reset, and the reset request's release store publishes them.
+        // The one picked and the other as the machine has it: emuTask, on core 1, gives them
+        // to the machine at the hard reset, and the reset request's release store publishes them.
         g_ramBlocks.store(set.ram2M ? kMaxBlockCount : kBlockCount, std::memory_order_relaxed);
         g_cpuModel.store(set.cpu6309 ? CpuModel::HD6309 : CpuModel::MC6809, std::memory_order_relaxed);
         Serial.printf("menu: memory %s, CPU %s, hard reset\n", set.ram2M ? "2M" : "512K", set.cpu6309 ? "6309" : "6809");

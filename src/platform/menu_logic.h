@@ -1,7 +1,8 @@
 // license:BSD-3-Clause
 // copyright-holders:reyco
 // The part of the F3 menu that knows nothing of the board, so the native tests can run it:
-// listing a folder, what each key does, what the screen says. menu.cpp does the rest.
+// listing a folder, what each key does, what the screen shows and how it is painted
+// (menu_draw.h, the supervisor of TTGO-VGA32-COCO). menu.cpp does the rest.
 #pragma once
 #include <dirent.h>
 #include <strings.h>
@@ -12,10 +13,12 @@
 #include <cstdio>
 #include <cctype>
 #include <cstring>
+#include "platform/menu_draw.h"
+#include "platform/version.h"
 
-constexpr int kMenuCols = 40, kMenuRows = 20;   // the overlay's, checked in menu.cpp
+constexpr int kMenuCols = 40;                   // status line and folder line, in characters
 constexpr int kMenuNameCols = 36;
-constexpr int kMenuListRows = kMenuRows - 4;    // title and folder, then these, then a note and the help
+constexpr int kMenuListRows = menudraw::FB_ROWS;    // the file list's page
 // The most names in one folder's list, folders and disks together. Past this, or past the
 // block menu.cpp gave it, the list stops and the screen says so. See docs/perf.md.
 constexpr size_t kMenuMaxDisks = 256;
@@ -207,25 +210,29 @@ bool menuBlankName(Exists exists, char name[16])
 
 enum class MenuKey : uint8_t { None, Up, Down, PageUp, PageDown, Home, End, Left, Right, Enter, Esc, F3, F11, F12, CtrlF12 };
 
-// In the order on the screen.
-// Eject is one row for all four drives, <- -> choosing which: the two hard disk rows fit
-// in the overlay's 20 that way.
-enum class MenuItem : uint8_t { Drive0, Drive1, Hard0, Hard1, Eject, NewBlank, Joystick, Keyboard, Monitor, Artifact,
-                                Memory, Cpu, SoftReset, HardReset, Perf, Count };
-
 // What a key leaves for the caller to do. settings() already shows the new state.
-// Memory and Cpu, from Enter on either row: give the machine settings().ram2M's size and
-// settings().cpu6309's CPU, both, with one hard reset. Enter on a row with a change applies
-// the other row's waiting change too, as the reset would otherwise drop it unseen.
+// Memory and Cpu, from Yes in their picker's confirmation: give the machine
+// settings().ram2M's size and settings().cpu6309's CPU with one hard reset (the other
+// of the two is what the machine already has).
 enum class MenuAct : uint8_t { None, Close, ListDisks, ReadFolder, CloseList, Mount, Eject, NewBlank, Joystick, Keyboard, Monitor,
                                Artifact, Memory, Cpu, Perf, SoftReset, HardReset };
 
 struct MenuSettings {
     bool joyLeft = false, positional = false, composite = false, perfOn = false;
     uint8_t artifact = 0;       // 0 off, 1 A, 2 B: as setArtifactMode
-    bool ram2M = false;         // the Memory row: 2 MB, or 512K
-    bool cpu6309 = false;       // the CPU row: HD6309, or MC6809
+    bool ram2M = false;         // 2 MB, or 512K
+    bool cpu6309 = false;       // HD6309, or MC6809
 };
+
+// The screens, as the supervisor of TTGO-VGA32-COCO has them: a grid of tiles, icon
+// lists in the wide green frame, the file list, About; and popups over a screen.
+enum class MenuScreen : uint8_t { Main, Disks, Browser, Machine, Setup, About };
+enum class MenuPopup : uint8_t { None, Memory, Cpu, Reset };
+// The main menu's tiles, 3 a row, and each list screen's rows, in screen order.
+enum class MenuTile : uint8_t { Disks, Machine, Setup, Reset, About, Resume, Count };
+enum class DisksRow : uint8_t { Drive0, Drive1, Hard0, Hard1, Eject, NewBlank, Count };
+enum class MachineRow : uint8_t { Memory, Cpu, Monitor, Artifact, Count };
+enum class SetupRow : uint8_t { Joystick, Keyboard, Perf, Count };
 
 class MenuModel {
 public:
@@ -240,21 +247,49 @@ public:
         case MenuKey::CtrlF12: return MenuAct::HardReset;
         case MenuKey::F11:
             settings_.perfOn = !settings_.perfOn;
+            markRow(MenuScreen::Setup, int(SetupRow::Perf));
             return MenuAct::Perf;
         default:
-            return inList_ ? listKey(k) : mainKey(k);
+            break;
+        }
+        if (popup_ != MenuPopup::None) return popupKey(k);
+        switch (screen_) {
+        case MenuScreen::Main:    return mainKey(k);
+        case MenuScreen::Browser: return listKey(k);
+        case MenuScreen::About:
+            if (k == MenuKey::Esc || k == MenuKey::Enter) goScreen(MenuScreen::Main);
+            return MenuAct::None;
+        default:                  return rowsKey(k);
         }
     }
+
+    // On every open: the main menu, on the tile it was left on, painted whole.
+    void reopen()
+    {
+        screen_ = MenuScreen::Main;
+        popup_ = MenuPopup::None;
+        status_[0] = 0;
+        full_ = true;
+    }
+    // The next render paints the whole screen.
+    void invalidate() { full_ = true; }
 
     // A list loaded into list() first.
     void showList(int drive)
     {
         drive_ = drive;
-        inList_ = true;
+        screen_ = MenuScreen::Browser;
         listCursor_ = listTop_ = 0;
+        full_ = true;
     }
-    void hideList() { inList_ = false; }
-    bool inList() const { return inList_; }
+    // Back to Disks, on the drive's row.
+    void hideList()
+    {
+        if (screen_ != MenuScreen::Browser) return;
+        screen_ = MenuScreen::Disks;
+        full_ = true;
+    }
+    bool inList() const { return screen_ == MenuScreen::Browser; }
 
     // Lists the current folder of the volume mounted at volume, into block, for ListDisks and
     // ReadFolder. One that can't be read gives the nearest above it that can, said on the
@@ -273,12 +308,13 @@ public:
                 break;
             }
             menuParentFolder(folder_, cameFrom_);
-            if (inList_ && !status_[0]) join(status_, "Cannot read ", cameFrom_);
+            if (inList() && !status_[0]) join(status_, "Cannot read ", cameFrom_);
         }
         listCursor_ = listTop_ = 0;
         const int back = cameFrom_[0] ? list_.find(cameFrom_) : -1;
         if (back > 0) moveCursor(back);
         cameFrom_[0] = 0;
+        listDirty_ = true;
     }
     void setFolder(const char* folder) { menuJoinPath(folder, "", "", folder_, sizeof folder_); }
     const char* folder() const { return folder_; }
@@ -294,19 +330,29 @@ public:
     // Of the last ListDisks, Mount, Eject or NewBlank: 0-1 a floppy, kMenuHardDisk0 + n hard disk n.
     int actDrive() const { return drive_; }
     const MenuSettings& settings() const { return settings_; }
-    void setPerfOn(bool on) { settings_.perfOn = on; }
-    // The RAM size the machine has, or will have from the reset already asked for. The
-    // Memory row shows it until stepped; a step that isn't applied with Enter is
-    // forgotten the next time this is called (menu.cpp: on every open).
+    void setPerfOn(bool on)
+    {
+        settings_.perfOn = on;
+        markRow(MenuScreen::Setup, int(SetupRow::Perf));
+    }
+    // The RAM size the machine has, or will have from the reset already asked for: the
+    // Memory picker marks it "(current)", and picking it changes nothing.
     void setRam2M(bool on) { settings_.ram2M = ram2MApplied_ = on; }
-    // The same for the CPU row: the model the machine has, or will have.
+    // The same for the CPU picker: the model the machine has, or will have.
     void setCpu6309(bool on) { settings_.cpu6309 = cpu6309Applied_ = on; }
+    // For About, in bytes: internal heap free and PSRAM free.
+    void setAboutStats(size_t heap, size_t psram)
+    {
+        heapK_ = unsigned(heap / 1024);
+        psramK_ = unsigned(psram / 1024);
+    }
 
     // name null or empty: nothing in the drive. d as actDrive().
     void setDrive(int d, const char* name)
     {
         if (name) menuDisplayName(name, driveName_[d]);
         else driveName_[d][0] = 0;
+        markRow(MenuScreen::Disks, d);
     }
     bool driveEmpty(int d) const { return driveName_[d][0] == 0; }
 
@@ -316,147 +362,264 @@ public:
         status_[kMenuCols] = 0;
     }
 
-    // Each cell written once, with its final value: no blank frame, and no cell left as 0,
-    // which would let the picture through.
-    void render(uint8_t* cells) const
+    // Where the user is, for the tests and the log.
+    MenuScreen screen() const { return screen_; }
+    MenuPopup popup() const { return popup_; }
+    int tile() const { return tile_; }
+    int row() const { return row_; }                 // on Disks, Machine and Setup
+    int popupCursor() const { return popSel_; }
+    bool confirming() const { return confirming_; }  // a picker's No / Yes step
+    // Top of row i of the list screen on show, centred as render_icon_list does.
+    int rowY(int i) const
     {
-        if (inList_) renderList(cells);
-        else renderMain(cells);
+        using namespace menudraw;
+        return SVW_LIST_Y + (SVW_LIST_ROWS - rowCount()) / 2 * SVW_ROW_H + i * SVW_ROW_H;
+    }
+    // What the status line shows: the last message, or on the file list its note.
+    const char* statusText() const
+    {
+        if (status_[0] || screen_ != MenuScreen::Browser) return status_;
+        const int n = list_.size();
+        const bool empty = n == 0 || (n == 1 && list_.kind(0) == FolderList::Kind::Up);
+        return list_.full() ? "List full: not every disk is shown"
+               : empty ? (drive_ >= kMenuHardDisk0 ? "No .vhd files or folders here" : "No .dsk files or folders here")
+                       : "";
+    }
+
+    // Paints what changed since the last call into c (MenuCanvas, or anything with its
+    // methods): the whole screen after a change of screen, a popup closing or
+    // invalidate(); otherwise only the tiles or rows a key changed and the status line.
+    template<class C>
+    void render(C& c)
+    {
+        if (full_) {
+            paintScreen(c);
+            full_ = false;
+            dirtyRows_ = 0;
+            listDirty_ = false;
+            popFull_ = popup_ != MenuPopup::None;
+            drawnCursor_ = cursorNow();
+            drawnTop_ = listTop_;
+            strcpy(drawnStatus_, statusText());
+        } else if (popup_ == MenuPopup::None) {
+            paintChanges(c);
+        }
+        if (popup_ != MenuPopup::None) paintPopup(c);
     }
 
 private:
-    static constexpr int kItems = int(MenuItem::Count);
-    static constexpr int kFirstItemRow = 2, kStatusRow = 17, kFolderRow = 1, kFirstListRow = 2, kNoteRow = 18, kHelpRow = 19;
-    static_assert(kFirstItemRow + kItems <= kStatusRow, "the items fit above the status line");
+    static constexpr int kTiles = int(MenuTile::Count);
 
+    // --- keys ---------------------------------------------------------------------
+
+    void goScreen(MenuScreen s)
+    {
+        screen_ = s;
+        if (s != MenuScreen::Main) row_ = 0;
+        full_ = true;
+    }
+
+    // sv_menu_on_key: the arrows don't wrap; Esc closes.
     MenuAct mainKey(MenuKey k)
     {
-        const MenuItem item = MenuItem(cursor_);
+        constexpr int cols = menudraw::TILE_COLS;
+        int sel = tile_;
         switch (k) {
-        case MenuKey::Up:
-            cursor_ = (cursor_ + kItems - 1) % kItems;
-            return MenuAct::None;
-        case MenuKey::Down:
-            cursor_ = (cursor_ + 1) % kItems;
-            return MenuAct::None;
-        case MenuKey::Home:
-            cursor_ = 0;
-            return MenuAct::None;
-        case MenuKey::End:
-            cursor_ = kItems - 1;
-            return MenuAct::None;
-        case MenuKey::Esc:
-            return MenuAct::Close;
+        case MenuKey::Left:  if (sel % cols > 0) sel--; break;
+        case MenuKey::Right: if (sel % cols < cols - 1 && sel < kTiles - 1) sel++; break;
+        case MenuKey::Up:    if (sel >= cols) sel -= cols; break;
+        case MenuKey::Down:  if (sel + cols < kTiles) sel += cols; break;
+        case MenuKey::Esc:   return MenuAct::Close;
         case MenuKey::Enter:
-            return activate(item, true);
-        case MenuKey::Left:
-        case MenuKey::Right:
-            return step(item, k == MenuKey::Right);
-        default:
+            switch (MenuTile(sel)) {
+            case MenuTile::Disks:   goScreen(MenuScreen::Disks); break;
+            case MenuTile::Machine: goScreen(MenuScreen::Machine); break;
+            case MenuTile::Setup:   goScreen(MenuScreen::Setup); break;
+            case MenuTile::Reset:   openPopup(MenuPopup::Reset); break;
+            case MenuTile::About:   goScreen(MenuScreen::About); break;
+            default:                return MenuAct::Close;   // Resume
+            }
             return MenuAct::None;
+        default: break;
+        }
+        tile_ = sel;
+        return MenuAct::None;
+    }
+
+    int rowCount() const
+    {
+        switch (screen_) {
+        case MenuScreen::Disks:   return int(DisksRow::Count);
+        case MenuScreen::Machine: return int(MachineRow::Count);
+        case MenuScreen::Setup:   return int(SetupRow::Count);
+        default:                  return 0;
         }
     }
 
-    MenuAct activate(MenuItem item, bool forward)
+    // Disks, Machine and Setup: Up/Down within the list (list_move_cursor), Esc back to
+    // the tile that opened it, Enter and Left/Right by row.
+    MenuAct rowsKey(MenuKey k)
     {
-        switch (item) {
-        case MenuItem::Drive0:
-        case MenuItem::Drive1:
-        case MenuItem::Hard0:
-        case MenuItem::Hard1:
-            drive_ = int(item) - int(MenuItem::Drive0);
-            return MenuAct::ListDisks;
-        case MenuItem::Eject: {
+        switch (k) {
+        case MenuKey::Up:
+            if (row_ > 0) row_--;
+            return MenuAct::None;
+        case MenuKey::Down:
+            if (row_ < rowCount() - 1) row_++;
+            return MenuAct::None;
+        case MenuKey::Esc:
+            goScreen(MenuScreen::Main);
+            return MenuAct::None;
+        case MenuKey::Enter:
+        case MenuKey::Left:
+        case MenuKey::Right:
+            break;
+        default:
+            return MenuAct::None;
+        }
+        const bool enter = k == MenuKey::Enter, forward = k != MenuKey::Left;
+        if (screen_ == MenuScreen::Disks) return disksRow(DisksRow(row_), enter, forward);
+        if (screen_ == MenuScreen::Machine) return machineRow(MachineRow(row_), enter, forward);
+        return setupRow(SetupRow(row_));
+    }
+
+    MenuAct disksRow(DisksRow r, bool enter, bool forward)
+    {
+        switch (r) {
+        case DisksRow::Eject:
+            if (!enter) {
+                ejectDrive_ = (ejectDrive_ + (forward ? 1 : kMenuDrives - 1)) % kMenuDrives;
+                markRow(MenuScreen::Disks, row_);
+                return MenuAct::None;
+            }
             drive_ = ejectDrive_;
             if (driveEmpty(drive_)) {
                 char t[kMenuCols + 1];
                 driveLabel(drive_, t, sizeof t);
                 strcat(t, " is empty");
-                t[0] = char(toupper(t[0]));
                 setStatus(t);
                 return MenuAct::None;
             }
             return MenuAct::Eject;
-        }
-        case MenuItem::NewBlank:
+        case DisksRow::NewBlank:
+            if (!enter) {
+                blankDrive_ ^= 1;
+                markRow(MenuScreen::Disks, row_);
+                return MenuAct::None;
+            }
             drive_ = blankDrive_;
             return MenuAct::NewBlank;
-        case MenuItem::SoftReset: return MenuAct::SoftReset;
-        case MenuItem::HardReset: return MenuAct::HardReset;
-        case MenuItem::Memory:
-            // Enter applies; the arrows only choose. Nothing to apply, nothing reset: say how.
-            if (settings_.ram2M == ram2MApplied_) {
-                setStatus(ram2MApplied_ ? "Memory is already 2M: <- -> then Enter" : "Memory is already 512K: <- -> then Enter");
-                return MenuAct::None;
-            }
-            applyMachine();
-            return MenuAct::Memory;
-        case MenuItem::Cpu:
-            if (settings_.cpu6309 == cpu6309Applied_) {
-                setStatus(cpu6309Applied_ ? "CPU is already 6309: <- -> then Enter" : "CPU is already 6809: <- -> then Enter");
-                return MenuAct::None;
-            }
-            applyMachine();
-            return MenuAct::Cpu;
-        default:
-            return step(item, forward);
+        default:    // a drive
+            if (!enter) return MenuAct::None;
+            drive_ = int(r);
+            return MenuAct::ListDisks;
         }
     }
 
-    // Left and Right: only what has values to step through.
-    MenuAct step(MenuItem item, bool forward)
+    MenuAct machineRow(MachineRow r, bool enter, bool forward)
     {
-        switch (item) {
-        case MenuItem::NewBlank:
-            blankDrive_ ^= 1;
+        switch (r) {
+        case MachineRow::Memory:
+            if (enter) openPopup(MenuPopup::Memory);
             return MenuAct::None;
-        case MenuItem::Eject:
-            ejectDrive_ = (ejectDrive_ + (forward ? 1 : kMenuDrives - 1)) % kMenuDrives;
+        case MachineRow::Cpu:
+            if (enter) openPopup(MenuPopup::Cpu);
             return MenuAct::None;
-        case MenuItem::Joystick:
-            settings_.joyLeft = !settings_.joyLeft;
-            return MenuAct::Joystick;
-        case MenuItem::Keyboard:
-            settings_.positional = !settings_.positional;
-            return MenuAct::Keyboard;
-        case MenuItem::Monitor:
+        case MachineRow::Monitor:
             // The artifact mode each monitor would show. Still a free choice afterwards.
             settings_.composite = !settings_.composite;
             settings_.artifact = settings_.composite ? 1 : 0;
+            markRow(MenuScreen::Machine, int(MachineRow::Monitor));
+            markRow(MenuScreen::Machine, int(MachineRow::Artifact));
             return MenuAct::Monitor;
-        case MenuItem::Artifact:
-            settings_.artifact = uint8_t((settings_.artifact + (forward ? 1 : 2)) % 3);
-            return MenuAct::Artifact;
-        case MenuItem::Memory:
-            settings_.ram2M = !settings_.ram2M;
-            machineStatus();
-            return MenuAct::None;
-        case MenuItem::Cpu:
-            settings_.cpu6309 = !settings_.cpu6309;
-            machineStatus();
-            return MenuAct::None;
-        case MenuItem::Perf:
-            settings_.perfOn = !settings_.perfOn;
-            return MenuAct::Perf;
         default:
-            return MenuAct::None;
+            settings_.artifact = uint8_t((settings_.artifact + (forward ? 1 : 2)) % 3);
+            markRow(MenuScreen::Machine, int(MachineRow::Artifact));
+            return MenuAct::Artifact;
         }
     }
 
-    // Memory and CPU: what Enter would give the machine, every change waiting on either row.
-    void machineStatus()
+    MenuAct setupRow(SetupRow r)
     {
-        const bool ram = settings_.ram2M != ram2MApplied_, cpu = settings_.cpu6309 != cpu6309Applied_;
-        if (!ram && !cpu) return;
-        char t[kMenuCols + 1];
-        snprintf(t, sizeof t, "Enter resets the CoCo with %s%s%s", ram ? (settings_.ram2M ? "2M" : "512K") : "",
-                 ram && cpu ? " and " : "", cpu ? (settings_.cpu6309 ? "6309" : "6809") : "");
-        setStatus(t);
+        markRow(MenuScreen::Setup, int(r));
+        switch (r) {
+        case SetupRow::Joystick:
+            settings_.joyLeft = !settings_.joyLeft;
+            return MenuAct::Joystick;
+        case SetupRow::Keyboard:
+            settings_.positional = !settings_.positional;
+            return MenuAct::Keyboard;
+        default:
+            settings_.perfOn = !settings_.perfOn;
+            return MenuAct::Perf;
+        }
     }
-    void applyMachine()
+
+    // Popups: sv_cpu_popup and sv_ram_select. The current value is preselected and
+    // marked; Enter on it closes, on the other asks No / Yes in the same window, No
+    // first. Esc steps back one. The reset popup: Soft, Hard, Cancel.
+    void openPopup(MenuPopup p)
     {
-        ram2MApplied_ = settings_.ram2M;
-        cpu6309Applied_ = settings_.cpu6309;
+        popup_ = p;
+        confirming_ = false;
+        popSel_ = p == MenuPopup::Memory ? int(ram2MApplied_) : p == MenuPopup::Cpu ? int(cpu6309Applied_) : 0;
+        popFull_ = true;
+    }
+    void closePopup()
+    {
+        popup_ = MenuPopup::None;
+        full_ = true;       // the screen underneath, whole
+    }
+    int popupCount() const { return popup_ == MenuPopup::Reset ? 3 : 2; }
+
+    MenuAct popupKey(MenuKey k)
+    {
+        switch (k) {
+        case MenuKey::Up:
+            if (popSel_ > 0) popSel_--;
+            return MenuAct::None;
+        case MenuKey::Down:
+            if (popSel_ < popupCount() - 1) popSel_++;
+            return MenuAct::None;
+        case MenuKey::Esc:
+            if (confirming_) {
+                // Back to the list, on the value that was picked.
+                confirming_ = false;
+                popSel_ = int(pending_);
+                popFull_ = true;
+            } else {
+                closePopup();
+            }
+            return MenuAct::None;
+        case MenuKey::Enter:
+            break;
+        default:
+            return MenuAct::None;
+        }
+        if (popup_ == MenuPopup::Reset) {
+            const int sel = popSel_;
+            closePopup();
+            return sel == 0 ? MenuAct::SoftReset : sel == 1 ? MenuAct::HardReset : MenuAct::None;
+        }
+        const bool memory = popup_ == MenuPopup::Memory;
+        if (confirming_) {
+            const bool yes = popSel_ == 1;
+            closePopup();
+            if (!yes) return MenuAct::None;
+            if (memory) settings_.ram2M = ram2MApplied_ = pending_;
+            else settings_.cpu6309 = cpu6309Applied_ = pending_;
+            return memory ? MenuAct::Memory : MenuAct::Cpu;
+        }
+        const bool picked = popSel_ == 1;
+        if (picked == (memory ? ram2MApplied_ : cpu6309Applied_)) {
+            closePopup();       // already the machine's
+            return MenuAct::None;
+        }
+        pending_ = picked;
+        confirming_ = true;
+        popSel_ = 0;            // No
+        popFull_ = true;
+        return MenuAct::None;
     }
 
     MenuAct listKey(MenuKey k)
@@ -509,20 +672,12 @@ private:
         }
     }
 
-    // Up to the width, and bytes the font hasn't got as ?. Spaces the rest.
-    static void putRow(uint8_t* cells, int row, const char* text, bool inverse = false)
+    void markRow(MenuScreen s, int r)
     {
-        uint8_t* p = cells + row * kMenuCols;
-        const uint8_t mask = inverse ? 0x80 : 0;
-        int c = 0;
-        for (; c < kMenuCols && text[c]; c++) {
-            const uint8_t ch = uint8_t(text[c]);
-            p[c] = uint8_t((ch < 0x20 || ch >= 0x7F ? '?' : ch) | mask);
-        }
-        for (; c < kMenuCols; c++) p[c] = uint8_t(' ' | mask);
+        if (screen_ == s) dirtyRows_ |= uint8_t(1u << r);
     }
 
-    // Row text: the two strings in one line.
+    // The two strings in one line of the status's width.
     static void join(char* out, const char* a, const char* b)
     {
         size_t n = strlen(a);
@@ -534,107 +689,307 @@ private:
         out[n + m] = 0;
     }
 
-    void itemText(MenuItem item, char* t) const
-    {
-        static const char* const kArtifact[3] = {"Off", "A", "B"};
-        switch (item) {
-        case MenuItem::Drive0:
-        case MenuItem::Drive1:
-        case MenuItem::Hard0:
-        case MenuItem::Hard1: {
-            static const char* const kLabel[kMenuDrives] = {"0: ", "1: ", "Hard disk 0: ", "Hard disk 1: "};
-            const int d = int(item) - int(MenuItem::Drive0);
-            join(t, kLabel[d], driveEmpty(d) ? "(empty)" : driveName_[d]);
-            break;
-        }
-        case MenuItem::Eject: {
-            char what[16];
-            driveLabel(ejectDrive_, what, sizeof what);
-            snprintf(t, kMenuCols + 1, "Eject %s  (<- ->)", what);
-            break;
-        }
-        case MenuItem::NewBlank: strcpy(t, blankDrive_ ? "New blank disk in drive 1  (<- ->)" : "New blank disk in drive 0  (<- ->)"); break;
-        case MenuItem::Joystick: join(t, "Joystick: ", settings_.joyLeft ? "Left" : "Right"); break;
-        case MenuItem::Keyboard: join(t, "Keyboard: ", settings_.positional ? "Positional" : "Symbol"); break;
-        case MenuItem::Monitor:  join(t, "Monitor: ", settings_.composite ? "Composite" : "RGB"); break;
-        case MenuItem::Artifact: join(t, "Artifact: ", kArtifact[settings_.artifact]); break;
-        case MenuItem::Memory:
-            join(t, "Memory: ", settings_.ram2M == ram2MApplied_ ? (settings_.ram2M ? "2M" : "512K")
-                                : settings_.ram2M ? "2M  (Enter: hard reset)" : "512K  (Enter: hard reset)");
-            break;
-        case MenuItem::Cpu:
-            join(t, "CPU: ", settings_.cpu6309 == cpu6309Applied_ ? (settings_.cpu6309 ? "6309" : "6809")
-                             : settings_.cpu6309 ? "6309  (Enter: hard reset)" : "6809  (Enter: hard reset)");
-            break;
-        case MenuItem::SoftReset: strcpy(t, "Soft reset"); break;
-        case MenuItem::HardReset: strcpy(t, "Hard reset"); break;
-        case MenuItem::Perf:     join(t, "Perf overlay: ", settings_.perfOn ? "On" : "Off"); break;
-        default:                 t[0] = 0; break;
-        }
-    }
-
-    // "drive 0" or "hard disk 1".
+    // "Drive 0" or "Hard disk 1".
     static void driveLabel(int d, char* out, size_t size)
     {
-        if (d >= kMenuHardDisk0) snprintf(out, size, "hard disk %d", d - kMenuHardDisk0);
-        else snprintf(out, size, "drive %d", d);
+        if (d >= kMenuHardDisk0) snprintf(out, size, "Hard disk %d", d - kMenuHardDisk0);
+        else snprintf(out, size, "Drive %d", d);
     }
 
-    void renderMain(uint8_t* cells) const
+    // --- painting -----------------------------------------------------------------
+
+    int cursorNow() const
     {
-        char t[kMenuCols + 1];
-        putRow(cells, 0, "CoCo 3 menu");
-        putRow(cells, 1, "");
-        for (int i = 0; i < kItems; i++) {
-            itemText(MenuItem(i), t);
-            putRow(cells, kFirstItemRow + i, t, i == cursor_);
+        switch (screen_) {
+        case MenuScreen::Main:    return tile_;
+        case MenuScreen::Browser: return listCursor_;
+        case MenuScreen::About:   return 0;
+        default:                  return row_;
         }
-        for (int r = kFirstItemRow + kItems; r < kStatusRow; r++) putRow(cells, r, "");
-        putRow(cells, kStatusRow, status_);
-        putRow(cells, kNoteRow, "");
-        putRow(cells, kHelpRow, "Up Down Enter <- ->   Esc or F3 close");
     }
 
-    void renderList(uint8_t* cells) const
+    static constexpr const char* kListHint = "Up/Dn   <- -> Change   ENTER Select   ESC Back   F3 Exit";
+
+    template<class C>
+    void paintScreen(C& c)
     {
-        char t[kMenuCols + 1];
-        const int n = list_.size();
-        if (drive_ >= kMenuHardDisk0) snprintf(t, sizeof t, "Hard disk %d: pick a .vhd", drive_ - kMenuHardDisk0);
-        else snprintf(t, sizeof t, "Drive %d: pick a disk", drive_);
-        char pos[16];
-        snprintf(pos, sizeof pos, "%d/%d", n ? listCursor_ + 1 : 0, n);
-        size_t len = strlen(t);
-        while (len < kMenuCols - strlen(pos)) t[len++] = ' ';
-        strcpy(t + len, pos);
-        putRow(cells, 0, t);
-        menuShortFolder(folder_, t);
-        putRow(cells, kFolderRow, t);
-        for (int r = 0; r < kMenuListRows; r++) {
-            const int i = listTop_ + r;
-            if (i < n) {
-                menuDisplayName(list_.name(i), t);
-                if (list_.kind(i) == FolderList::Kind::Folder) strcat(t, "/");
-                putRow(cells, kFirstListRow + r, t, i == listCursor_);
-            } else {
-                putRow(cells, kFirstListRow + r, "");
+        using namespace menudraw;
+        switch (screen_) {
+        case MenuScreen::Main:
+            sv_render_wide_frame(c, "COCO SUPERVISOR", "Arrows   ENTER Select   ESC/F3 Exit");
+            for (int i = 0; i < kTiles; i++) paintTile(c, i, i == tile_);
+            return;
+        case MenuScreen::About: {
+            char ver[48], date[11], stats[48];
+            firmwareBuildDate(date);
+            snprintf(ver, sizeof ver, "v" FIRMWARE_VERSION "  Build %s", date);
+            snprintf(stats, sizeof stats, "Heap:%uK  PSRAM:%uK", heapK_, psramK_);
+            about_render(c, ver, stats);
+            return;
+        }
+        case MenuScreen::Browser: {
+            char title[48];
+            if (drive_ >= kMenuHardDisk0) snprintf(title, sizeof title, "Hard disk %d: pick a .vhd", drive_ - kMenuHardDisk0);
+            else snprintf(title, sizeof title, "Drive %d: pick a disk", drive_);
+            sv_render_wide_frame(c, title, "Up/Dn  PgUp/PgDn  Home/End   ENTER Open   ESC Back   F3 Exit");
+            paintFolderLine(c);
+            paintList(c);
+            draw_status(c, statusText());
+            return;
+        }
+        default: {
+            static const char* const kTitle[3] = {"Disk Manager", "Machine", "Settings"};
+            sv_render_wide_frame(c, kTitle[screen_ == MenuScreen::Disks ? 0 : screen_ == MenuScreen::Machine ? 1 : 2], kListHint);
+            for (int i = 0; i < rowCount(); i++) paintRow(c, i, i == row_);
+            draw_status(c, statusText());
+            return;
+        }
+        }
+    }
+
+    template<class C>
+    void paintChanges(C& c)
+    {
+        using namespace menudraw;
+        const int cursor = cursorNow();
+        switch (screen_) {
+        case MenuScreen::Main:
+            if (drawnCursor_ != cursor) {
+                paintTile(c, drawnCursor_, false);
+                paintTile(c, cursor, true);
+            }
+            break;
+        case MenuScreen::About:
+            break;
+        case MenuScreen::Browser:
+            if (listDirty_) {
+                paintFolderLine(c);
+                paintList(c);
+            } else if (drawnTop_ != listTop_) {
+                paintList(c);
+                paintPosition(c);
+            } else if (drawnCursor_ != cursor) {
+                paintFileRow(c, drawnCursor_ - listTop_);
+                paintFileRow(c, cursor - listTop_);
+                paintPosition(c);
+            }
+            break;
+        default: {
+            uint8_t rows = dirtyRows_;
+            if (drawnCursor_ != cursor) rows |= uint8_t((1u << drawnCursor_) | (1u << cursor));
+            for (int i = 0; i < rowCount(); i++)
+                if (rows & (1u << i)) paintRow(c, i, i == cursor);
+            break;
+        }
+        }
+        dirtyRows_ = 0;
+        listDirty_ = false;
+        drawnCursor_ = cursor;
+        drawnTop_ = listTop_;
+        if (screen_ != MenuScreen::Main && screen_ != MenuScreen::About && strcmp(drawnStatus_, statusText()) != 0) {
+            strcpy(drawnStatus_, statusText());
+            draw_status(c, drawnStatus_);
+        }
+    }
+
+    template<class C>
+    void paintTile(C& c, int i, bool selected) const
+    {
+        static const char* const kLabel[kTiles] = {"Disks", "Machine", "Setup", "Reset", "About", "Resume"};
+        menudraw::draw_tile(c, i, kLabel[i], i, selected);  // the icons are in tile order
+    }
+
+    // One row of Disks, Machine or Setup: its label, value and icon.
+    template<class C>
+    void paintRow(C& c, int i, bool hl) const
+    {
+        using namespace menudraw;
+        static const char* const kArtifact[3] = {"Off", "A", "B"};
+        const char* label = "";
+        const char* value = nullptr;
+        char buf[kMenuNameCols + 1];
+        int icon = ROW_ICON_PAGE;
+        if (screen_ == MenuScreen::Disks) {
+            static const char* const kLabel[] = {"Drive 0", "Drive 1", "Hard disk 0", "Hard disk 1", "Eject", "New blank disk"};
+            label = kLabel[i];
+            switch (DisksRow(i)) {
+            case DisksRow::Eject:
+                driveLabel(ejectDrive_, buf, sizeof buf);
+                value = buf;
+                icon = ROW_ICON_CROSS;
+                break;
+            case DisksRow::NewBlank:
+                driveLabel(blankDrive_, buf, sizeof buf);
+                value = buf;
+                icon = ROW_ICON_PAGE;
+                break;
+            default:
+                value = driveEmpty(i) ? "(empty)" : driveName_[i];
+                icon = i >= kMenuHardDisk0 ? ROW_ICON_HARDDISK : ROW_ICON_SD;
+                break;
+            }
+        } else if (screen_ == MenuScreen::Machine) {
+            static const char* const kLabel[] = {"Memory", "CPU", "Monitor", "Artifact"};
+            static const uint8_t kIcon[] = {ROW_ICON_PAGE, ROW_ICON_CHIP, ROW_ICON_MACHINE, ROW_ICON_CHECK};
+            label = kLabel[i];
+            icon = kIcon[i];
+            switch (MachineRow(i)) {
+            case MachineRow::Memory:  value = settings_.ram2M ? "2048K" : "512K"; break;
+            case MachineRow::Cpu:     value = settings_.cpu6309 ? "HD6309" : "MC6809"; break;
+            case MachineRow::Monitor: value = settings_.composite ? "Composite" : "RGB"; break;
+            default:                  value = kArtifact[settings_.artifact % 3]; break;
+            }
+        } else {
+            static const char* const kLabel[] = {"Joystick", "Keyboard", "Perf overlay"};
+            static const uint8_t kIcon[] = {ROW_ICON_JOYSTICK, ROW_ICON_KEYBOARD, ROW_ICON_WIFI};
+            label = kLabel[i];
+            icon = kIcon[i];
+            switch (SetupRow(i)) {
+            case SetupRow::Joystick: value = settings_.joyLeft ? "Left" : "Right"; break;
+            case SetupRow::Keyboard: value = settings_.positional ? "Positional" : "Symbol"; break;
+            default:                 value = settings_.perfOn ? "On" : "Off"; break;
             }
         }
-        const bool empty = n == 0 || (n == 1 && list_.kind(0) == FolderList::Kind::Up);
-        putRow(cells, kNoteRow, status_[0] ? status_ : list_.full() ? "List full: not every disk is shown"
-                                         : empty ? (drive_ >= kMenuHardDisk0 ? "No .vhd files or folders here"
-                                                                             : "No .dsk files or folders here") : "");
-        putRow(cells, kHelpRow, "Up Down PgUp PgDn Enter   Esc back");
+        const int y = rowY(i);
+        sv_render_wide_row(c, y, label, value, hl);
+        draw_row_icon(c, icon, SVW_ICON_X, y + 2, hl ? SVW_DKBLUE : SVW_GREEN, hl ? SVW_WHITE : SVW_BLACK);
+    }
+
+    template<class C>
+    void paintFolderLine(C& c) const
+    {
+        using namespace menudraw;
+        char t[kMenuCols + 1];
+        menuShortFolder(folder_, t);
+        c.fillRect(FB_LIST_X, FB_FOLDER_Y - 1, FB_LIST_W, 10, SVW_GREEN);
+        c.setTextFont(1);
+        c.setTextDatum(TL_DATUM);
+        c.setTextColor(SVW_BLACK, SVW_GREEN);
+        c.drawString(t, FB_LIST_X + 8, FB_FOLDER_Y);
+        paintPosition(c);
+    }
+
+    // "cursor/count" at the right of the folder line.
+    template<class C>
+    void paintPosition(C& c) const
+    {
+        using namespace menudraw;
+        constexpr int x = FB_LIST_X + 8 + kMenuCols * 8 + 8;
+        char pos[16];
+        const int n = list_.size();
+        snprintf(pos, sizeof pos, "%d/%d", n ? listCursor_ + 1 : 0, n);
+        c.fillRect(x, FB_FOLDER_Y - 1, FB_LIST_X + FB_LIST_W - x, 10, SVW_GREEN);
+        c.setTextFont(1);
+        c.setTextColor(SVW_DKBLUE, SVW_GREEN);
+        c.setTextDatum(TR_DATUM);
+        c.drawString(pos, FB_LIST_X + FB_LIST_W - 8, FB_FOLDER_Y);
+        c.setTextDatum(TL_DATUM);
+    }
+
+    template<class C>
+    void paintList(C& c) const
+    {
+        for (int r = 0; r < menudraw::FB_ROWS; r++) paintFileRow(c, r);
+        menudraw::draw_list_scrollbar(c, list_.size(), listTop_);
+    }
+
+    // draw_file_row: an icon, the name, <DIR> right-aligned for a folder. The selected row
+    // is a full-width accent bar with white text.
+    template<class C>
+    void paintFileRow(C& c, int r) const
+    {
+        using namespace menudraw;
+        const int idx = listTop_ + r;
+        const int y = FB_LIST_Y + r * FB_ROW_H;
+        const bool hl = idx == listCursor_;
+        const uint16_t bg = hl ? SVW_DKBLUE : SVW_GREEN;
+        c.fillRect(FB_LIST_X, y, FB_LIST_W, FB_ROW_H, bg);
+        if (idx >= list_.size()) return;
+        const FolderList::Kind kind = list_.kind(idx);
+        if (kind != FolderList::Kind::Disk) draw_tiny_folder(c, FB_LIST_X + 4, y + 1);
+        else if (drive_ >= kMenuHardDisk0) draw_tiny_hd(c, FB_LIST_X + 4, y + 1);
+        else draw_tiny_disk(c, FB_LIST_X + 4, y + 1);
+        char name[kMenuNameCols + 1];
+        menuDisplayName(list_.name(idx), name);
+        c.setTextFont(1);
+        c.setTextDatum(TL_DATUM);
+        c.setTextColor(hl ? SVW_WHITE : SVW_BLACK, bg);
+        c.drawString(name, FB_LIST_X + 24, y + 1);
+        if (kind != FolderList::Kind::Disk) {
+            c.setTextColor(hl ? SVW_WHITE : SVW_DKBLUE, bg);
+            c.setTextDatum(TR_DATUM);
+            c.drawString("<DIR>", FB_LIST_X + FB_LIST_W - 8, y + 1);
+            c.setTextDatum(TL_DATUM);
+        }
+    }
+
+    template<class C>
+    void paintPopup(C& c)
+    {
+        using namespace menudraw;
+        const char* title;
+        const char* msg;
+        char line[SVP_MSG_COLS + 1];
+        const char* labels[3];
+        const char* current = "(current)";
+        int now = -1;
+        const int count = popupCount();
+        if (popup_ == MenuPopup::Reset) {
+            title = "Reset machine?";
+            msg = "A hard reset is a power cycle.";
+            labels[0] = "Soft reset";
+            labels[1] = "Hard reset";
+            labels[2] = "Cancel";
+        } else if (confirming_) {
+            title = "Hard reset?";
+            if (popup_ == MenuPopup::Memory)
+                snprintf(line, sizeof line, "Set CoCo 3 memory to %s and reset?", pending_ ? "2048K" : "512K");
+            else snprintf(line, sizeof line, "Switch to the %s and reset?", pending_ ? "HD6309" : "MC6809");
+            msg = line;
+            labels[0] = "No";
+            labels[1] = "Yes";
+        } else if (popup_ == MenuPopup::Memory) {
+            title = "CoCo 3 Memory";
+            msg = "Changing memory hard-resets the CoCo.";
+            labels[0] = "512K";
+            labels[1] = "2048K (2 MB)";
+            now = int(ram2MApplied_);
+        } else {
+            title = "Choose CPU";
+            msg = "Changing the CPU hard-resets the CoCo.";
+            labels[0] = "6809  (Motorola MC6809)";
+            labels[1] = "6309  (Hitachi HD6309)";
+            now = int(cpu6309Applied_);
+        }
+        const bool all = popFull_;
+        const int ry = sv_render_popup(c, title, msg, nullptr, count, all);
+        for (int i = 0; i < count; i++) {
+            if (!all && (drawnPopSel_ == popSel_ || (i != popSel_ && i != drawnPopSel_))) continue;
+            sv_render_popup_row(c, ry + i * SVP_ROW_H, labels[i], i == now ? current : nullptr, i == popSel_);
+        }
+        popFull_ = false;
+        drawnPopSel_ = popSel_;
     }
 
     FolderList list_;
     MenuSettings settings_;
-    int cursor_ = 0, drive_ = 0, blankDrive_ = 0, ejectDrive_ = 0;
-    bool inList_ = false;
-    bool ram2MApplied_ = false;            // what the machine has: settings_.ram2M is the row's choice
-    bool cpu6309Applied_ = false;          // and the same for settings_.cpu6309
+    MenuScreen screen_ = MenuScreen::Main;
+    MenuPopup popup_ = MenuPopup::None;
+    int tile_ = 0, row_ = 0, popSel_ = 0;
+    int drive_ = 0, blankDrive_ = 0, ejectDrive_ = 0;
+    bool confirming_ = false, pending_ = false;
+    bool ram2MApplied_ = false;            // what the machine has, or will have after the reset
+    bool cpu6309Applied_ = false;          // and the same for the CPU
     int listCursor_ = 0, listTop_ = 0;
+    unsigned heapK_ = 0, psramK_ = 0;
     char folder_[kMenuPathSize] = "/coco/";
     char cameFrom_[kMenuPathSize] = {};    // a name in the new folder to put the cursor on
     char driveName_[kMenuDrives][kMenuNameCols + 1] = {};
     char status_[kMenuCols + 1] = {};
+
+    // What is on the screen, so a key repaints only what it changed (s_tile_drawn).
+    bool full_ = true, popFull_ = false, listDirty_ = false;
+    uint8_t dirtyRows_ = 0;
+    int drawnCursor_ = 0, drawnTop_ = 0, drawnPopSel_ = 0;
+    char drawnStatus_[kMenuCols + 1] = {};
 };
