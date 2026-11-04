@@ -10,6 +10,7 @@
 #include <atomic>
 #include "fabgl.h"
 #include "platform/input_logic.h"
+#include "platform/kbd_layouts.h"
 #include "platform/platform.h"
 
 using namespace emu;
@@ -29,6 +30,7 @@ KeyMapper* s_mapper;
 KeyRemap s_remap;
 std::atomic<bool> s_mouseLeft{false};
 std::atomic<KeyMapMode> s_keyMode{KeyMapMode::Symbol};
+std::atomic<KbdLang> s_lang{KbdLang::US};
 
 #ifdef VGA_STATS
 std::atomic<uint32_t> s_busyCycles{0}, s_events{0};
@@ -178,6 +180,9 @@ void inputTask(void*)
     KeyMapMode mode = KeyMapMode::Symbol;
     MouseJoystick stick(s_machine->joy);    // inputBegin has centred the sticks
 
+    keyboardConfigLoad();       // the language and the bindings, before the first key
+    KbdLang appliedLang = KbdLang::Count;   // none yet: the first pass sets the layout
+
     for (;;) {
         fabgl::VirtualKeyItem item;
         const bool got = keyboard->getNextVirtualKey(&item, kPollMs);
@@ -190,6 +195,12 @@ void inputTask(void*)
         if (wantMode != mode) {
             mode = wantMode;
             feed.setMode(mode);
+        }
+        // Positional means US positions, so the language only shows in Symbol mode.
+        const KbdLang wantLang = mode == KeyMapMode::Positional ? KbdLang::US : s_lang.load(std::memory_order_relaxed);
+        if (wantLang != appliedLang) {
+            appliedLang = wantLang;
+            keyboard->setLayout(kbdLayout(wantLang));
         }
         stick.select(s_mouseLeft.load(std::memory_order_relaxed));
 
@@ -247,6 +258,16 @@ KeyRemap& inputRemap()
 bool inputBindable(uint16_t vk)
 {
     return KeyRemap::bindable(vk, kReserved, int(sizeof kReserved / sizeof kReserved[0]));
+}
+
+void inputSetLanguage(KbdLang lang)
+{
+    s_lang.store(lang, std::memory_order_relaxed);
+}
+
+KbdLang inputLanguage()
+{
+    return s_lang.load(std::memory_order_relaxed);
 }
 
 void inputSetKeyMapMode(KeyMapMode mode)

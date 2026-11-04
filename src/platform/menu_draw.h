@@ -292,7 +292,8 @@ void draw_tile(C& tft, int idx, const char* label, int icon, bool selected)
 // Only those this menu uses, with the source's names.
 enum RowIcon : uint8_t {
     ROW_ICON_MACHINE, ROW_ICON_KEYBOARD, ROW_ICON_JOYSTICK, ROW_ICON_WIFI, ROW_ICON_CHIP, ROW_ICON_PAGE,
-    ROW_ICON_SD, ROW_ICON_CHECK, ROW_ICON_CROSS, ROW_ICON_FOLDER, ROW_ICON_HARDDISK,
+    ROW_ICON_SD, ROW_ICON_CHECK, ROW_ICON_CROSS, ROW_ICON_FOLDER, ROW_ICON_HARDDISK, ROW_ICON_LANGUAGE,
+    ROW_ICON_KEYCAP,
 };
 
 // 32x12 row icons on a 16x12 unit grid (inclusive corners, 2-pixel units).
@@ -344,6 +345,17 @@ void draw_row_icon(C& tft, int icon, int x, int y, uint16_t bg, uint16_t fg)
 
     case ROW_ICON_WIFI:         // signal bars, rising left to right
         for (int b = 0; b < 4; b++) row_icon_box(tft, x, y, 2 + b * 3, 9 - b * 3, 3 + b * 3, 11, fg);
+        break;
+
+    case ROW_ICON_LANGUAGE:     // flag on a pole
+        row_icon_box(tft, x, y, 3, 0, 3, 11, fg);
+        row_icon_box(tft, x, y, 4, 1, 13, 7, SVW_WHITE);
+        row_icon_box(tft, x, y, 4, 3, 13, 5, SVW_RED);
+        break;
+
+    case ROW_ICON_KEYCAP:       // single key: skirt and top
+        row_icon_box(tft, x, y, 3, 0, 12, 11, SVW_DKGRAY);
+        row_icon_box(tft, x, y, 5, 1, 10, 7, SVW_WHITE);
         break;
 
     case ROW_ICON_CHIP:         // chip with pins top and bottom

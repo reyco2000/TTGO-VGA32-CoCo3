@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cctype>
 #include <cstring>
+#include "platform/input_logic.h"
 #include "platform/menu_draw.h"
 #include "platform/version.h"
 
@@ -215,13 +216,15 @@ enum class MenuKey : uint8_t { None, Up, Down, PageUp, PageDown, Home, End, Left
 // settings().ram2M's size and settings().cpu6309's CPU with one hard reset (the other
 // of the two is what the machine already has).
 enum class MenuAct : uint8_t { None, Close, ListDisks, ReadFolder, CloseList, Mount, Eject, NewBlank, Joystick, Keyboard, Monitor,
-                               Artifact, Memory, Cpu, Perf, SoftReset, HardReset };
+                               Artifact, Memory, Cpu, Perf, SoftReset, HardReset,
+                               Language };
 
 struct MenuSettings {
     bool joyLeft = false, positional = false, composite = false, perfOn = false;
     uint8_t artifact = 0;       // 0 off, 1 A, 2 B: as setArtifactMode
     bool ram2M = false;         // 2 MB, or 512K
     bool cpu6309 = false;       // HD6309, or MC6809
+    uint8_t lang = 0;           // a KbdLang
 };
 
 // The screens, as the supervisor of TTGO-VGA32-COCO has them: a grid of tiles, icon
@@ -232,7 +235,8 @@ enum class MenuPopup : uint8_t { None, Memory, Cpu, Reset };
 enum class MenuTile : uint8_t { Disks, Machine, Setup, Reset, About, Resume, Count };
 enum class DisksRow : uint8_t { Drive0, Drive1, Hard0, Hard1, Eject, NewBlank, Count };
 enum class MachineRow : uint8_t { Memory, Cpu, Monitor, Artifact, Count };
-enum class SetupRow : uint8_t { Joystick, Keyboard, Perf, Count };
+enum class SetupRow : uint8_t { Joystick, KeyboardMode, Language, KeyMapper, Perf, Count };
+static_assert(int(SetupRow::Count) <= menudraw::SVW_LIST_ROWS, "the Setup list must fit");
 
 class MenuModel {
 public:
@@ -330,6 +334,17 @@ public:
     // Of the last ListDisks, Mount, Eject or NewBlank: 0-1 a floppy, kMenuHardDisk0 + n hard disk n.
     int actDrive() const { return drive_; }
     const MenuSettings& settings() const { return settings_; }
+    // The keyboard language the input task has, and how many keys the Key Mapper has bound.
+    void setLanguage(uint8_t lang)
+    {
+        settings_.lang = lang < uint8_t(emu::KbdLang::Count) ? lang : 0;
+        markRow(MenuScreen::Setup, int(SetupRow::Language));
+    }
+    void setMappedCount(int n)
+    {
+        mapped_ = n < 0 ? 0 : n;
+        markRow(MenuScreen::Setup, int(SetupRow::KeyMapper));
+    }
     void setPerfOn(bool on)
     {
         settings_.perfOn = on;
@@ -483,7 +498,7 @@ private:
         const bool enter = k == MenuKey::Enter, forward = k != MenuKey::Left;
         if (screen_ == MenuScreen::Disks) return disksRow(DisksRow(row_), enter, forward);
         if (screen_ == MenuScreen::Machine) return machineRow(MachineRow(row_), enter, forward);
-        return setupRow(SetupRow(row_));
+        return setupRow(SetupRow(row_), forward);
     }
 
     MenuAct disksRow(DisksRow r, bool enter, bool forward)
@@ -542,16 +557,25 @@ private:
         }
     }
 
-    MenuAct setupRow(SetupRow r)
+    MenuAct setupRow(SetupRow r, bool forward)
     {
         markRow(MenuScreen::Setup, int(r));
         switch (r) {
         case SetupRow::Joystick:
             settings_.joyLeft = !settings_.joyLeft;
             return MenuAct::Joystick;
-        case SetupRow::Keyboard:
+        case SetupRow::KeyboardMode:
             settings_.positional = !settings_.positional;
             return MenuAct::Keyboard;
+        case SetupRow::Language: {
+            const unsigned n = unsigned(emu::KbdLang::Count);
+            settings_.lang = uint8_t((settings_.lang + (forward ? 1 : n - 1)) % n);
+            if (settings_.positional) setStatus("Language applies to Symbol mode");
+            return MenuAct::Language;
+        }
+        case SetupRow::KeyMapper:
+            setStatus("Key Mapper: coming soon");   // Task 36 makes this a screen
+            return MenuAct::None;
         default:
             settings_.perfOn = !settings_.perfOn;
             return MenuAct::Perf;
@@ -843,13 +867,21 @@ private:
             default:                  value = kArtifact[settings_.artifact % 3]; break;
             }
         } else {
-            static const char* const kLabel[] = {"Joystick", "Keyboard", "Perf overlay"};
-            static const uint8_t kIcon[] = {ROW_ICON_JOYSTICK, ROW_ICON_KEYBOARD, ROW_ICON_WIFI};
+            static const char* const kLabel[] = {"Joystick", "Keyboard Mode", "Keyboard Language", "Key Mapper",
+                                                 "Perf overlay"};
+            static const uint8_t kIcon[] = {ROW_ICON_JOYSTICK, ROW_ICON_KEYBOARD, ROW_ICON_LANGUAGE, ROW_ICON_KEYCAP,
+                                            ROW_ICON_WIFI};
             label = kLabel[i];
             icon = kIcon[i];
             switch (SetupRow(i)) {
             case SetupRow::Joystick: value = settings_.joyLeft ? "Left" : "Right"; break;
-            case SetupRow::Keyboard: value = settings_.positional ? "Positional" : "Symbol"; break;
+            case SetupRow::KeyboardMode: value = settings_.positional ? "Positional" : "Symbol"; break;
+            case SetupRow::Language: value = emu::kbdLangName(emu::KbdLang(settings_.lang)); break;
+            case SetupRow::KeyMapper:
+                if (mapped_ > 0) snprintf(buf, sizeof buf, "%d mapped", mapped_);
+                else buf[0] = 0;
+                value = buf;
+                break;
             default:                 value = settings_.perfOn ? "On" : "Off"; break;
             }
         }
@@ -976,6 +1008,7 @@ private:
 
     FolderList list_;
     MenuSettings settings_;
+    int mapped_ = 0;            // keys bound in the Key Mapper
     MenuScreen screen_ = MenuScreen::Main;
     MenuPopup popup_ = MenuPopup::None;
     int tile_ = 0, row_ = 0, popSel_ = 0;

@@ -456,6 +456,48 @@ void test_remap_through_the_feed_and_rebind_while_held()
     TEST_ASSERT_EQUAL(0, count());
 }
 
+void test_lang_codes_round_trip()
+{
+    for (unsigned i = 0; i < unsigned(KbdLang::Count); i++) {
+        const KbdLang l = KbdLang(i);
+        TEST_ASSERT_TRUE(kbdLangFromCode(kbdLangCode(l)) == l);
+        TEST_ASSERT_TRUE(strlen(kbdLangName(l)) > 0);
+    }
+    TEST_ASSERT_EQUAL_STRING("es-la", kbdLangCode(KbdLang::EsLatam));
+    TEST_ASSERT_EQUAL_STRING("Portuguese BR", kbdLangName(KbdLang::PtBr));
+}
+void test_lang_unknown_code_is_us()
+{
+    TEST_ASSERT_TRUE(kbdLangFromCode("") == KbdLang::US);
+    TEST_ASSERT_TRUE(kbdLangFromCode("klingon") == KbdLang::US);
+    TEST_ASSERT_TRUE(kbdLangFromCode("PT-BR") == KbdLang::US);      // codes are lower case
+    TEST_ASSERT_TRUE(kbdLangFromCode(nullptr) == KbdLang::US);
+}
+void test_lang_survives_a_serialize_parse_cycle()
+{
+    KeyRemap r;
+    r.set(3, 0x1C, 70);
+    char buf[256], code[16];
+    for (unsigned i = 0; i < unsigned(KbdLang::Count); i++) {
+        TEST_ASSERT_TRUE(r.serialize(buf, sizeof buf, kbdLangCode(KbdLang(i))));
+        KeyRemap back;
+        TEST_ASSERT_TRUE(back.parse(buf, code, sizeof code));
+        TEST_ASSERT_TRUE(kbdLangFromCode(code) == KbdLang(i));
+        TEST_ASSERT_EQUAL_INT(1, back.count());
+    }
+}
+void test_remap_count()
+{
+    KeyRemap r;
+    TEST_ASSERT_EQUAL_INT(0, r.count());
+    r.set(0, 5, 1);
+    r.set(1, 6, 1);
+    r.set(2, 5, 1);     // steals id 5 from slot 0
+    TEST_ASSERT_EQUAL_INT(2, r.count());
+    r.clearAll();
+    TEST_ASSERT_EQUAL_INT(0, r.count());
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -505,5 +547,9 @@ int main()
     RUN_TEST(test_mouse_select_moves_to_the_left_stick);
     RUN_TEST(test_mouse_select_same_stick_changes_nothing);
     RUN_TEST(test_mouse_buttons_reach_pa_through_the_scan);
+    RUN_TEST(test_lang_codes_round_trip);
+    RUN_TEST(test_lang_unknown_code_is_us);
+    RUN_TEST(test_lang_survives_a_serialize_parse_cycle);
+    RUN_TEST(test_remap_count);
     return UNITY_END();
 }

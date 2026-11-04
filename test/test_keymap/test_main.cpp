@@ -252,9 +252,17 @@ void test_remap_real_passes_shift_through() {
 }
 void test_remap_every_target_hits_its_cell() {
   // Each target presses exactly one cell, plus SHIFT only for the Force ones.
+  // The cell of each index, in kRemap order (TTGO KM_CHARS).
+  static const CocoKey kCell[kRemapCount] = {
+    CocoKey::K1, CocoKey::K2, CocoKey::K3, CocoKey::K4, CocoKey::K5, CocoKey::K6, CocoKey::K7, CocoKey::K8,
+    CocoKey::K9, CocoKey::COLON, CocoKey::COLON, CocoKey::MINUS, CocoKey::MINUS, CocoKey::AT, CocoKey::SEMI,
+    CocoKey::SEMI, CocoKey::COMMA, CocoKey::PERIOD, CocoKey::COMMA, CocoKey::PERIOD, CocoKey::SLASH,
+    CocoKey::SLASH, CocoKey::UP, CocoKey::DOWN, CocoKey::LEFT, CocoKey::RIGHT, CocoKey::ALT, CocoKey::CTRL,
+    CocoKey::CLEAR, CocoKey::F1, CocoKey::F2};
   for (int i = 0; i < kRemapCount; i++) {
     km.clear();
     mp->keyDown(remap(i), false);
+    TEST_ASSERT_TRUE_MESSAGE(down(kCell[i]), remapLabel(i));
     const bool force = i <= 8 || i == 10 || i == 12 || i == 14 || i == 16 || i == 17 || i == 20;
     TEST_ASSERT_EQUAL(force ? 2 : 1, count());
     TEST_ASSERT_EQUAL(force, down(CocoKey::SHIFT));

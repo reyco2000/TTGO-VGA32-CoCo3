@@ -1113,6 +1113,8 @@ void test_setup_rows_toggle_live()
     TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::Keyboard);
     TEST_ASSERT_TRUE(m.settings().positional);
     m.key(MenuKey::Down, true);
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Down, true);
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Perf);
     TEST_ASSERT_TRUE(m.settings().perfOn);
     m.key(MenuKey::Down, true);                     // the last row: no wrap
@@ -1120,6 +1122,81 @@ void test_setup_rows_toggle_live()
     render(m);
     TEST_ASSERT_TRUE(shown("Positional"));
     TEST_ASSERT_TRUE(highlighted("Perf overlay"));
+}
+
+void test_setup_has_five_rows_with_labels_and_values()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Setup);
+    TEST_ASSERT_EQUAL_INT(5, int(SetupRow::Count));
+    TEST_ASSERT_TRUE(SVW_LIST_ROWS >= 5);
+    m.setMappedCount(0);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Joystick"));
+    TEST_ASSERT_TRUE(shown("Keyboard Mode"));
+    TEST_ASSERT_TRUE(shown("Keyboard Language"));
+    TEST_ASSERT_TRUE(shown("English (US)"));
+    TEST_ASSERT_TRUE(shown("Key Mapper"));
+    TEST_ASSERT_TRUE(shown("Perf overlay"));
+    // Centred as the other lists are, whole rows on the list.
+    TEST_ASSERT_EQUAL_INT(SVW_LIST_Y + (SVW_LIST_ROWS - 5) / 2 * SVW_ROW_H, m.rowY(0));
+    TEST_ASSERT_TRUE(m.rowY(4) + SVW_ROW_H <= SVW_LIST_Y + SVW_LIST_ROWS * SVW_ROW_H);
+}
+void test_language_cycles_both_ways_and_wraps()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Setup);
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Language), m.row());
+    TEST_ASSERT_EQUAL_UINT8(0, m.settings().lang);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::Language);      // back from the first: wraps
+    TEST_ASSERT_EQUAL_UINT8(uint8_t(emu::KbdLang::Count) - 1, m.settings().lang);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Language);     // forward from the last: wraps
+    TEST_ASSERT_EQUAL_UINT8(0, m.settings().lang);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Language);
+    TEST_ASSERT_EQUAL_UINT8(1, m.settings().lang);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Language);
+    TEST_ASSERT_EQUAL_UINT8(2, m.settings().lang);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::Language);
+    TEST_ASSERT_EQUAL_UINT8(1, m.settings().lang);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Spanish Latam"));
+    TEST_ASSERT_EQUAL_STRING("", m.statusText());       // Symbol mode: nothing to say
+    for (int i = 0; i < int(emu::KbdLang::Count); i++) {
+        m.setLanguage(uint8_t(i));
+        TEST_ASSERT_EQUAL_STRING(emu::kbdLangName(emu::KbdLang(i)), emu::kbdLangName(emu::KbdLang(m.settings().lang)));
+    }
+    m.setLanguage(99);      // out of range: US
+    TEST_ASSERT_EQUAL_UINT8(0, m.settings().lang);
+}
+void test_language_in_positional_mode_says_so()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Setup);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Keyboard);
+    TEST_ASSERT_TRUE(m.settings().positional);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Language);
+    TEST_ASSERT_EQUAL_STRING("Language applies to Symbol mode", m.statusText());
+    m.key(MenuKey::Up, true);                           // any key clears it
+    TEST_ASSERT_EQUAL_STRING("", m.statusText());
+}
+void test_key_mapper_row_value_and_placeholder()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Setup);
+    for (int i = 0; i < 3; i++) m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::KeyMapper), m.row());
+    m.setMappedCount(3);
+    render(m);
+    TEST_ASSERT_TRUE(shown("3 mapped"));
+    m.setMappedCount(0);
+    render(m);
+    TEST_ASSERT_FALSE(shown("mapped"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_EQUAL_STRING("Key Mapper: coming soon", m.statusText());
 }
 
 // --- disks ------------------------------------------------------------------
@@ -1562,7 +1639,7 @@ void test_a_value_change_repaints_only_its_row()
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::F11, true);
     renderChanges(m);
-    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(2), SVW_LIST_W, SVW_ROW_H}}, "perf");
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(SetupRow::Perf)), SVW_LIST_W, SVW_ROW_H}}, "perf");
 }
 void test_the_status_line_repaints_on_its_own()
 {
@@ -1745,6 +1822,10 @@ int main(int, char**)
     RUN_TEST(test_monitor_brings_the_artifact_mode_it_implies);
     RUN_TEST(test_artifact_cycles_both_ways);
     RUN_TEST(test_setup_rows_toggle_live);
+    RUN_TEST(test_setup_has_five_rows_with_labels_and_values);
+    RUN_TEST(test_language_cycles_both_ways_and_wraps);
+    RUN_TEST(test_language_in_positional_mode_says_so);
+    RUN_TEST(test_key_mapper_row_value_and_placeholder);
     RUN_TEST(test_disks_rows_and_their_values);
     RUN_TEST(test_drive_rows_ask_for_the_list);
     RUN_TEST(test_eject_steps_through_all_four_drives);

@@ -228,6 +228,8 @@ void menuOpen()
     s_model.setPerfOn(perfOverlayOn());
     s_model.setRam2M(g_ramBlocks.load(std::memory_order_relaxed) == kMaxBlockCount);
     s_model.setCpu6309(g_cpuModel.load(std::memory_order_relaxed) == CpuModel::HD6309);
+    s_model.setLanguage(uint8_t(inputLanguage()));
+    s_model.setMappedCount(inputRemap().count());
     s_model.setAboutStats(heap_caps_get_free_size(kListCaps), ESP.getFreePsram());
     s_model.setBuildDate(firmwareBuildDateRaw());
     s_model.reopen();
@@ -278,6 +280,11 @@ void menuKey(MenuKey key, bool first)
         break;
     case MenuAct::Keyboard:
         inputSetKeyMapMode(set.positional ? KeyMapMode::Positional : KeyMapMode::Symbol);
+        break;
+    case MenuAct::Language:
+        // The task applies it within a few ms, and in Positional mode keeps the US layout.
+        inputSetLanguage(KbdLang(set.lang));
+        if (!keyboardConfigSave(KbdLang(set.lang))) s_model.setStatus("Cannot save keyboard settings");
         break;
     case MenuAct::Monitor:
         // Colours first: the artifact mixer works from the monitor's. Both only rewrite

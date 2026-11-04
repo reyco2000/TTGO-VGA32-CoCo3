@@ -47,6 +47,15 @@ void inputTask(void*);
 // and the key mapping mode (held keys stay as they were). Default right, Symbol.
 void inputSetMouseLeftJoystick(bool left);
 void inputSetKeyMapMode(emu::KeyMapMode mode);
+// Any core, within a few ms: the layout of the physical keyboard. Symbol mode only, the
+// task keeps the US layout in Positional mode. inputLanguage is what was set last.
+void inputSetLanguage(emu::KbdLang lang);
+emu::KbdLang inputLanguage();
+// /sdcard/coco/keyboard.cfg: the language and the Key Mapper's bindings. Load runs on
+// inputTask at its start (missing or bad file: US, no bindings, one line on Serial) and
+// applies the language; save is from the menu and is false on any failure.
+emu::KbdLang keyboardConfigLoad();
+bool keyboardConfigSave(emu::KbdLang lang);
 // inputTask's key bindings. Read and written from inputTask only (the menu runs there).
 emu::KeyRemap& inputRemap();
 // False for the keys the platform keeps: F3, F11, F12, both Shifts, Esc, Delete.

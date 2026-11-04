@@ -31,6 +31,29 @@ inline uint16_t keyIdentity(const uint8_t scancode[8], uint16_t vk)
     return uint16_t(id | scancode[i]);
 }
 
+// The keyboard layouts the F3 menu offers, for the physical keyboard in front of the board
+// (kbd_layouts.cpp has the FabGL layouts). The code is what keyboard.cfg stores.
+enum class KbdLang : uint8_t { US, EsLatam, PtBr, Fr, It, Count };
+
+inline const char* kbdLangName(KbdLang l)
+{
+    static const char* const kName[] = {"English (US)", "Spanish Latam", "Portuguese BR", "French", "Italian"};
+    return unsigned(l) < unsigned(KbdLang::Count) ? kName[unsigned(l)] : kName[0];
+}
+inline const char* kbdLangCode(KbdLang l)
+{
+    static const char* const kCode[] = {"us", "es-la", "pt-br", "fr", "it"};
+    return unsigned(l) < unsigned(KbdLang::Count) ? kCode[unsigned(l)] : kCode[0];
+}
+// Unknown or null gives US.
+inline KbdLang kbdLangFromCode(const char* code)
+{
+    if (code)
+        for (unsigned i = 0; i < unsigned(KbdLang::Count); i++)
+            if (strcmp(code, kbdLangCode(KbdLang(i))) == 0) return KbdLang(i);
+    return KbdLang::US;
+}
+
 // Which physical key drives which CoCo key (the 31 remap targets of keymap.h), by key
 // identity as keyIdentity makes it. Id 0 means no key: keyIdentity can't return it for a
 // key that arrived, since a real scancode's last byte is never 0 (set 2 uses 0x00 only as
@@ -75,6 +98,12 @@ public:
         for (int i = 0; i < kRemapCount; i++)
             if (slot_[i].id == id) return i;
         return -1;
+    }
+    int count() const
+    {
+        int n = 0;
+        for (const Slot& s : slot_) n += s.id != 0;
+        return n;
     }
     uint16_t id(int idx) const { return (idx >= 0 && idx < kRemapCount) ? slot_[idx].id : 0; }
     uint16_t vk(int idx) const { return (idx >= 0 && idx < kRemapCount) ? slot_[idx].vk : 0; }
