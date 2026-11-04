@@ -31,9 +31,9 @@ constexpr uint8_t rgb565to222(uint16_t c)
 
 // The menu palette, RRGGBB: every colour menu_draw.h uses (its SVW_* constants after
 // rgb565to222), and the canvas's default text colours (white on black). Black is 0, so
-// a zeroed buffer is black. Entries from kMenuColours on are spare, black, and never
+// a zeroed buffer is black. Entry 15 is spare, black, and never
 // drawn: a colour not in the palette is drawn as its nearest entry below kMenuColours.
-constexpr int kMenuPaletteSize = 16, kMenuColours = 12;
+constexpr int kMenuPaletteSize = 16, kMenuColours = 15;
 constexpr uint8_t kMenuPalette[kMenuPaletteSize] = {
     0x00,   // 0  SVW_BLACK, OSD_BLACK
     0x0C,   // 1  SVW_GREEN
@@ -47,7 +47,10 @@ constexpr uint8_t kMenuPalette[kMenuPaletteSize] = {
     0x08,   // 9  SVW_LEAF
     0x09,   // 10 SVW_TEAL
     0x26,   // 11 SVW_PURPLE
-    0x00, 0x00, 0x00, 0x00,
+    0x30,   // 12 KB_BREAK 0xF800, pure red: the Key Mapper's BRK key and its red dot
+    0x3E,   // 13 KB_CAP_FIX 0xFFF5, cream: a key with nothing to remap
+    0x03,   // 14 pure blue 0x001F: the blue dot of the CoCo badge
+    0x00,
 };
 
 // RRGGBB -> palette index: the entry itself, or the nearest by the sum of the squared

@@ -61,6 +61,9 @@ bool keyboardConfigSave(emu::KbdLang lang);
 emu::KeyRemap& inputRemap();
 // False for the keys the platform keeps: F3, F11, F12, both Shifts, Esc, Delete.
 bool inputBindable(uint16_t vk);
+// FabGL's name of a virtual key without its VK_ ("HASH", "F7"), "KEY <n>" past its table.
+// Good until the next call.
+const char* inputKeyName(uint16_t vk);
 #ifdef VGA_STATS
 void inputPrintStats();         // one line to Serial per call
 #endif
@@ -85,6 +88,10 @@ void inputPrintStats();         // one line to Serial per call
 // mid-write. No warning is given.
 void menuOpen();
 void menuKey(MenuKey key, bool first);
+// The Key Mapper's Capture and Test screens want every key but Esc, Delete and F3 raw (once
+// a press, not for a repeat): see MenuModel::rawKey. describe is what the key types.
+bool menuWantsRawKey();
+void menuRawKey(uint16_t id, uint16_t vk, bool bindable, const char* name, const char* describe);
 bool menuActive();
 
 // --- audio_out.cpp ----------------------------------------------------------

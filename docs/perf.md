@@ -341,7 +341,7 @@ the end of its second; maxCallback was mostly 18-28k, 12 windows went over 28000
 30408, and there were 6 late lines and 14 overruns in all, none of them visible. The cost was
 PSRAM cache misses: 1280 bytes, 40 cache lines, per callback, from a buffer far bigger than
 the cache. Since Task 32 the buffer holds 4 bits a pixel, indices of a 16-entry menu palette
-(the menu uses 12 colours), 320 bytes a line and 76.8 KB in all: half the reads. `drawLine`
+(the menu uses 15 colours), 320 bytes a line and 76.8 KB in all: half the reads. `drawLine`
 reads a 32-bit word of 8 pixels and writes two output words through a 256-entry table of
 half-words in internal RAM, one per byte (two pixels, already in the FIFO's order): 80
 iterations of 24 instructions a line, with no calls. The estimate is 6-7k cycles a line: 10

@@ -79,7 +79,8 @@ static void test_rgb565_svw_colours()
 // Every colour menu_draw.h uses is a palette entry of its own.
 static void test_palette_holds_the_svw_colours()
 {
-    const uint16_t svw[] = {0x0000, 0x07E0, 0x02A0, 0x0015, 0xFFFF, 0xAD55, 0x52AA, 0xFAAA, 0xFD40, 0x0540, 0x054A, 0xAAB5};
+    const uint16_t svw[] = {0x0000, 0x07E0, 0x02A0, 0x0015, 0xFFFF, 0xAD55, 0x52AA, 0xFAAA, 0xFD40, 0x0540, 0x054A, 0xAAB5,
+                          0xF800, 0xFFF5, 0x001F};   // the Key Mapper's BRK red, fixed cap, blue dot
     static_assert(sizeof svw / sizeof svw[0] == kMenuColours, "one entry each");
     bool used[kMenuPaletteSize] = {};
     for (uint16_t c : svw) {
@@ -96,8 +97,9 @@ static void test_palette_holds_the_svw_colours()
 // A colour not in the palette: its nearest entry, never a spare one.
 static void test_unknown_colour_is_the_nearest_entry()
 {
-    TEST_ASSERT_EQUAL_HEX8(0x35, kMenuPalette[menuColourIndex(rgb565to222(0xF800))]);  // red 0x30 -> SVW_RED
-    TEST_ASSERT_EQUAL_HEX8(0x02, kMenuPalette[menuColourIndex(rgb565to222(0x001F))]);  // blue 0x03 -> SVW_DKBLUE
+    TEST_ASSERT_EQUAL_HEX8(0x30, kMenuPalette[menuColourIndex(0x30)]);                 // red is an entry now
+    TEST_ASSERT_EQUAL_HEX8(0x03, kMenuPalette[menuColourIndex(0x03)]);                 // and so is blue
+    TEST_ASSERT_EQUAL_HEX8(0x35, kMenuPalette[menuColourIndex(0x34)]);                 // 0x34 -> SVW_RED (0x35)
     TEST_ASSERT_EQUAL_HEX8(0x3F, kMenuPalette[menuColourIndex(0x2F)]);                 // 0x2F -> white
     for (int rgb = 0; rgb < 64; rgb++) {
         const uint8_t i = menuColourIndex(uint8_t(rgb));
@@ -109,7 +111,7 @@ static void test_unknown_colour_is_the_nearest_entry()
         for (int j = 0; j < kMenuColours; j++) TEST_ASSERT_TRUE(dist(kMenuPalette[i]) <= dist(kMenuPalette[j]));
     }
     MenuCanvas c = makeCanvas();
-    c.drawPixel(3, 3, 0xF800);
+    c.drawPixel(3, 3, 0xFA00);      // 0x34: not an entry
     TEST_ASSERT_EQUAL_HEX8(0x35, at(3, 3));
 }
 
@@ -164,7 +166,8 @@ static void test_expand_line_matches_the_8bit_layout()
 
     MenuCanvas c = makeCanvas();
     c.fillScreen(0x0000);
-    const uint16_t col[] = {0x07E0, 0x02A0, 0x0015, 0xFFFF, 0xAD55, 0x52AA, 0xFAAA, 0xFD40, 0x0540, 0x054A, 0xAAB5};
+    const uint16_t col[] = {0x07E0, 0x02A0, 0x0015, 0xFFFF, 0xAD55, 0x52AA, 0xFAAA, 0xFD40, 0x0540, 0x054A, 0xAAB5,
+                          0xF800, 0xFFF5, 0x001F};   // the Key Mapper's BRK red, fixed cap, blue dot
     for (int i = 0; i < 40; i++) c.fillRect(i * 13 % W, i * 7 % H, 3 + i % 29, 2 + i % 11, col[i % 11]);
     for (int x = 0; x < W; x++) c.drawPixel(x, 100, col[x % 11]);
     c.setTextFont(1);

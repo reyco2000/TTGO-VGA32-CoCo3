@@ -1183,7 +1183,7 @@ void test_language_in_positional_mode_says_so()
     m.key(MenuKey::Up, true);                           // any key clears it
     TEST_ASSERT_EQUAL_STRING("", m.statusText());
 }
-void test_key_mapper_row_value_and_placeholder()
+void test_key_mapper_row_value_and_opening()
 {
     MenuModel m;
     openTile(m, MenuTile::Setup);
@@ -1195,8 +1195,10 @@ void test_key_mapper_row_value_and_placeholder()
     m.setMappedCount(0);
     render(m);
     TEST_ASSERT_FALSE(shown("mapped"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::None);     // only Enter opens it
+    TEST_ASSERT_EQUAL_INT(int(MenuScreen::Setup), int(m.screen()));
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
-    TEST_ASSERT_EQUAL_STRING("Key Mapper: coming soon", m.statusText());
+    TEST_ASSERT_EQUAL_INT(int(MenuScreen::KeyMapper), int(m.screen()));
 }
 
 // --- disks ------------------------------------------------------------------
@@ -1760,6 +1762,453 @@ void test_build_date_reads_as_dd_mm_yyyy()
     TEST_ASSERT_EQUAL_STRING("0.1.0", FIRMWARE_VERSION);
 }
 
+
+// --- the Key Mapper ---------------------------------------------------------------
+
+static const char* nameOf(uint16_t vk)
+{
+    static char buf[16];
+    snprintf(buf, sizeof buf, "NAME%u", unsigned(vk));
+    return buf;
+}
+static void openKeyMapper(MenuModel& m, emu::KeyRemap& remap)
+{
+    m.setRemap(&remap);
+    m.setKeyNamer(nameOf);
+    openTile(m, MenuTile::Setup);
+    toRow(m, int(SetupRow::KeyMapper));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_EQUAL_INT(int(MenuScreen::KeyMapper), int(m.screen()));
+}
+// The index of the (first) key with this label.
+static int keyIndex(const char* label)
+{
+    for (int i = 0; i < kKb.count; i++)
+        if (strcmp(kKb.keys[i].label, label) == 0) return i;
+    TEST_FAIL_MESSAGE(label);
+    return -1;
+}
+// Onto this key: to its row, then along it.
+static void goToKey(MenuModel& m, const char* label)
+{
+    const int want = keyIndex(label);
+    for (int n = 0; n < 8 && m.kmKey().row != kKb.keys[want].row; n++)
+        m.key(m.kmKey().row < kKb.keys[want].row ? MenuKey::Down : MenuKey::Up, true);
+    for (int n = 0; n < 20 && m.kmSelected() != want; n++)
+        m.key(kKb.keys[m.kmSelected()].x < kKb.keys[want].x ? MenuKey::Right : MenuKey::Left, true);
+    TEST_ASSERT_EQUAL_INT(want, m.kmSelected());
+}
+
+void test_the_coco3_keyboard_has_57_keys()
+{
+    TEST_ASSERT_EQUAL_INT(57, kKb.count);
+    int rows[KB_ROWS] = {};
+    int remappable = 0, two = 0, red = 0, arrows = 0;
+    for (int i = 0; i < kKb.count; i++) {
+        const KbKey& k = kKb.keys[i];
+        rows[k.row]++;
+        remappable += k.km[0] >= 0;
+        two += k.km[1] >= 0;
+        red += k.red;
+        arrows += k.glyph != KB_GLYPH_NONE;
+        TEST_ASSERT_TRUE(k.x >= 0 && k.x + k.w <= kKb.width);
+    }
+    TEST_ASSERT_EQUAL_INT(13, rows[0]);
+    TEST_ASSERT_EQUAL_INT(14, rows[1]);
+    TEST_ASSERT_EQUAL_INT(14, rows[2]);
+    TEST_ASSERT_EQUAL_INT(13, rows[3]);
+    TEST_ASSERT_EQUAL_INT(3, rows[4]);
+    TEST_ASSERT_EQUAL_INT(1, red);
+    TEST_ASSERT_EQUAL_INT(4, arrows);
+    TEST_ASSERT_EQUAL_INT(6, two);      // : *   - =   ; +   , <   . >   / ?
+    // Every remap target (0-30) is on exactly one key.
+    int seen[emu::kRemapCount] = {};
+    for (int i = 0; i < kKb.count; i++)
+        for (int j = 0; j < 2; j++)
+            if (kKb.keys[i].km[j] >= 0) seen[kKb.keys[i].km[j]]++;
+    for (int i = 0; i < emu::kRemapCount; i++) TEST_ASSERT_EQUAL_INT_MESSAGE(1, seen[i], emu::remapLabel(i));
+    TEST_ASSERT_EQUAL_INT(25, remappable);
+    // The number row, as kb_add_number_row has it: index 9 is ":" main, "*" shift.
+    const KbKey& zero = kKb.keys[9];
+    TEST_ASSERT_EQUAL_STRING("0", zero.label);
+    TEST_ASSERT_EQUAL_INT(-1, zero.km[0]);       // 0 has nothing to remap
+    const KbKey& colon = kKb.keys[10];
+    TEST_ASSERT_EQUAL_STRING(":", colon.label);
+    TEST_ASSERT_EQUAL_INT(9, colon.km[0]);
+    TEST_ASSERT_EQUAL_INT(10, colon.km[1]);
+    TEST_ASSERT_EQUAL_CHAR('*', colon.shift);
+}
+
+void test_key_mapper_opens_on_the_first_key_and_esc_goes_back_to_setup()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    openKeyMapper(m, remap);
+    TEST_ASSERT_EQUAL_STRING("1", m.kmKey().label);
+    TEST_ASSERT_TRUE(m.kmState() == KmState::List);
+    TEST_ASSERT_FALSE(m.wantsRawKey());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
+    TEST_ASSERT_EQUAL_INT(int(MenuScreen::Setup), int(m.screen()));
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::KeyMapper), m.row());
+    // F3 closes the menu from the Key Mapper, as from everywhere.
+    openKeyMapper(m, remap);
+    TEST_ASSERT_TRUE(m.key(MenuKey::F3, true) == MenuAct::Close);
+}
+
+void test_the_arrows_move_across_the_rows()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    openKeyMapper(m, remap);
+    goToKey(m, "Q");
+    m.key(MenuKey::Up, true);
+    TEST_ASSERT_EQUAL_INT(0, m.kmKey().row);                 // the number row
+    TEST_ASSERT_EQUAL_STRING("2", m.kmKey().label);          // nearest by centre
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_STRING("Q", m.kmKey().label);          // from "2" the nearest of the Q row
+    goToKey(m, "Q");
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_STRING("A", m.kmKey().label);
+    goToKey(m, "CTRL");
+    TEST_ASSERT_EQUAL_INT(2, m.kmKey().row);
+    m.key(MenuKey::Up, true);
+    TEST_ASSERT_EQUAL_STRING("ALT", m.kmKey().label);
+    m.key(MenuKey::Left, true);                              // nothing further left
+    TEST_ASSERT_EQUAL_STRING("ALT", m.kmKey().label);
+    m.key(MenuKey::Right, true);
+    TEST_ASSERT_EQUAL_STRING("Q", m.kmKey().label);          // the next one along the row
+    // Right along a whole row ends on its last key, and Up from the top row stays.
+    for (int i = 0; i < 30; i++) m.key(MenuKey::Right, true);
+    TEST_ASSERT_EQUAL_STRING("UP", m.kmKey().label);
+    goToKey(m, "1");
+    m.key(MenuKey::Up, true);
+    TEST_ASSERT_EQUAL_STRING("1", m.kmKey().label);
+}
+
+void test_enter_on_a_key_chooses_captures_or_does_nothing()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    openKeyMapper(m, remap);
+    goToKey(m, "Q");
+    m.key(MenuKey::Enter, true);                             // nothing to remap
+    TEST_ASSERT_TRUE(m.kmState() == KmState::List);
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::None);
+    goToKey(m, "SHIFT");
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::None);
+    goToKey(m, "@");                                         // one entry: the capture
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.kmState() == KmState::Capture);
+    TEST_ASSERT_EQUAL_INT(13, m.kmCapturing());
+    TEST_ASSERT_TRUE(m.wantsRawKey());
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_TRUE(m.kmState() == KmState::List);
+    TEST_ASSERT_FALSE(m.wantsRawKey());
+    goToKey(m, ";");                                         // two: ask which
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::Choose);
+    TEST_ASSERT_EQUAL_INT(0, m.kmPopupCursor());
+    render(m);
+    TEST_ASSERT_TRUE(shown(emu::remapLabel(15)));
+    TEST_ASSERT_TRUE(shown(emu::remapLabel(14)));
+    TEST_ASSERT_TRUE(shown("Remap which character?"));
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Down, true);                              // no further than the second
+    TEST_ASSERT_EQUAL_INT(1, m.kmPopupCursor());
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.kmState() == KmState::Capture);
+    TEST_ASSERT_EQUAL_INT(14, m.kmCapturing());              // km[1], the shifted one
+    // Esc in the popup closes it.
+    m.key(MenuKey::Esc, true);
+    goToKey(m, ";");
+    m.key(MenuKey::Enter, true);
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::None);
+    TEST_ASSERT_EQUAL_INT(int(MenuScreen::KeyMapper), int(m.screen()));
+}
+
+void test_capture_then_yes_sets_the_slot()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    openKeyMapper(m, remap);
+    goToKey(m, "@");
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.rawKey(0x21, 77, true, "F7", "x") == MenuAct::None);
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::ConfirmMap);
+    TEST_ASSERT_TRUE(m.kmState() == KmState::List);
+    render(m);
+    char msg[64];
+    snprintf(msg, sizeof msg, "Map  %s  to key  F7 ?", emu::remapLabel(13));
+    TEST_ASSERT_TRUE(shown(msg));
+    TEST_ASSERT_TRUE(highlighted("No"));
+    // No (the default) leaves it.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_EQUAL_INT(0, remap.count());
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::None);
+    // Esc leaves it too.
+    m.key(MenuKey::Enter, true);
+    m.rawKey(0x21, 77, true, "F7", "x");
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_EQUAL_INT(0, remap.count());
+    // Yes sets it.
+    m.key(MenuKey::Enter, true);
+    m.rawKey(0x21, 77, true, "F7", "x");
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::KeymapChanged);
+    TEST_ASSERT_EQUAL_UINT16(0x21, remap.id(13));
+    TEST_ASSERT_EQUAL_UINT16(77, remap.vk(13));
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::None);
+    TEST_ASSERT_TRUE(m.kmState() == KmState::List);
+    // The info lines name it, and the Setup row counts it.
+    render(m);
+    TEST_ASSERT_TRUE(shown("-> NAME77"));
+    m.key(MenuKey::Esc, true);
+    render(m);
+    TEST_ASSERT_TRUE(shown("1 mapped"));
+}
+
+void test_capture_delete_escape_and_unbindable_keys()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    remap.set(13, 0x21, 77);
+    openKeyMapper(m, remap);
+    goToKey(m, "@");
+    m.key(MenuKey::Enter, true);
+    // A key that can't be bound is ignored: still waiting.
+    TEST_ASSERT_TRUE(m.rawKey(0x12, 0x30, false, "LSHIFT", "") == MenuAct::None);
+    TEST_ASSERT_TRUE(m.kmState() == KmState::Capture);
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::None);
+    // Esc cancels back to the list, the binding kept.
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_TRUE(m.kmState() == KmState::List);
+    TEST_ASSERT_EQUAL_UINT16(0x21, remap.id(13));
+    // Delete clears the slot.
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Del, true) == MenuAct::KeymapChanged);
+    TEST_ASSERT_EQUAL_UINT16(0, remap.id(13));
+    TEST_ASSERT_TRUE(m.kmState() == KmState::List);
+    // Delete on the list itself does nothing.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Del, true) == MenuAct::None);
+    // A raw key out of Capture and Test does nothing.
+    TEST_ASSERT_TRUE(m.rawKey(0x21, 77, true, "F7", "x") == MenuAct::None);
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::None);
+}
+
+void test_c_asks_and_yes_clears_all()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    remap.set(13, 0x21, 77);
+    remap.set(5, 0x22, 78);
+    openKeyMapper(m, remap);
+    m.key(MenuKey::KeyC, true);
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::ConfirmClear);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Clear all custom key mappings?"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);     // No
+    TEST_ASSERT_EQUAL_INT(2, remap.count());
+    m.key(MenuKey::KeyC, true);
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_EQUAL_INT(2, remap.count());
+    m.key(MenuKey::KeyC, true);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::KeymapChanged);
+    TEST_ASSERT_EQUAL_INT(0, remap.count());
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::None);
+}
+
+void test_the_test_screen_keeps_the_last_two_lines()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    remap.set(13, 0x21, 77);
+    openKeyMapper(m, remap);
+    m.key(MenuKey::KeyT, true);
+    TEST_ASSERT_TRUE(m.kmState() == KmState::Test);
+    TEST_ASSERT_TRUE(m.wantsRawKey());
+    TEST_ASSERT_EQUAL_STRING("", m.kmTestLine(1));
+    m.rawKey(0x1C, 20, true, "A", "A");
+    TEST_ASSERT_EQUAL_STRING("", m.kmTestLine(0));
+    TEST_ASSERT_EQUAL_STRING("A -> A", m.kmTestLine(1));
+    m.rawKey(0x32, 21, true, "B", "SHIFT+B");
+    TEST_ASSERT_EQUAL_STRING("A -> A", m.kmTestLine(0));
+    TEST_ASSERT_EQUAL_STRING("B -> SHIFT+B", m.kmTestLine(1));
+    // A bound key says what it is bound to, whatever the platform described.
+    m.rawKey(0x21, 77, true, "F7", "(nothing)");
+    char want[48];
+    snprintf(want, sizeof want, "F7 -> %s (custom)", emu::remapLabel(13));
+    TEST_ASSERT_EQUAL_STRING(want, m.kmTestLine(1));
+    TEST_ASSERT_EQUAL_STRING("B -> SHIFT+B", m.kmTestLine(0));
+    // An unbindable key is shown too (SHIFT, the hotkeys).
+    m.rawKey(0x12, 30, false, "LSHIFT", "LSHIFT");
+    TEST_ASSERT_EQUAL_STRING("LSHIFT -> LSHIFT", m.kmTestLine(1));
+    render(m);
+    TEST_ASSERT_TRUE(shown("Key Mapper Test"));
+    TEST_ASSERT_TRUE(shown("Press any key to test"));
+    const Text* newest = find("LSHIFT -> LSHIFT");
+    TEST_ASSERT_NOT_NULL(newest);
+    TEST_ASSERT_EQUAL_UINT16(SVW_BLACK, newest->fg);
+    const Text* older = find("F7 ->");
+    TEST_ASSERT_NOT_NULL(older);
+    TEST_ASSERT_EQUAL_UINT16(SVW_DIM, older->fg);
+    TEST_ASSERT_TRUE(newest->y > older->y);
+    // Esc goes back to the list; T again starts with empty lines.
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_TRUE(m.kmState() == KmState::List);
+    TEST_ASSERT_EQUAL_INT(int(MenuScreen::KeyMapper), int(m.screen()));
+    m.key(MenuKey::KeyT, true);
+    TEST_ASSERT_EQUAL_STRING("", m.kmTestLine(0));
+    TEST_ASSERT_EQUAL_STRING("", m.kmTestLine(1));
+}
+
+void test_the_info_lines_under_the_keyboard()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    remap.set(15, 0x21, 77);
+    openKeyMapper(m, remap);
+    goToKey(m, ";");
+    render(m);
+    char l0[64], l1[64];
+    snprintf(l0, sizeof l0, "%-11s -> NAME77", emu::remapLabel(15));
+    snprintf(l1, sizeof l1, "%-11s -> default", emu::remapLabel(14));
+    const Text* a = find(l0);
+    const Text* b = find(l1);
+    TEST_ASSERT_NOT_NULL(a);
+    TEST_ASSERT_NOT_NULL(b);
+    TEST_ASSERT_EQUAL_INT(KB_INFO_Y + 11, b->y);
+    TEST_ASSERT_EQUAL_INT(KB_INFO_Y, a->y);
+    TEST_ASSERT_EQUAL_UINT16(SVW_BLACK, a->fg);
+    goToKey(m, "Q");
+    renderChanges(m);
+    const Text* c = find("Q  cannot be remapped");
+    TEST_ASSERT_NOT_NULL(c);
+    TEST_ASSERT_EQUAL_UINT16(SVW_DIM, c->fg);
+    TEST_ASSERT_EQUAL_INT(50, int(c->s.size()));             // padded to wipe the old text
+}
+
+void test_the_keyboard_is_painted_with_its_colours()
+{
+    g_offPalette = 0;
+    memset(g_fb, kUntouched, sizeof g_fb);
+    MenuModel m;
+    emu::KeyRemap remap;
+    remap.set(13, 0x21, 77);
+    openKeyMapper(m, remap);
+    render(m);
+    const auto keyPixel = [](const char* label) {
+        const KbKey& k = kKb.keys[keyIndex(label)];
+        return menuPixel(g_fb, W, kbOriginX() + k.x + 1, KB_Y + k.row * KB_PITCH_Y + 1);
+    };
+    TEST_ASSERT_EQUAL_UINT8(12, keyPixel("BRK"));           // pure red
+    TEST_ASSERT_EQUAL_HEX8(0x30, kMenuPalette[12]);
+    TEST_ASSERT_EQUAL_UINT8(13, keyPixel("ENTER"));         // a fixed cap is cream
+    TEST_ASSERT_EQUAL_HEX8(0x3E, kMenuPalette[13]);
+    TEST_ASSERT_EQUAL_UINT8(13, keyPixel("Q"));
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_ORANGE), kMenuPalette[keyPixel("@")]);      // has a binding
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_WHITE), kMenuPalette[keyPixel(";")]);       // remappable
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), kMenuPalette[keyPixel("1")]);      // selected
+    // The case, its badge and the dots.
+    TEST_ASSERT_TRUE(shown("CoCo 3"));
+    const int by = KB_Y + 4 * KB_PITCH_Y + 5;
+    TEST_ASSERT_EQUAL_UINT8(12, menuPixel(g_fb, W, kbOriginX() + 6 + 2, by + 2));
+    TEST_ASSERT_EQUAL_HEX8(raw(0x07E0), kMenuPalette[menuPixel(g_fb, W, kbOriginX() + 6 + 12, by + 2)]);
+    TEST_ASSERT_EQUAL_HEX8(0x03, kMenuPalette[menuPixel(g_fb, W, kbOriginX() + 6 + 22, by + 2)]);
+    TEST_ASSERT_TRUE(shown("Key Mapper"));
+    TEST_ASSERT_TRUE(shown("Arrows Select key   ENTER Remap   T Test   C Clear all   ESC Back"));
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour outside the menu palette");
+}
+
+void test_a_key_mapper_move_repaints_two_keys_and_the_info()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    openKeyMapper(m, remap);
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    const int from = m.kmSelected();
+    m.key(MenuKey::Right, true);
+    const int to = m.kmSelected();
+    TEST_ASSERT_TRUE(from != to);
+    renderChanges(m);
+    const auto rect = [](int i) {
+        const KbKey& k = kKb.keys[i];
+        return std::array<int, 4>{kbOriginX() + k.x, KB_Y + k.row * KB_PITCH_Y, k.w, KB_KEY_H};
+    };
+    assertChangesOnlyIn({rect(from), rect(to), {kbOriginX(), KB_INFO_Y, 400, 19}}, "right");
+    // And it looks as a full repaint would.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    render(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    // A key that moves nothing paints nothing.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Up, true);
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+}
+
+void test_every_key_mapper_screen_paints_inside_the_box()
+{
+    g_offPalette = 0;
+    for (int s = 0; s < 6; s++) {
+        memset(g_fb, kUntouched, sizeof g_fb);
+        MenuModel m;
+        emu::KeyRemap remap;
+        remap.set(13, 0x21, 77);
+        openKeyMapper(m, remap);
+        switch (s) {
+        case 1: goToKey(m, ";"); m.key(MenuKey::Enter, true); break;                    // Choose
+        case 2: goToKey(m, "@"); m.key(MenuKey::Enter, true); break;                    // Capture
+        case 3:
+            goToKey(m, "@");
+            m.key(MenuKey::Enter, true);
+            m.rawKey(0x22, 90, true, std::string(23, 'N').c_str(), "");                 // ConfirmMap
+            break;
+        case 4: m.key(MenuKey::KeyC, true); break;                                      // ConfirmClear
+        case 5:
+            m.key(MenuKey::KeyT, true);
+            m.rawKey(0x22, 90, true, std::string(23, 'N').c_str(), std::string(23, 'D').c_str());
+            break;
+        default: break;
+        }
+        render(m);
+        m.key(MenuKey::Down, true);
+        renderChanges(m);
+        assertOnlyInsideTheBox(std::to_string(s).c_str());
+        TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + 1, SVW_BOX_Y));
+    }
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour outside the menu palette");
+}
+
+void test_the_capture_window_names_the_key_and_what_it_has()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    remap.set(13, 0x21, 77);
+    openKeyMapper(m, remap);
+    goToKey(m, "@");
+    m.key(MenuKey::Enter, true);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Press the new key"));
+    char msg[64];
+    snprintf(msg, sizeof msg, "CoCo key  %s   (now: NAME77)", emu::remapLabel(13));
+    TEST_ASSERT_TRUE(shown(msg));
+    TEST_ASSERT_TRUE(shown("DEL clears the mapping, ESC cancels."));
+    // An ignored key repaints nothing, a cancel brings the keyboard back whole.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.rawKey(0x12, 30, false, "LSHIFT", "");
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Esc, true);
+    renderChanges(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    render(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -1825,7 +2274,7 @@ int main(int, char**)
     RUN_TEST(test_setup_has_five_rows_with_labels_and_values);
     RUN_TEST(test_language_cycles_both_ways_and_wraps);
     RUN_TEST(test_language_in_positional_mode_says_so);
-    RUN_TEST(test_key_mapper_row_value_and_placeholder);
+    RUN_TEST(test_key_mapper_row_value_and_opening);
     RUN_TEST(test_disks_rows_and_their_values);
     RUN_TEST(test_drive_rows_ask_for_the_list);
     RUN_TEST(test_eject_steps_through_all_four_drives);
@@ -1854,5 +2303,18 @@ int main(int, char**)
     RUN_TEST(test_a_popup_paints_over_and_closing_repaints_underneath);
     RUN_TEST(test_about_shows_the_credits_and_the_version_badge);
     RUN_TEST(test_build_date_reads_as_dd_mm_yyyy);
+    RUN_TEST(test_the_coco3_keyboard_has_57_keys);
+    RUN_TEST(test_key_mapper_opens_on_the_first_key_and_esc_goes_back_to_setup);
+    RUN_TEST(test_the_arrows_move_across_the_rows);
+    RUN_TEST(test_enter_on_a_key_chooses_captures_or_does_nothing);
+    RUN_TEST(test_capture_then_yes_sets_the_slot);
+    RUN_TEST(test_capture_delete_escape_and_unbindable_keys);
+    RUN_TEST(test_c_asks_and_yes_clears_all);
+    RUN_TEST(test_the_test_screen_keeps_the_last_two_lines);
+    RUN_TEST(test_the_info_lines_under_the_keyboard);
+    RUN_TEST(test_the_keyboard_is_painted_with_its_colours);
+    RUN_TEST(test_a_key_mapper_move_repaints_two_keys_and_the_info);
+    RUN_TEST(test_every_key_mapper_screen_paints_inside_the_box);
+    RUN_TEST(test_the_capture_window_names_the_key_and_what_it_has);
     return UNITY_END();
 }

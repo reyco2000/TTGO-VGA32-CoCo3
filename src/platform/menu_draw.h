@@ -13,6 +13,7 @@
 // No Arduino or ESP headers: the host tests build it.
 #pragma once
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include "platform/menu_canvas.h"
 
@@ -554,6 +555,254 @@ void about_render(C& tft, const char* ver_str, const char* stats)
     tft.setTextColor(SVW_DKBLUE, SVW_GREEN);
     tft.drawString(stats, cx, y);
 
+    tft.setTextDatum(TL_DATUM);
+}
+
+// sv_keymap.cpp: the Key Mapper ------------------------------------------------
+//
+// The CoCo 3 keyboard picture only (the machine here is a CoCo 3). kb_build's layout is
+// computed at compile time; kb_px with s_kb_scale 22 is applied to the source's units.
+constexpr int KB_KEY_H = 17;
+constexpr int KB_PITCH_Y = 19;
+constexpr int KB_ROWS = 5;
+constexpr int KB_Y = SVW_BOX_Y + 34;
+constexpr int KB_INFO_Y = KB_Y + KB_ROWS * KB_PITCH_Y + 8;
+constexpr int KB_MAX_KEYS = 60;
+constexpr int KB_SCALE = 22;        // s_kb_scale: the CoCo 3 layout at 1.1x
+
+constexpr uint16_t KB_CASE = SVW_GRAY;      // silver-gray case body
+constexpr uint16_t KB_CAP = SVW_WHITE;      // remappable key cap
+constexpr uint16_t KB_CAP_FIX = 0xFFF5;     // cream: key with nothing to remap
+constexpr uint16_t KB_BREAK = 0xF800;       // red BREAK key
+
+enum : uint8_t { KB_GLYPH_NONE, KB_GLYPH_UP, KB_GLYPH_DOWN, KB_GLYPH_LEFT, KB_GLYPH_RIGHT };
+
+// One key cap: legends, position inside the keyboard, and up to two entries of the remap
+// table (remapLabel's indices, -1 = none), compacted into km[].
+struct KbKey {
+    char label[6];          // main legend
+    char shift;             // shifted character drawn above it, 0 = none
+    uint8_t glyph;          // arrow drawn instead of the label
+    bool red;               // BREAK
+    bool mainMap;           // the main legend is remappable
+    bool shiftMap;          // the shifted character is remappable
+    int16_t x;
+    int16_t w;
+    uint8_t row;
+    int8_t km[2];
+};
+
+constexpr int kbPx(int v) { return v * KB_SCALE / 20; }
+
+struct KbLayout {
+    KbKey keys[KB_MAX_KEYS] = {};
+    int count = 0;
+    int width = 0;
+
+    constexpr KbKey& add(const char* label, int x, int row, int w, int kmMain = -1, int kmShift = -1, char shift = 0)
+    {
+        KbKey& k = keys[count++];
+        for (int i = 0; i < 5 && label[i]; i++) k.label[i] = label[i];
+        k.shift = shift;
+        k.glyph = KB_GLYPH_NONE;
+        k.red = false;
+        k.mainMap = kmMain >= 0;
+        k.shiftMap = kmShift >= 0;
+        k.x = int16_t(kbPx(x));
+        k.row = uint8_t(row);
+        k.w = int16_t(kbPx(x + w) - kbPx(x));
+        k.km[0] = int8_t(kmMain >= 0 ? kmMain : kmShift);
+        k.km[1] = int8_t(kmMain >= 0 ? kmShift : -1);
+        if (k.x + k.w > width) width = k.x + k.w;
+        return k;
+    }
+
+    constexpr void arrow(uint8_t glyph, int x, int row, int w)
+    {
+        constexpr const char* name[] = {"", "UP", "DOWN", "LEFT", "RIGHT"};
+        constexpr int km[] = {-1, 22, 23, 24, 25};
+        add(name[glyph], x, row, w, km[glyph]).glyph = glyph;
+    }
+
+    // A run of single-character keys (letters), none remappable.
+    constexpr void run(const char* chars, int x, int row, int pitch, int w)
+    {
+        for (; *chars; chars++, x += pitch) {
+            const char label[2] = {*chars, '\0'};
+            add(label, x, row, w);
+        }
+    }
+
+    // Number row: the digit is fixed, the shifted symbol is remappable; ":" / "*" and
+    // "-" / "=" are remappable both ways.
+    constexpr void numberRow(int x, int pitch, int w)
+    {
+        constexpr char mainCh[] = "1234567890:-";
+        constexpr char shiftCh[] = "!\"#$%&'()\0*=";
+        constexpr int kmMain[12] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 9, 11};
+        constexpr int kmShift[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, -1, 10, 12};
+        for (int i = 0; i < 12; i++, x += pitch) {
+            const char label[2] = {mainCh[i], '\0'};
+            add(label, x, 0, w, kmMain[i], kmShift[i], shiftCh[i]);
+        }
+    }
+};
+
+// kb_build, CoCo 3: 57 keys, measured from a photo of the real keyboard. Staggered rows;
+// ALT/CTRL left of Q/A; BREAK top right; the arrows in a diamond down the right edge
+// (UP, LEFT+RIGHT, DOWN) with F1/F2 below them beside the space bar. 30 units per key
+// step. Remap-table indices: symbols 0-21, UP 22, DOWN 23, LEFT 24, RIGHT 25, ALT 26,
+// CTRL 27, CLEAR 28, F1 29, F2 30.
+constexpr KbLayout kbBuild()
+{
+    KbLayout l;
+    l.numberRow(8, 30, 28);
+    l.add("BRK", 400, 0, 36).red = true;
+    l.add("ALT", 0, 1, 28, 26);
+    l.run("QWERTYUIOP", 30, 1, 30, 28);
+    l.add("@", 330, 1, 28, 13);
+    l.add("CLR", 362, 1, 28, 28);
+    l.arrow(KB_GLYPH_UP, 393, 1, 28);
+    l.add("CTRL", 8, 2, 28, 27);
+    l.run("ASDFGHJKL", 38, 2, 30, 28);
+    l.add(";", 308, 2, 28, 15, 14, '+');
+    l.add("ENTER", 338, 2, 36);
+    l.arrow(KB_GLYPH_LEFT, 378, 2, 28);
+    l.arrow(KB_GLYPH_RIGHT, 408, 2, 28);
+    l.add("SHIFT", 16, 3, 34);
+    l.run("ZXCVBNM", 52, 3, 30, 28);
+    l.add(",", 262, 3, 28, 18, 16, '<');
+    l.add(".", 292, 3, 28, 19, 17, '>');
+    l.add("/", 322, 3, 28, 21, 20, '?');
+    l.add("SHIFT", 354, 3, 34);
+    l.arrow(KB_GLYPH_DOWN, 393, 3, 28);
+    l.add("SPACE", 80, 4, 238);
+    l.add("F1", 374, 4, 28, 29);
+    l.add("F2", 408, 4, 28, 30);
+    return l;
+}
+constexpr KbLayout kKb = kbBuild();
+static_assert(kKb.count == 57, "the CoCo 3 keyboard has 57 keys");
+
+constexpr int kbOriginX() { return SVW_BOX_X + (SVW_BOX_W - kKb.width) / 2; }
+
+// Triangle arrow glyph centred on (cx, cy), built from stacked rectangles.
+template<class C>
+void kb_draw_arrow(C& tft, uint8_t glyph, int cx, int cy, uint16_t color)
+{
+    if (glyph == KB_GLYPH_UP || glyph == KB_GLYPH_DOWN) {
+        for (int r = 0; r < 6; r++) {       // 6 rows, 2..22 pixels wide
+            int half = (glyph == KB_GLYPH_UP) ? 1 + r * 2 : 11 - r * 2;
+            tft.fillRect(cx - half, cy - 3 + r, half * 2, 1, color);
+        }
+    } else {
+        for (int r = -4; r <= 4; r++) {     // 9 rows, tip pointing sideways
+            int len = (4 - abs(r)) * 4 + 2;
+            int x = (glyph == KB_GLYPH_LEFT) ? cx + 8 - len : cx - 8;
+            tft.fillRect(x, cy + r, len, 1, color);
+        }
+    }
+}
+
+// Key caps: white = remappable, cream = fixed, orange = has a custom binding, red = BREAK,
+// accent with white legends = selected. A legend is black when that character can be
+// remapped and grey when it cannot. custom: a character of this key is bound.
+template<class C>
+void kb_draw_key(C& tft, int idx, bool selected, bool custom)
+{
+    const KbKey* k = &kKb.keys[idx];
+    bool remappable = (k->km[0] >= 0);
+    uint16_t bg = selected ? SVW_DKBLUE
+                : k->red ? KB_BREAK
+                : custom ? SVW_ORANGE
+                : remappable ? KB_CAP : KB_CAP_FIX;
+    bool light = selected || k->red;        // white legends on a dark cap
+    uint16_t fg_main = light ? SVW_WHITE : (k->mainMap ? SVW_BLACK : SVW_DKGRAY);
+    uint16_t fg_shift = light ? SVW_WHITE : (k->shiftMap ? SVW_BLACK : SVW_DKGRAY);
+    int x = kbOriginX() + k->x;
+    int y = KB_Y + k->row * KB_PITCH_Y;
+    int cx = x + k->w / 2;
+
+    tft.fillRect(x, y, k->w, KB_KEY_H, bg);
+    // shadow edge along the bottom and right, as on the reference keyboard
+    tft.drawFastHLine(x, y + KB_KEY_H - 1, k->w, SVW_DKGRAY);
+    tft.drawFastVLine(x + k->w - 1, y, KB_KEY_H, SVW_DKGRAY);
+
+    if (k->glyph != KB_GLYPH_NONE) {
+        kb_draw_arrow(tft, k->glyph, cx, y + 8, fg_main);
+        return;
+    }
+    tft.setTextFont(0);
+    tft.setTextDatum(TC_DATUM);
+    if (k->shift) {
+        // shifted character on top, main character below
+        char sh[2] = {k->shift, '\0'};
+        tft.setTextColor(fg_shift, bg);
+        tft.drawString(sh, cx, y);
+        tft.setTextColor(fg_main, bg);
+        tft.drawString(k->label, cx, y + 8);
+    } else {
+        tft.setTextColor(fg_main, bg);
+        tft.drawString(k->label, cx, y + 4);
+    }
+    tft.setTextDatum(TL_DATUM);
+}
+
+// Silver case behind the keys, with the RGB dots and machine name of the reference
+// keyboard's badge. The CoCo 3 has F1/F2 right of the space bar, so its badge is on the left.
+template<class C>
+void kb_draw_case(C& tft)
+{
+    int x = kbOriginX();
+    tft.fillRect(x - 8, KB_Y - 4, kKb.width + 16, KB_ROWS * KB_PITCH_Y + 6, KB_CASE);
+    tft.drawRect(x - 8, KB_Y - 4, kKb.width + 16, KB_ROWS * KB_PITCH_Y + 6, SVW_DKGRAY);
+
+    int by = KB_Y + 4 * KB_PITCH_Y + 5;
+    int bx = x + 6;
+    tft.fillRect(bx, by + 1, 8, 5, 0xF800);
+    tft.fillRect(bx + 10, by + 1, 8, 5, 0x07E0);
+    tft.fillRect(bx + 20, by + 1, 8, 5, 0x001F);
+    tft.setTextFont(0);
+    tft.setTextDatum(TL_DATUM);
+    tft.setTextColor(SVW_BLACK, KB_CASE);
+    tft.drawString("CoCo 3", bx + 34, by);
+}
+
+// Two lines under the keyboard: what the selected key can be remapped to (line[1] may be
+// empty). dim: the key cannot be remapped.
+template<class C>
+void kb_draw_info(C& tft, const char* const line[2], bool dim)
+{
+    tft.setTextFont(1);
+    tft.setTextDatum(TL_DATUM);
+    tft.setTextColor(dim ? SVW_DIM : SVW_BLACK, SVW_GREEN);
+    for (int i = 0; i < 2; i++) {
+        char padded[52];
+        snprintf(padded, sizeof(padded), "%-50s", line[i]);
+        tft.drawString(padded, kbOriginX(), KB_INFO_Y + i * 11);
+    }
+}
+
+// The Key Mapper's frame, and the Test screen's.
+constexpr const char* kKeymapHint = "Arrows Select key   ENTER Remap   T Test   C Clear all   ESC Back";
+
+// The test screen's two result lines: the previous one dimmed, the newest in black; each
+// is cleared first since the centred text changes width.
+template<class C>
+void km_draw_test(C& tft, bool frame, const char* const line[2])
+{
+    if (frame) sv_render_wide_frame(tft, "Key Mapper Test", "Press keys   ESC Back");
+    int cx = SVW_BOX_X + SVW_BOX_W / 2;
+    tft.setTextFont(2);
+    tft.setTextDatum(TC_DATUM);
+    tft.setTextColor(SVW_DKBLUE, SVW_GREEN);
+    tft.drawString("Press any key to test", cx, SVW_BOX_Y + 56);
+    for (int i = 0; i < 2; i++) {
+        int y = SVW_BOX_Y + 88 + i * 20;
+        tft.fillRect(SVW_BOX_X + 8, y, SVW_BOX_W - 16, 14, SVW_GREEN);
+        tft.setTextColor(i == 0 ? SVW_DIM : SVW_BLACK, SVW_GREEN);
+        if (line[i][0]) tft.drawString(line[i], cx, y);
+    }
     tft.setTextDatum(TL_DATUM);
 }
 

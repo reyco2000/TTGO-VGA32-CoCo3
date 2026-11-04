@@ -120,6 +120,12 @@ MenuKey toMenuKey(const fabgl::VirtualKeyItem& item)
     case VK_RETURN:
     case VK_KP_ENTER:    return MenuKey::Enter;
     case VK_ESCAPE:      return MenuKey::Esc;
+    case VK_DELETE:
+    case VK_KP_DELETE:   return MenuKey::Del;
+    case VK_t:
+    case VK_T:           return MenuKey::KeyT;
+    case VK_c:
+    case VK_C:           return MenuKey::KeyC;
     case VK_F3:          return MenuKey::F3;
     case VK_F11:         return MenuKey::F11;
     case VK_F12:         return item.CTRL ? MenuKey::CtrlF12 : MenuKey::F12;
@@ -130,6 +136,26 @@ MenuKey toMenuKey(const fabgl::VirtualKeyItem& item)
 // The vkeys the platform keeps for itself, which can't be bound to a CoCo key.
 constexpr uint16_t kReserved[] = {fabgl::VK_F3, fabgl::VK_F11, fabgl::VK_F12, fabgl::VK_LSHIFT,
                                   fabgl::VK_RSHIFT, fabgl::VK_ESCAPE, fabgl::VK_DELETE, fabgl::VK_KP_DELETE};
+
+// FabGL 1.0.9 bug guard: virtualKeyToString()'s internal VKTOSTR[] table has only 222
+// entries while the VirtualKey enum has 250. Keys added later (VK_TILDE_n = 223 for n with a
+// tilde, the accented vowels, ...) index past the table, and dereferencing the garbage
+// pointer crashes with LoadProhibited.
+constexpr int FABGL_VK_NAME_COUNT = 222;
+
+// FabGL key name without the "VK_" prefix, e.g. "HASH", "F7"; keys beyond the library's
+// name table render as "KEY <n>". sv_keymap.cpp's vk_short_name. The result is good until
+// the next call.
+const char* vkShortName(uint16_t vk)
+{
+    static char numbuf[12];
+    if (vk == 0 || vk >= FABGL_VK_NAME_COUNT) {
+        snprintf(numbuf, sizeof(numbuf), "KEY %u", unsigned(vk));
+        return numbuf;
+    }
+    const char* n = fabgl::Keyboard::virtualKeyToString((fabgl::VirtualKey)vk);
+    return (n && n[0] == 'V' && n[1] == 'K' && n[2] == '_') ? n + 3 : (n ? n : "?");
+}
 
 void handleKey(KeyFeed& feed, const fabgl::VirtualKeyItem& item)
 {
@@ -143,7 +169,18 @@ void handleKey(KeyFeed& feed, const fabgl::VirtualKeyItem& item)
     // or KeyMapper, which belong to this task.
     if (menuActive()) {
         const bool first = feed.down(id, PcKey::None, item.SHIFT);
-        menuKey(toMenuKey(item), first);
+        const MenuKey mk = toMenuKey(item);
+        if (menuWantsRawKey() && mk != MenuKey::Esc && mk != MenuKey::Del && mk != MenuKey::F3) {
+            // The Key Mapper's Capture and Test screens: the key as it is, once per press.
+            // F3 still closes, Esc goes back and Delete clears, through the menu's own keys.
+            if (first) {
+                char desc[24];
+                describeKey(toPcKey(item.vk), s_keyMode.load(std::memory_order_relaxed), desc, sizeof desc);
+                menuRawKey(id, uint16_t(item.vk), inputBindable(uint16_t(item.vk)), vkShortName(uint16_t(item.vk)), desc);
+            }
+        } else {
+            menuKey(mk, first);
+        }
         if (!menuActive()) feed.releaseHeld();
         return;
     }
@@ -259,6 +296,11 @@ KeyRemap& inputRemap()
 bool inputBindable(uint16_t vk)
 {
     return KeyRemap::bindable(vk, kReserved, int(sizeof kReserved / sizeof kReserved[0]));
+}
+
+const char* inputKeyName(uint16_t vk)
+{
+    return vkShortName(vk);
 }
 
 void inputSetLanguage(KbdLang lang)

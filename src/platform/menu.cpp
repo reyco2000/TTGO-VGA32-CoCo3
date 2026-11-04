@@ -54,6 +54,12 @@ void logHeap(const char* what)
                   unsigned(heap_caps_get_largest_free_block(kListCaps)));
 }
 
+// A binding changed in the Key Mapper: kept on the card.
+void keymapChanged()
+{
+    if (!keyboardConfigSave(KbdLang(s_model.settings().lang))) s_model.setStatus("Cannot save keyboard settings");
+}
+
 void freeList() { heap_caps_free(s_model.list().clear()); }
 
 void close()
@@ -229,7 +235,8 @@ void menuOpen()
     s_model.setRam2M(g_ramBlocks.load(std::memory_order_relaxed) == kMaxBlockCount);
     s_model.setCpu6309(g_cpuModel.load(std::memory_order_relaxed) == CpuModel::HD6309);
     s_model.setLanguage(uint8_t(inputLanguage()));
-    s_model.setMappedCount(inputRemap().count());
+    s_model.setRemap(&inputRemap());
+    s_model.setKeyNamer(inputKeyName);
     s_model.setAboutStats(heap_caps_get_free_size(kListCaps), ESP.getFreePsram());
     s_model.setBuildDate(firmwareBuildDateRaw());
     s_model.reopen();
@@ -305,6 +312,9 @@ void menuKey(MenuKey key, bool first)
         Serial.printf("menu: memory %s, CPU %s, hard reset\n", set.ram2M ? "2M" : "512K", set.cpu6309 ? "6309" : "6809");
         reset(kResetHard);
         return;
+    case MenuAct::KeymapChanged:
+        keymapChanged();
+        break;
     case MenuAct::Perf:
         perfToggleOverlay();
         break;
@@ -315,5 +325,14 @@ void menuKey(MenuKey key, bool first)
         reset(kResetHard);
         return;
     }
+    show();
+}
+
+bool menuWantsRawKey() { return s_active && s_model.wantsRawKey(); }
+
+void menuRawKey(uint16_t id, uint16_t vk, bool bindable, const char* name, const char* describe)
+{
+    if (!s_active) return;
+    if (s_model.rawKey(id, vk, bindable, name, describe) == MenuAct::KeymapChanged) keymapChanged();
     show();
 }

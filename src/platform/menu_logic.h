@@ -209,7 +209,8 @@ bool menuBlankName(Exists exists, char name[16])
     return false;
 }
 
-enum class MenuKey : uint8_t { None, Up, Down, PageUp, PageDown, Home, End, Left, Right, Enter, Esc, F3, F11, F12, CtrlF12 };
+enum class MenuKey : uint8_t { None, Up, Down, PageUp, PageDown, Home, End, Left, Right, Enter, Esc, F3, F11, F12, CtrlF12,
+                           Del, KeyT, KeyC };   // for the Key Mapper
 
 // What a key leaves for the caller to do. settings() already shows the new state.
 // Memory and Cpu, from Yes in their picker's confirmation: give the machine
@@ -217,7 +218,7 @@ enum class MenuKey : uint8_t { None, Up, Down, PageUp, PageDown, Home, End, Left
 // of the two is what the machine already has).
 enum class MenuAct : uint8_t { None, Close, ListDisks, ReadFolder, CloseList, Mount, Eject, NewBlank, Joystick, Keyboard, Monitor,
                                Artifact, Memory, Cpu, Perf, SoftReset, HardReset,
-                               Language };
+                               Language, KeymapChanged };
 
 struct MenuSettings {
     bool joyLeft = false, positional = false, composite = false, perfOn = false;
@@ -229,7 +230,10 @@ struct MenuSettings {
 
 // The screens, as the supervisor of TTGO-VGA32-COCO has them: a grid of tiles, icon
 // lists in the wide green frame, the file list, About; and popups over a screen.
-enum class MenuScreen : uint8_t { Main, Disks, Browser, Machine, Setup, About };
+enum class MenuScreen : uint8_t { Main, Disks, Browser, Machine, Setup, About, KeyMapper };
+// The Key Mapper's three states, and the popups over its list.
+enum class KmState : uint8_t { List, Capture, Test };
+enum class KmPopup : uint8_t { None, Choose, ConfirmMap, ConfirmClear };
 enum class MenuPopup : uint8_t { None, Memory, Cpu, Reset };
 // The main menu's tiles, 3 a row, and each list screen's rows, in screen order.
 enum class MenuTile : uint8_t { Disks, Machine, Setup, Reset, About, Resume, Count };
@@ -256,6 +260,7 @@ public:
         default:
             break;
         }
+        if (screen_ == MenuScreen::KeyMapper) return keymapKey(k);
         if (popup_ != MenuPopup::None) return popupKey(k);
         switch (screen_) {
         case MenuScreen::Main:    return mainKey(k);
@@ -273,6 +278,8 @@ public:
         screen_ = MenuScreen::Main;
         popup_ = MenuPopup::None;
         status_[0] = 0;
+        kmState_ = KmState::List;
+        kmPop_ = KmPopup::None;
         full_ = true;
     }
     // The next render paints the whole screen.
@@ -345,6 +352,49 @@ public:
         mapped_ = n < 0 ? 0 : n;
         markRow(MenuScreen::Setup, int(SetupRow::KeyMapper));
     }
+    // The bindings the Key Mapper shows and changes (inputRemap() on the board), and the
+    // name of a virtual key for the info lines (FabGL's, so the platform gives it).
+    void setRemap(emu::KeyRemap* remap) { remap_ = remap; }
+    void setKeyNamer(const char* (*namer)(uint16_t vk)) { namer_ = namer; }
+
+    // Capture and Test take every key but Esc, Delete and F3 as it is, whatever the menu
+    // would make of it: the platform gives those through key() (MenuKey::Esc, ::Del, ::F3)
+    // and the rest here, once per press (not for a repeat). id is keyIdentity's, vk the
+    // platform's number, bindable what inputBindable says, name the key's short name and
+    // describe what it types on the CoCo (describeKey), both copied.
+    bool wantsRawKey() const { return screen_ == MenuScreen::KeyMapper && kmState_ != KmState::List; }
+    MenuAct rawKey(uint16_t id, uint16_t vk, bool bindable, const char* name, const char* describe)
+    {
+        if (!wantsRawKey()) return MenuAct::None;
+        if (kmState_ == KmState::Capture) {
+            // SHIFT and the host's own keys can't be bound: ignored.
+            if (!bindable || !remap_) return MenuAct::None;
+            kmPendingId_ = id;
+            kmPendingVk_ = vk;
+            snprintf(kmPendingName_, sizeof kmPendingName_, "%s", name ? name : "");
+            snprintf(kmMsg_, sizeof kmMsg_, "Map  %s  to key  %s ?", emu::remapLabel(kmCapture_), kmPendingName_);
+            kmState_ = KmState::List;
+            openKmPopup(KmPopup::ConfirmMap, 0);
+            return MenuAct::None;
+        }
+        char desc[24];
+        const int slot = remap_ ? remap_->find(id) : -1;
+        if (slot >= 0) snprintf(desc, sizeof desc, "%s (custom)", emu::remapLabel(slot));
+        else snprintf(desc, sizeof desc, "%s", describe ? describe : "");
+        memcpy(kmTest_[0], kmTest_[1], sizeof kmTest_[0]);
+        snprintf(kmTest_[1], sizeof kmTest_[1], "%s -> %s", name ? name : "", desc);
+        return MenuAct::None;
+    }
+    // Where the user is in the Key Mapper, for the tests.
+    KmState kmState() const { return kmState_; }
+    KmPopup kmPopup() const { return kmPop_; }
+    int kmPopupCursor() const { return kmPopSel_; }
+    const menudraw::KbKey& kmKey() const { return menudraw::kKb.keys[kmSel_]; }
+    int kmSelected() const { return kmSel_; }
+    int kmCapturing() const { return kmCapture_; }
+    // The two lines of the Test screen, the newest second.
+    const char* kmTestLine(int i) const { return kmTest_[i]; }
+
     void setPerfOn(bool on)
     {
         settings_.perfOn = on;
@@ -410,6 +460,10 @@ public:
     template<class C>
     void render(C& c)
     {
+        if (screen_ == MenuScreen::KeyMapper) {
+            renderKeymap(c);
+            return;
+        }
         if (full_) {
             paintScreen(c);
             full_ = false;
@@ -498,7 +552,7 @@ private:
         const bool enter = k == MenuKey::Enter, forward = k != MenuKey::Left;
         if (screen_ == MenuScreen::Disks) return disksRow(DisksRow(row_), enter, forward);
         if (screen_ == MenuScreen::Machine) return machineRow(MachineRow(row_), enter, forward);
-        return setupRow(SetupRow(row_), forward);
+        return setupRow(SetupRow(row_), enter, forward);
     }
 
     MenuAct disksRow(DisksRow r, bool enter, bool forward)
@@ -557,7 +611,7 @@ private:
         }
     }
 
-    MenuAct setupRow(SetupRow r, bool forward)
+    MenuAct setupRow(SetupRow r, bool enter, bool forward)
     {
         markRow(MenuScreen::Setup, int(r));
         switch (r) {
@@ -574,7 +628,7 @@ private:
             return MenuAct::Language;
         }
         case SetupRow::KeyMapper:
-            setStatus("Key Mapper: coming soon");   // Task 36 makes this a screen
+            if (enter) openKeymap();
             return MenuAct::None;
         default:
             settings_.perfOn = !settings_.perfOn;
@@ -721,6 +775,286 @@ private:
     {
         if (d >= kMenuHardDisk0) snprintf(out, size, "Hard disk %d", d - kMenuHardDisk0);
         else snprintf(out, size, "Drive %d", d);
+    }
+
+    // --- the Key Mapper: sv_keymap.cpp -----------------------------------------------
+
+    int mappedNow() const { return remap_ ? remap_->count() : mapped_; }
+
+    // Everything on the Key Mapper screen is painted again.
+    void kmInvalidate()
+    {
+        kmDrawn_ = -1;
+        kmPopDrawn_ = -1;
+        kmTestFrame_ = false;
+        kmCapDrawn_ = false;
+    }
+
+    // sv_keymap_open: on the first remappable key. The Setup row stays where it was.
+    void openKeymap()
+    {
+        kmSel_ = 0;
+        for (int i = 0; i < menudraw::kKb.count; i++)
+            if (menudraw::kKb.keys[i].km[0] >= 0) {
+                kmSel_ = i;
+                break;
+            }
+        kmState_ = KmState::List;
+        kmPop_ = KmPopup::None;
+        kmInvalidate();
+        screen_ = MenuScreen::KeyMapper;
+        full_ = true;
+    }
+
+    void keymapBack()
+    {
+        goScreen(MenuScreen::Setup);
+        row_ = int(SetupRow::KeyMapper);
+    }
+
+    void openKmPopup(KmPopup kind, int sel)
+    {
+        kmPop_ = kind;
+        kmPopSel_ = sel;
+        kmPopDrawn_ = -1;
+    }
+    // Closing a popup repaints the keyboard underneath.
+    void closeKmPopup()
+    {
+        kmPop_ = KmPopup::None;
+        kmInvalidate();
+    }
+    void startCapture(int idx)
+    {
+        kmCapture_ = idx;
+        kmPop_ = KmPopup::None;
+        kmState_ = KmState::Capture;
+        kmInvalidate();
+    }
+
+    // kb_move: to the nearest key (by centre) in the row above or below, or the next one
+    // along the row.
+    void kmMove(int dx, int dy)
+    {
+        const menudraw::KbKey& cur = menudraw::kKb.keys[kmSel_];
+        const int centre = cur.x + cur.w / 2;
+        int best = -1, bestDist = 0;
+        for (int i = 0; i < menudraw::kKb.count; i++) {
+            const menudraw::KbKey& k = menudraw::kKb.keys[i];
+            const int kc = k.x + k.w / 2;
+            if (dy != 0) {
+                if (int(k.row) != int(cur.row) + dy) continue;
+            } else if (k.row != cur.row || (kc - centre) * dx <= 0) {
+                continue;
+            }
+            const int dist = abs(kc - centre);
+            if (best < 0 || dist < bestDist) {
+                best = i;
+                bestDist = dist;
+            }
+        }
+        if (best >= 0) kmSel_ = best;
+    }
+
+    MenuAct keymapKey(MenuKey k)
+    {
+        if (kmState_ == KmState::Capture) {
+            // The other keys come through rawKey.
+            if (k == MenuKey::Esc) {
+                kmState_ = KmState::List;
+                kmInvalidate();
+            } else if (k == MenuKey::Del) {
+                if (remap_) remap_->clear(kmCapture_);
+                kmState_ = KmState::List;
+                kmInvalidate();
+                return MenuAct::KeymapChanged;
+            }
+            return MenuAct::None;
+        }
+        if (kmState_ == KmState::Test) {
+            if (k == MenuKey::Esc) {
+                kmState_ = KmState::List;
+                kmInvalidate();
+            }
+            return MenuAct::None;
+        }
+        if (kmPop_ != KmPopup::None) return kmPopupKey(k);
+        switch (k) {
+        case MenuKey::Up:    kmMove(0, -1); break;
+        case MenuKey::Down:  kmMove(0, 1); break;
+        case MenuKey::Left:  kmMove(-1, 0); break;
+        case MenuKey::Right: kmMove(1, 0); break;
+        case MenuKey::Enter: {
+            const menudraw::KbKey& key = menudraw::kKb.keys[kmSel_];
+            if (key.km[0] < 0) break;                   // not remappable
+            if (key.km[1] < 0) startCapture(key.km[0]);
+            else openKmPopup(KmPopup::Choose, 0);
+            break;
+        }
+        case MenuKey::KeyT:
+            kmTest_[0][0] = kmTest_[1][0] = 0;
+            kmState_ = KmState::Test;
+            kmInvalidate();
+            break;
+        case MenuKey::KeyC:
+            snprintf(kmMsg_, sizeof kmMsg_, "Clear all custom key mappings?");
+            openKmPopup(KmPopup::ConfirmClear, 0);
+            break;
+        case MenuKey::Esc:
+            keymapBack();
+            break;
+        default:
+            break;
+        }
+        return MenuAct::None;
+    }
+
+    // km_popup_on_key: Up/Down choose, Esc closes, Enter on Choose starts the capture and
+    // on No / Yes does the thing (No first).
+    MenuAct kmPopupKey(MenuKey k)
+    {
+        switch (k) {
+        case MenuKey::Up:
+            if (kmPopSel_ > 0) kmPopSel_--;
+            return MenuAct::None;
+        case MenuKey::Down:
+            if (kmPopSel_ < 1) kmPopSel_++;
+            return MenuAct::None;
+        case MenuKey::Esc:
+            closeKmPopup();
+            return MenuAct::None;
+        case MenuKey::Enter:
+            break;
+        default:
+            return MenuAct::None;
+        }
+        if (kmPop_ == KmPopup::Choose) {
+            startCapture(menudraw::kKb.keys[kmSel_].km[kmPopSel_]);
+            return MenuAct::None;
+        }
+        const bool yes = kmPopSel_ == 1 && remap_;
+        const bool map = kmPop_ == KmPopup::ConfirmMap;
+        closeKmPopup();
+        if (!yes) return MenuAct::None;
+        // Applied live: no machine reset needed.
+        if (map) remap_->set(kmCapture_, kmPendingId_, kmPendingVk_);
+        else remap_->clearAll();
+        return MenuAct::KeymapChanged;
+    }
+
+    // The name of the physical key bound to a remap-table entry, or "default".
+    void bindingName(int idx, char* out, size_t n) const
+    {
+        const uint16_t vk = remap_ ? remap_->vk(idx) : 0;
+        if (vk == 0 || remap_->id(idx) == 0) snprintf(out, n, "default");
+        else if (namer_) snprintf(out, n, "%s", namer_(vk));
+        else snprintf(out, n, "KEY %u", unsigned(vk));
+    }
+
+    // Has the key a binding on any of its characters (an orange cap).
+    bool kmCustom(const menudraw::KbKey& k) const
+    {
+        for (int i = 0; i < 2; i++)
+            if (k.km[i] >= 0 && remap_ && remap_->id(k.km[i]) != 0) return true;
+        return false;
+    }
+
+    // kb_draw_info: what the selected key can be remapped to.
+    template<class C>
+    void paintKmInfo(C& c) const
+    {
+        const menudraw::KbKey& k = menudraw::kKb.keys[kmSel_];
+        char line[2][52];
+        line[1][0] = 0;
+        if (k.km[0] < 0) {
+            snprintf(line[0], sizeof line[0], "%s  cannot be remapped", k.label);
+        } else {
+            for (int i = 0; i < 2 && k.km[i] >= 0; i++) {
+                char name[24];
+                bindingName(k.km[i], name, sizeof name);
+                snprintf(line[i], sizeof line[i], "%-11s -> %s", emu::remapLabel(k.km[i]), name);
+            }
+        }
+        const char* const lines[2] = {line[0], line[1]};
+        menudraw::kb_draw_info(c, lines, k.km[0] < 0);
+    }
+
+    template<class C>
+    void paintKmKey(C& c, int i, bool selected) const
+    {
+        menudraw::kb_draw_key(c, i, selected, kmCustom(menudraw::kKb.keys[i]));
+    }
+
+    // sv_keymap_render: the whole screen, or only the two keys that changed and the info.
+    template<class C>
+    void paintKmList(C& c)
+    {
+        using namespace menudraw;
+        if (kmDrawn_ < 0) {
+            sv_render_wide_frame(c, "Key Mapper", kKeymapHint);
+            kb_draw_case(c);
+            for (int i = 0; i < kKb.count; i++) paintKmKey(c, i, i == kmSel_);
+            paintKmInfo(c);
+        } else if (kmPop_ == KmPopup::None && kmDrawn_ != kmSel_) {
+            paintKmKey(c, kmDrawn_, false);
+            paintKmKey(c, kmSel_, true);
+            paintKmInfo(c);
+        }
+        kmDrawn_ = kmSel_;
+    }
+
+    // km_draw_popup: Choose (each entry's label and binding) or the No / Yes questions.
+    template<class C>
+    void paintKmPopup(C& c)
+    {
+        using namespace menudraw;
+        const bool choose = kmPop_ == KmPopup::Choose;
+        const char* title = choose ? "Remap which character?" : kmPop_ == KmPopup::ConfirmMap ? "Remap key?" : "Clear mappings?";
+        const char* labels[2] = {"No", "Yes"};
+        char values[2][24] = {{0}, {0}};
+        if (choose) {
+            const KbKey& k = kKb.keys[kmSel_];
+            for (int i = 0; i < 2; i++) {
+                labels[i] = emu::remapLabel(k.km[i]);
+                bindingName(k.km[i], values[i], sizeof values[i]);
+            }
+        }
+        const bool all = kmPopDrawn_ < 0;
+        if (!all && kmPopDrawn_ == kmPopSel_) return;
+        const int ry = sv_render_popup(c, title, choose ? "" : kmMsg_, nullptr, 2, all);
+        for (int i = 0; i < 2; i++) {
+            if (!all && i != kmPopSel_ && i != kmPopDrawn_) continue;
+            sv_render_popup_row(c, ry + i * SVP_ROW_H, labels[i], values[i], i == kmPopSel_);
+        }
+        kmPopDrawn_ = kmPopSel_;
+    }
+
+    template<class C>
+    void renderKeymap(C& c)
+    {
+        using namespace menudraw;
+        if (full_) {
+            full_ = false;
+            kmInvalidate();
+        }
+        if (kmState_ == KmState::Test) {
+            const char* const lines[2] = {kmTest_[0], kmTest_[1]};
+            km_draw_test(c, !kmTestFrame_, lines);
+            kmTestFrame_ = true;
+        } else if (kmState_ == KmState::Capture) {
+            // The keyboard first: this window is smaller than the "which character" popup.
+            if (kmCapDrawn_) return;
+            kmDrawn_ = -1;
+            paintKmList(c);
+            char name[24], msg[SVP_MSG_COLS + 1];
+            bindingName(kmCapture_, name, sizeof name);
+            snprintf(msg, sizeof msg, "CoCo key  %s   (now: %s)", emu::remapLabel(kmCapture_), name);
+            sv_render_popup(c, "Press the new key", msg, "DEL clears the mapping, ESC cancels.", 0, true);
+            kmCapDrawn_ = true;
+        } else {
+            paintKmList(c);
+            if (kmPop_ != KmPopup::None) paintKmPopup(c);
+        }
     }
 
     // --- painting -----------------------------------------------------------------
@@ -878,7 +1212,7 @@ private:
             case SetupRow::KeyboardMode: value = settings_.positional ? "Positional" : "Symbol"; break;
             case SetupRow::Language: value = emu::kbdLangName(emu::KbdLang(settings_.lang)); break;
             case SetupRow::KeyMapper:
-                if (mapped_ > 0) snprintf(buf, sizeof buf, "%d mapped", mapped_);
+                if (const int n = mappedNow()) snprintf(buf, sizeof buf, "%d mapped", n);
                 else buf[0] = 0;
                 value = buf;
                 break;
@@ -1008,7 +1342,20 @@ private:
 
     FolderList list_;
     MenuSettings settings_;
-    int mapped_ = 0;            // keys bound in the Key Mapper
+    int mapped_ = 0;            // keys bound in the Key Mapper, when there is no remap_ to ask
+    emu::KeyRemap* remap_ = nullptr;
+    const char* (*namer_)(uint16_t vk) = nullptr;
+    KmState kmState_ = KmState::List;
+    KmPopup kmPop_ = KmPopup::None;
+    int kmSel_ = 0, kmCapture_ = 0, kmPopSel_ = 0;
+    uint16_t kmPendingId_ = 0, kmPendingVk_ = 0;
+    char kmPendingName_[24] = {};
+    char kmMsg_[menudraw::SVP_MSG_COLS + 1] = {};
+    char kmTest_[2][36] = {};
+    // What is on the screen: the key drawn as selected (-1 = all of it), the popup row,
+    // the Test screen's frame, the Capture window.
+    int kmDrawn_ = -1, kmPopDrawn_ = -1;
+    bool kmTestFrame_ = false, kmCapDrawn_ = false;
     MenuScreen screen_ = MenuScreen::Main;
     MenuPopup popup_ = MenuPopup::None;
     int tile_ = 0, row_ = 0, popSel_ = 0;

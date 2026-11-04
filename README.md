@@ -54,7 +54,7 @@ whole card, so images can sit in any folder.
 
 | Key | |
 |---|---|
-| F3 | Menu (the supervisor): disks, machine (RAM size, CPU, monitor, artifact colours), setup (joystick side, keyboard layout, perf overlay), reset, about |
+| F3 | Menu (the supervisor): disks, machine (RAM size, CPU, monitor, artifact colours), setup (joystick side, keyboard mode and language, the Key Mapper, perf overlay), reset, about |
 | F11 | Performance overlay |
 | F12 | Reset (soft) |
 | Ctrl+F12 | Hard reset (power cycle) |
@@ -66,7 +66,7 @@ change a value; Enter opens or applies; Esc goes back one level (on the tiles it
 F3 closes from anywhere. Disks lists drives 0 and 1 and hard disks 0 and 1 (Enter opens the
 file list, `.dsk` or `.vhd`, with PgUp/PgDn/Home/End), Eject and New blank disk. Memory and
 CPU open a picker with the current choice marked; picking the other asks No/Yes and on Yes
-hard-resets the CoCo with it. Reset asks Soft reset, Hard reset or Cancel. Mounts and
+hard-resets the CoCo with it. Setup > Key Mapper shows the CoCo 3 keyboard: Enter on a key binds a PC key to it (Delete clears, Esc cancels), T tests what keys type, C clears all; bindings are saved on the card. Reset asks Soft reset, Hard reset or Cancel. Mounts and
 settings are not saved across power cycles.
 
 ## Building
