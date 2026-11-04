@@ -3,6 +3,7 @@
 // PC key -> CoCo key(s) mapping (design spec 8.3). Platform-neutral: the
 // platform layer converts its own key codes (fabgl::VirtualKey) to PcKey.
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include "emu/keyboard.h"
 
@@ -21,14 +22,30 @@ enum class PcKey : uint8_t {
   // Nothing in symbol mode: the CoCo has no such keycaps. Positional mode needs them, as
   // the keys they sit on.
   CARET, UNDERSCORE, LEFTBRACKET, LEFTBRACE,
+  // User-bound keys: Remap<i> types remap target i (see remapLabel). Contiguous.
+  Remap0, Remap1, Remap2, Remap3, Remap4, Remap5, Remap6, Remap7, Remap8, Remap9,
+  Remap10, Remap11, Remap12, Remap13, Remap14, Remap15, Remap16, Remap17, Remap18, Remap19,
+  Remap20, Remap21, Remap22, Remap23, Remap24, Remap25, Remap26, Remap27, Remap28, Remap29,
+  Remap30,
   Count
 };
+
+enum class KeyMapMode : uint8_t { Symbol, Positional };
+
+// The CoCo keys a PC key can be bound to, in TTGO-VGA32-COCO's KM_CHARS order: 0-21 the
+// symbols, 22-25 the arrows, 26 ALT, 27 CTRL, 28 CLEAR, 29 F1, 30 F2. A target that needs
+// SHIFT forces it, one that must be unshifted suppresses it, the rest pass the real state.
+constexpr int kRemapCount = 31;
+const char* remapLabel(int i);  // "" if out of range
+
+// What the key types on the CoCo in this mode, for the key test screen: "#" for a key that
+// types it, "SHIFT+3" for a combo no remap target covers, "<label> (custom)" for a Remap
+// key, "(nothing)" when it types nothing.
+void describeKey(PcKey k, KeyMapMode mode, char* buf, size_t n);
 
 struct RowWrite { uint8_t row; uint8_t value; };
 // Ordered row writes taking the matrix from cur to next (out holds up to 21).
 int planKeyWrites(const uint8_t cur[7], const uint8_t next[7], RowWrite out[21]);
-
-enum class KeyMapMode : uint8_t { Symbol, Positional };
 
 // Written from core 0 only. Tracks what each held PC key pressed, so the CoCo
 // key that went down is the one that comes up regardless of shift changes.

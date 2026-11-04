@@ -26,6 +26,7 @@ constexpr int kPollMs = 8;
 
 Coco3* s_machine;
 KeyMapper* s_mapper;
+KeyRemap s_remap;
 std::atomic<bool> s_mouseLeft{false};
 std::atomic<KeyMapMode> s_keyMode{KeyMapMode::Symbol};
 
@@ -124,6 +125,10 @@ MenuKey toMenuKey(const fabgl::VirtualKeyItem& item)
     }
 }
 
+// The vkeys the platform keeps for itself, which can't be bound to a CoCo key.
+constexpr uint16_t kReserved[] = {fabgl::VK_F3, fabgl::VK_F11, fabgl::VK_F12, fabgl::VK_LSHIFT,
+                                  fabgl::VK_RSHIFT, fabgl::VK_ESCAPE, fabgl::VK_DELETE, fabgl::VK_KP_DELETE};
+
 void handleKey(KeyFeed& feed, const fabgl::VirtualKeyItem& item)
 {
     const uint16_t id = keyIdentity(item.scancode, uint16_t(item.vk));
@@ -141,7 +146,9 @@ void handleKey(KeyFeed& feed, const fabgl::VirtualKeyItem& item)
         return;
     }
     // None here gets them tracked, so holding one acts only once.
-    const bool first = feed.down(id, toPcKey(item.vk), item.SHIFT);
+    const int slot = s_remap.find(id);
+    const PcKey key = slot >= 0 ? PcKey(int(PcKey::Remap0) + slot) : toPcKey(item.vk);
+    const bool first = feed.down(id, key, item.SHIFT);
     if (!first) return;
     switch (item.vk) {
     case fabgl::VK_F3:
@@ -230,6 +237,16 @@ void inputBegin(Coco3& machine, KeyMapper& mapper)
 void inputSetMouseLeftJoystick(bool left)
 {
     s_mouseLeft.store(left, std::memory_order_relaxed);
+}
+
+KeyRemap& inputRemap()
+{
+    return s_remap;
+}
+
+bool inputBindable(uint16_t vk)
+{
+    return KeyRemap::bindable(vk, kReserved, int(sizeof kReserved / sizeof kReserved[0]));
 }
 
 void inputSetKeyMapMode(KeyMapMode mode)

@@ -9,6 +9,7 @@
 #include "emu/coco3.h"
 #include "emu/keymap.h"
 #include "emu/palette.h"
+#include "platform/input_logic.h"
 #include "platform/menu_logic.h"
 
 extern emu::Coco3 g_machine;
@@ -46,6 +47,10 @@ void inputTask(void*);
 // and the key mapping mode (held keys stay as they were). Default right, Symbol.
 void inputSetMouseLeftJoystick(bool left);
 void inputSetKeyMapMode(emu::KeyMapMode mode);
+// inputTask's key bindings. Read and written from inputTask only (the menu runs there).
+emu::KeyRemap& inputRemap();
+// False for the keys the platform keeps: F3, F11, F12, both Shifts, Esc, Delete.
+bool inputBindable(uint16_t vk);
 #ifdef VGA_STATS
 void inputPrintStats();         // one line to Serial per call
 #endif

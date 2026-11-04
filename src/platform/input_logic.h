@@ -5,6 +5,9 @@
 // inputTask, the single writer of the key matrix and the joystick state.
 #pragma once
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include "emu/joystick.h"
 #include "emu/keymap.h"
 
@@ -27,6 +30,132 @@ inline uint16_t keyIdentity(const uint8_t scancode[8], uint16_t vk)
     if (scancode[i] == 0xF0) i++;
     return uint16_t(id | scancode[i]);
 }
+
+// Which physical key drives which CoCo key (the 31 remap targets of keymap.h), by key
+// identity as keyIdentity makes it. Id 0 means no key: keyIdentity can't return it for a
+// key that arrived, since a real scancode's last byte is never 0 (set 2 uses 0x00 only as
+// an error code, which FabGL drops) and an injected item has bit 15 set. The vk is kept
+// only to name the key on screen; the binding goes by id.
+class KeyRemap {
+public:
+    // True if the key may be bound. `reserved` is the platform's list of vkeys it keeps for
+    // itself (the hotkeys, both Shifts, Esc, Delete): they are platform numbers, and
+    // input_ps2.cpp owns the list, so this stays free of FabGL.
+    static bool bindable(uint16_t vk, const uint16_t* reserved, int n)
+    {
+        if (vk == 0) return false;
+        for (int i = 0; i < n; i++)
+            if (reserved[i] == vk) return false;
+        return true;
+    }
+
+    // One physical key drives one CoCo key: id is taken from any other slot. id 0 clears.
+    void set(int idx, uint16_t id, uint16_t vk)
+    {
+        if (idx < 0 || idx >= kRemapCount) return;
+        if (id == 0) {
+            clear(idx);
+            return;
+        }
+        for (int i = 0; i < kRemapCount; i++)
+            if (i != idx && slot_[i].id == id) slot_[i] = Slot{};
+        slot_[idx] = Slot{id, vk};
+    }
+    void clear(int idx)
+    {
+        if (idx >= 0 && idx < kRemapCount) slot_[idx] = Slot{};
+    }
+    void clearAll()
+    {
+        for (Slot& s : slot_) s = Slot{};
+    }
+    int find(uint16_t id) const
+    {
+        if (id == 0) return -1;
+        for (int i = 0; i < kRemapCount; i++)
+            if (slot_[i].id == id) return i;
+        return -1;
+    }
+    uint16_t id(int idx) const { return (idx >= 0 && idx < kRemapCount) ? slot_[idx].id : 0; }
+    uint16_t vk(int idx) const { return (idx >= 0 && idx < kRemapCount) ? slot_[idx].vk : 0; }
+
+    // "keyboard v1", "lang=<code>", then "map <idx> <id hex> <vk decimal>" per binding.
+    // False if buf is too small (what was written is then not a whole file).
+    bool serialize(char* buf, size_t n, const char* langCode) const
+    {
+        if (n == 0) return false;
+        int w = snprintf(buf, n, "keyboard v1\nlang=%s\n", langCode ? langCode : "");
+        if (w < 0 || size_t(w) >= n) return false;
+        size_t off = size_t(w);
+        for (int i = 0; i < kRemapCount; i++) {
+            if (slot_[i].id == 0) continue;
+            w = snprintf(buf + off, n - off, "map %d %x %u\n", i, unsigned(slot_[i].id), unsigned(slot_[i].vk));
+            if (w < 0 || size_t(w) >= n - off) return false;
+            off += size_t(w);
+        }
+        return true;
+    }
+
+    // Starts from clearAll(). Unknown, bad and out-of-range lines are skipped; false only
+    // when the "keyboard v1" header is missing. langOut gets the lang= value ("" if none).
+    bool parse(const char* text, char* langOut, size_t langN)
+    {
+        clearAll();
+        if (langOut && langN) langOut[0] = 0;
+        if (!text) return false;
+        bool header = false;
+        while (*text) {
+            const char* eol = strchr(text, '\n');
+            size_t len = eol ? size_t(eol - text) : strlen(text);
+            const char* next = eol ? eol + 1 : text + len;
+            if (len > 0 && text[len - 1] == '\r') len--;
+            char line[64];
+            if (len < sizeof line) {
+                memcpy(line, text, len);
+                line[len] = 0;
+                if (!header) {
+                    if (strcmp(line, "keyboard v1") != 0) return false;   // first line is the header
+                    header = true;
+                } else {
+                    parseLine(line, langOut, langN);
+                }
+            } else if (!header) {
+                return false;
+            }
+            text = next;
+        }
+        return header;
+    }
+
+private:
+    struct Slot { uint16_t id = 0; uint16_t vk = 0; };
+
+    void parseLine(const char* line, char* langOut, size_t langN)
+    {
+        if (strncmp(line, "lang=", 5) == 0) {
+            if (langOut && langN) {
+                strncpy(langOut, line + 5, langN - 1);
+                langOut[langN - 1] = 0;
+            }
+            return;
+        }
+        if (strncmp(line, "map ", 4) != 0) return;
+        char* end;
+        const char* p = line + 4;
+        long idx = strtol(p, &end, 10);
+        if (end == p) return;
+        p = end;
+        unsigned long id = strtoul(p, &end, 16);
+        if (end == p) return;
+        p = end;
+        unsigned long vk = strtoul(p, &end, 10);
+        if (end == p || *end != 0) return;
+        if (idx < 0 || idx >= kRemapCount || id == 0 || id > 0xFFFF || vk > 0xFFFF) return;
+        set(int(idx), uint16_t(id), uint16_t(vk));
+    }
+
+    Slot slot_[kRemapCount];
+};
 
 // The key a US layout's shifted symbol sits on. KeyMapper's positional mode remaps by
 // the unshifted key and FabGL names the shifted symbol.

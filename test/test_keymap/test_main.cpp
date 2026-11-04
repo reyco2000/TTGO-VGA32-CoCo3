@@ -1,6 +1,7 @@
 // license:BSD-3-Clause
 // copyright-holders:reyco
 #include <unity.h>
+#include <cstring>
 #include "emu/keymap.h"
 
 using namespace emu;
@@ -108,10 +109,11 @@ void test_release_all_after_menu() {
 }
 void test_shift_changes_between_press_and_release() {
   mp->keyDown(PcKey::LSHIFT, true);
-  mp->keyDown(PcKey::D2, true);
-  TEST_ASSERT_TRUE(down(CocoKey::K2)); TEST_ASSERT_TRUE(down(CocoKey::SHIFT));
+  // A letter, not a digit: digits now suppress shift in Symbol mode (see test_digits_*).
+  mp->keyDown(PcKey::B, true);
+  TEST_ASSERT_TRUE(down(CocoKey::B)); TEST_ASSERT_TRUE(down(CocoKey::SHIFT));
   mp->keyUp(PcKey::LSHIFT);
-  mp->keyUp(PcKey::D2);
+  mp->keyUp(PcKey::B);
   TEST_ASSERT_EQUAL(0, count());
   // reverse: press 2 unshifted, then shift, release 2 while shifted
   mp->keyDown(PcKey::D2, false);
@@ -206,6 +208,106 @@ void test_flag_shift_clears_when_keys_released() {
   TEST_ASSERT_EQUAL(0, count());
 }
 
+static PcKey remap(int i) { return PcKey(int(PcKey::Remap0) + i); }
+static int remapIndex(const char* label) {
+  for (int i = 0; i < kRemapCount; i++) if (!strcmp(remapLabel(i), label)) return i;
+  return -1;
+}
+static const char* describe(PcKey k, KeyMapMode m = KeyMapMode::Symbol) {
+  static char buf[40];
+  describeKey(k, m, buf, sizeof buf);
+  return buf;
+}
+void test_remap_labels() {
+  TEST_ASSERT_EQUAL(31, kRemapCount);
+  TEST_ASSERT_EQUAL_STRING("!", remapLabel(0));
+  TEST_ASSERT_EQUAL_STRING("/", remapLabel(21));
+  TEST_ASSERT_EQUAL_STRING("ARROW UP", remapLabel(22));
+  TEST_ASSERT_EQUAL_STRING("F2", remapLabel(30));
+  TEST_ASSERT_EQUAL_STRING("", remapLabel(31));
+  TEST_ASSERT_EQUAL_STRING("", remapLabel(-1));
+  TEST_ASSERT_TRUE(int(PcKey::Remap30) - int(PcKey::Remap0) + 1 == kRemapCount);
+  TEST_ASSERT_TRUE(int(PcKey::Remap30) < int(PcKey::Count));
+}
+void test_remap_force_sets_shift() {
+  mp->keyDown(remap(remapIndex("#")), false);
+  TEST_ASSERT_TRUE(down(CocoKey::K3)); TEST_ASSERT_TRUE(down(CocoKey::SHIFT));
+  mp->keyUp(remap(remapIndex("#")));
+  TEST_ASSERT_EQUAL(0, count());
+}
+void test_remap_suppress_clears_real_shift() {
+  mp->keyDown(PcKey::LSHIFT, true);
+  mp->keyDown(remap(remapIndex("-")), true);
+  TEST_ASSERT_TRUE(down(CocoKey::MINUS)); TEST_ASSERT_FALSE(down(CocoKey::SHIFT));
+  mp->keyUp(remap(remapIndex("-")));
+  TEST_ASSERT_TRUE(down(CocoKey::SHIFT));  // real shift is back
+}
+void test_remap_real_passes_shift_through() {
+  const PcKey up = remap(remapIndex("ARROW UP"));
+  mp->keyDown(up, false);
+  TEST_ASSERT_TRUE(down(CocoKey::UP)); TEST_ASSERT_FALSE(down(CocoKey::SHIFT));
+  mp->keyUp(up);
+  mp->keyDown(up, true);
+  TEST_ASSERT_TRUE(down(CocoKey::UP)); TEST_ASSERT_TRUE(down(CocoKey::SHIFT));
+}
+void test_remap_every_target_hits_its_cell() {
+  // Each target presses exactly one cell, plus SHIFT only for the Force ones.
+  for (int i = 0; i < kRemapCount; i++) {
+    km.clear();
+    mp->keyDown(remap(i), false);
+    const bool force = i <= 8 || i == 10 || i == 12 || i == 14 || i == 16 || i == 17 || i == 20;
+    TEST_ASSERT_EQUAL(force ? 2 : 1, count());
+    TEST_ASSERT_EQUAL(force, down(CocoKey::SHIFT));
+    mp->keyUp(remap(i));
+    TEST_ASSERT_EQUAL(0, count());
+  }
+}
+void test_digits_symbol_mode_are_unshifted() {
+  // An AZERTY layout makes digits with shift held: the CoCo still gets the bare digit.
+  mp->keyDown(PcKey::LSHIFT, true);
+  mp->keyDown(PcKey::D1, true);
+  TEST_ASSERT_TRUE(down(CocoKey::K1)); TEST_ASSERT_FALSE(down(CocoKey::SHIFT));
+  mp->keyUp(PcKey::D1);
+  TEST_ASSERT_TRUE(down(CocoKey::SHIFT));
+}
+void test_digits_positional_mode_are_shifted() {
+  mp->setMode(KeyMapMode::Positional);
+  mp->keyDown(PcKey::LSHIFT, true);
+  mp->keyDown(PcKey::D1, true);
+  TEST_ASSERT_TRUE(down(CocoKey::K1)); TEST_ASSERT_TRUE(down(CocoKey::SHIFT));
+}
+void test_digits_us_unchanged() {
+  mp->keyDown(PcKey::D5, false);
+  TEST_ASSERT_TRUE(down(CocoKey::K5)); TEST_ASSERT_FALSE(down(CocoKey::SHIFT));
+}
+void test_describe_prefers_the_remap_label() {
+  TEST_ASSERT_EQUAL_STRING("#", describe(PcKey::HASH));
+  TEST_ASSERT_EQUAL_STRING("*", describe(PcKey::ASTERISK));
+  TEST_ASSERT_EQUAL_STRING(":", describe(PcKey::COLON));
+  TEST_ASSERT_EQUAL_STRING("@", describe(PcKey::AT));
+}
+void test_describe_matrix_names() {
+  TEST_ASSERT_EQUAL_STRING("A", describe(PcKey::A));
+  TEST_ASSERT_EQUAL_STRING("3", describe(PcKey::D3));
+  TEST_ASSERT_EQUAL_STRING("BREAK", describe(PcKey::ESC));
+  TEST_ASSERT_EQUAL_STRING("ENTER", describe(PcKey::ENTER));
+  TEST_ASSERT_EQUAL_STRING("UP", describe(PcKey::UP));
+  // Positional: the digit row keeps the real shift, and ' is the 7 key.
+  TEST_ASSERT_EQUAL_STRING("3", describe(PcKey::D3, KeyMapMode::Positional));
+  TEST_ASSERT_EQUAL_STRING("7", describe(PcKey::QUOTE, KeyMapMode::Positional));
+}
+void test_describe_custom_and_nothing() {
+  TEST_ASSERT_EQUAL_STRING("# (custom)", describe(remap(remapIndex("#"))));
+  TEST_ASSERT_EQUAL_STRING("F1 (custom)", describe(remap(29)));
+  TEST_ASSERT_EQUAL_STRING("(nothing)", describe(PcKey::CARET));
+  TEST_ASSERT_EQUAL_STRING("(nothing)", describe(PcKey::F3));
+}
+void test_describe_small_buffer() {
+  char b[4];
+  describeKey(PcKey::ESC, KeyMapMode::Symbol, b, sizeof b);
+  TEST_ASSERT_EQUAL_STRING("BRE", b);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_letter_A);
@@ -229,5 +331,17 @@ int main(int, char**) {
   RUN_TEST(test_write_order_press_at_with_shift);
   RUN_TEST(test_write_order_release_at_with_shift);
   RUN_TEST(test_flag_shift_clears_when_keys_released);
+  RUN_TEST(test_remap_labels);
+  RUN_TEST(test_remap_force_sets_shift);
+  RUN_TEST(test_remap_suppress_clears_real_shift);
+  RUN_TEST(test_remap_real_passes_shift_through);
+  RUN_TEST(test_remap_every_target_hits_its_cell);
+  RUN_TEST(test_digits_symbol_mode_are_unshifted);
+  RUN_TEST(test_digits_positional_mode_are_shifted);
+  RUN_TEST(test_digits_us_unchanged);
+  RUN_TEST(test_describe_prefers_the_remap_label);
+  RUN_TEST(test_describe_matrix_names);
+  RUN_TEST(test_describe_custom_and_nothing);
+  RUN_TEST(test_describe_small_buffer);
   return UNITY_END();
 }
