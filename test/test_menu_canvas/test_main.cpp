@@ -1,15 +1,19 @@
 // license:BSD-3-Clause
 // copyright-holders:reyco
 // The F3 menu's canvas: where its pixels land in the overlay buffer, clipping, the
-// shapes, text placement and the RGB565 colour mapping.
+// shapes, text placement, the RGB565 -> menu palette mapping, and the VGA side's
+// expansion of the 4-bit buffer into device pixels.
 #include <unity.h>
+#include <cstdio>
 #include <cstring>
 #include "platform/menu_canvas.h"
 
-static constexpr int W = 640, H = 240;
-static constexpr uint8_t kUntouched = 0xFF;     // never a raw pixel of the identity LUT
-static uint8_t g_fb[W * H];
-static uint8_t g_raw[64];
+static constexpr int W = 640, H = 240, RB = W / 2;
+// The buffer starts all 0xFF: every pixel index 15, a spare entry the canvas never draws.
+static constexpr uint8_t kUntouched = 0xFF;
+static constexpr uint8_t kSpare = 15;
+static_assert(kSpare >= kMenuColours, "a spare entry");
+alignas(4) static uint8_t g_fb[RB * H];
 
 // Test fonts: 'A' is a 4x3 box outline, '#' all on, everything else all off.
 static uint8_t g_font4x3[256 * 3];
@@ -20,24 +24,30 @@ static const MenuFont kFont6x5{6, 5, g_font4x3};    // only width and height mat
 
 static MenuCanvas makeCanvas()
 {
-    MenuCanvas c(g_fb, g_raw);
+    MenuCanvas c(g_fb);
     c.setFonts(&kFont6x5, &kFont4x3, &kFont10x2);
     return c;
 }
 
-static uint8_t at(int x, int y) { return g_fb[y * W + (x ^ 2)]; }
+static uint8_t index(int x, int y) { return menuPixel(g_fb, W, x, y); }
+// The RRGGBB colour of a pixel, or kUntouched.
+static uint8_t at(int x, int y)
+{
+    const uint8_t i = index(x, y);
+    return i == kSpare ? kUntouched : kMenuPalette[i];
+}
 
 static int countSet()
 {
     int n = 0;
-    for (int i = 0; i < W * H; i++) n += g_fb[i] != kUntouched;
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) n += index(x, y) != kSpare;
     return n;
 }
 
 void setUp()
 {
     memset(g_fb, kUntouched, sizeof g_fb);
-    for (int i = 0; i < 64; i++) g_raw[i] = uint8_t(i);
     memset(g_font4x3, 0, sizeof g_font4x3);
     const uint8_t a[3] = {0xF0, 0x90, 0xF0};
     memcpy(&g_font4x3['A' * 3], a, 3);
@@ -66,25 +76,118 @@ static void test_rgb565_svw_colours()
     static_assert(rgb565to222(0xF800) == 0x30 && rgb565to222(0x001F) == 0x03, "constexpr");
 }
 
-static void test_raw_lut_used()
+// Every colour menu_draw.h uses is a palette entry of its own.
+static void test_palette_holds_the_svw_colours()
 {
-    for (int i = 0; i < 64; i++) g_raw[i] = uint8_t(0x80 | i);
-    MenuCanvas c = makeCanvas();
-    c.drawPixel(0, 0, 0x07E0);
-    TEST_ASSERT_EQUAL_HEX8(0x8C, at(0, 0));
+    const uint16_t svw[] = {0x0000, 0x07E0, 0x02A0, 0x0015, 0xFFFF, 0xAD55, 0x52AA, 0xFAAA, 0xFD40, 0x0540, 0x054A, 0xAAB5};
+    static_assert(sizeof svw / sizeof svw[0] == kMenuColours, "one entry each");
+    bool used[kMenuPaletteSize] = {};
+    for (uint16_t c : svw) {
+        const uint8_t i = menuColourIndex(rgb565to222(c));
+        TEST_ASSERT_TRUE(i < kMenuColours);
+        TEST_ASSERT_EQUAL_HEX8(rgb565to222(c), kMenuPalette[i]);
+        TEST_ASSERT_FALSE(used[i]);
+        used[i] = true;
+    }
+    TEST_ASSERT_EQUAL_HEX8(0x00, kMenuPalette[0]);   // a zeroed buffer is black
+    static_assert(menuColourIndex(0x0C) == 1, "constexpr");
 }
 
-static void test_pixel_at_x_xor_2()
+// A colour not in the palette: its nearest entry, never a spare one.
+static void test_unknown_colour_is_the_nearest_entry()
+{
+    TEST_ASSERT_EQUAL_HEX8(0x35, kMenuPalette[menuColourIndex(rgb565to222(0xF800))]);  // red 0x30 -> SVW_RED
+    TEST_ASSERT_EQUAL_HEX8(0x02, kMenuPalette[menuColourIndex(rgb565to222(0x001F))]);  // blue 0x03 -> SVW_DKBLUE
+    TEST_ASSERT_EQUAL_HEX8(0x3F, kMenuPalette[menuColourIndex(0x2F)]);                 // 0x2F -> white
+    for (int rgb = 0; rgb < 64; rgb++) {
+        const uint8_t i = menuColourIndex(uint8_t(rgb));
+        TEST_ASSERT_TRUE(i < kMenuColours);
+        const auto dist = [rgb](uint8_t q) {
+            const int dr = ((q >> 4) & 3) - ((rgb >> 4) & 3), dg = ((q >> 2) & 3) - ((rgb >> 2) & 3), db = (q & 3) - (rgb & 3);
+            return dr * dr + dg * dg + db * db;
+        };
+        for (int j = 0; j < kMenuColours; j++) TEST_ASSERT_TRUE(dist(kMenuPalette[i]) <= dist(kMenuPalette[j]));
+    }
+    MenuCanvas c = makeCanvas();
+    c.drawPixel(3, 3, 0xF800);
+    TEST_ASSERT_EQUAL_HEX8(0x35, at(3, 3));
+}
+
+static void test_nibble_and_byte_order()
 {
     MenuCanvas c = makeCanvas();
-    // Distinct colours: the blue field's top 2 bits are x.
-    for (int x = 0; x < 4; x++) c.drawPixel(x, 7, uint16_t((x << 3) & 0x1F));
-    TEST_ASSERT_EQUAL_HEX8(0, g_fb[7 * W + 2]);
-    TEST_ASSERT_EQUAL_HEX8(1, g_fb[7 * W + 3]);
-    TEST_ASSERT_EQUAL_HEX8(2, g_fb[7 * W + 0]);
-    TEST_ASSERT_EQUAL_HEX8(3, g_fb[7 * W + 1]);
-    c.drawPixel(639, 239, 0xFFFF);
-    TEST_ASSERT_EQUAL_HEX8(0x3F, g_fb[239 * W + 637]);
+    // Pixels 0..7 of line 7 in palette entries 1..8 (SVW green, dim, dkblue, white, gray,
+    // dkgray, red, orange).
+    const uint16_t col[8] = {0x07E0, 0x02A0, 0x0015, 0xFFFF, 0xAD55, 0x52AA, 0xFAAA, 0xFD40};
+    for (int x = 0; x < 8; x++) c.drawPixel(x, 7, col[x]);
+    // Pair k at byte k ^ 1, the even pixel in the low nibble.
+    TEST_ASSERT_EQUAL_HEX8(0x43, g_fb[7 * RB + 0]);  // pixels 2, 3
+    TEST_ASSERT_EQUAL_HEX8(0x21, g_fb[7 * RB + 1]);  // pixels 0, 1
+    TEST_ASSERT_EQUAL_HEX8(0x87, g_fb[7 * RB + 2]);  // pixels 6, 7
+    TEST_ASSERT_EQUAL_HEX8(0x65, g_fb[7 * RB + 3]);  // pixels 4, 5
+    TEST_ASSERT_EQUAL_HEX8(kUntouched, g_fb[7 * RB + 4]);
+    TEST_ASSERT_EQUAL_HEX8(kUntouched, g_fb[6 * RB + 1]);
+    c.drawPixel(639, 239, 0xFFFF);                  // pair 319 at byte 318, high nibble
+    TEST_ASSERT_EQUAL_HEX8(0x4F, g_fb[239 * RB + 318]);
+    TEST_ASSERT_EQUAL_HEX8(0x3F, at(639, 239));
+}
+
+// A fill from an odd x to an even one leaves the other halves of its end bytes alone.
+static void test_fill_odd_ends_keep_neighbours()
+{
+    MenuCanvas c = makeCanvas();
+    c.fillRect(3, 5, 4, 2, 0xFFFF);                 // 3..6
+    TEST_ASSERT_EQUAL(8, countSet());
+    for (int y = 5; y < 7; y++) {
+        TEST_ASSERT_EQUAL_HEX8(kUntouched, at(2, y));
+        for (int x = 3; x <= 6; x++) TEST_ASSERT_EQUAL_HEX8(0x3F, at(x, y));
+        TEST_ASSERT_EQUAL_HEX8(kUntouched, at(7, y));
+    }
+    c.fillRect(2, 5, 1, 1, 0x0015);                 // one even pixel
+    c.fillRect(7, 5, 1, 1, 0x07E0);                 // one odd pixel
+    TEST_ASSERT_EQUAL_HEX8(0x02, at(2, 5));
+    TEST_ASSERT_EQUAL_HEX8(0x3F, at(3, 5));
+    TEST_ASSERT_EQUAL_HEX8(0x3F, at(6, 5));
+    TEST_ASSERT_EQUAL_HEX8(0x0C, at(7, 5));
+    TEST_ASSERT_EQUAL(10, countSet());
+}
+
+// The VGA side: each byte to two device pixels, and a whole line to the layout the
+// 8-bit buffer had (the device pixel of x at byte x ^ 2).
+static void test_expand_line_matches_the_8bit_layout()
+{
+    uint8_t raw[64];
+    for (int i = 0; i < 64; i++) raw[i] = uint8_t(0xC0 ^ (i * 7));     // distinct, not the identity
+    uint16_t lut[256];
+    menuBuildPairLut(lut, raw);
+    TEST_ASSERT_EQUAL_HEX16(uint16_t(raw[0x0C] | (raw[0x3F] << 8)), lut[0x41]);  // green, then white
+
+    MenuCanvas c = makeCanvas();
+    c.fillScreen(0x0000);
+    const uint16_t col[] = {0x07E0, 0x02A0, 0x0015, 0xFFFF, 0xAD55, 0x52AA, 0xFAAA, 0xFD40, 0x0540, 0x054A, 0xAAB5};
+    for (int i = 0; i < 40; i++) c.fillRect(i * 13 % W, i * 7 % H, 3 + i % 29, 2 + i % 11, col[i % 11]);
+    for (int x = 0; x < W; x++) c.drawPixel(x, 100, col[x % 11]);
+    c.setTextFont(1);
+    c.setTextColor(0xFFFF, 0x0015);
+    c.drawString("A#A#", 101, 50);
+    c.drawLine(0, 0, 639, 239, 0xFAAA);
+
+    alignas(4) uint8_t out[W];
+    for (int y = 0; y < H; y++) {
+        memset(out, 0xEE, sizeof out);
+        menuExpandLine(reinterpret_cast<const uint32_t*>(g_fb + y * RB), reinterpret_cast<uint32_t*>(out), lut, W / 8);
+        for (int x = 0; x < W; x++) {
+            if (out[x ^ 2] != raw[at(x, y)]) {
+                char msg[64];
+                snprintf(msg, sizeof msg, "pixel (%d, %d)", x, y);
+                TEST_FAIL_MESSAGE(msg);
+            }
+        }
+    }
+    // Known pixels, from their RGB565 colours as the 8-bit buffer held them.
+    memset(out, 0, sizeof out);
+    menuExpandLine(reinterpret_cast<const uint32_t*>(g_fb + 100 * RB), reinterpret_cast<uint32_t*>(out), lut, W / 8);
+    for (int x = 0; x < 11; x++) TEST_ASSERT_EQUAL_HEX8(raw[rgb565to222(col[x])], out[x ^ 2]);
 }
 
 static void test_clip_pixels_and_lines()
@@ -151,7 +254,8 @@ static void test_fill_screen()
 {
     MenuCanvas c = makeCanvas();
     c.fillScreen(0x0015);
-    for (int i = 0; i < W * H; i++) TEST_ASSERT_EQUAL_HEX8(0x02, g_fb[i]);
+    for (int i = 0; i < RB * H; i++) TEST_ASSERT_EQUAL_HEX8(0x33, g_fb[i]);     // dark blue, entry 3, both halves
+    TEST_ASSERT_EQUAL_HEX8(0x02, at(W - 1, H - 1));
 }
 
 static void test_draw_rect_outline()
@@ -302,8 +406,11 @@ int main(int, char**)
 {
     UNITY_BEGIN();
     RUN_TEST(test_rgb565_svw_colours);
-    RUN_TEST(test_raw_lut_used);
-    RUN_TEST(test_pixel_at_x_xor_2);
+    RUN_TEST(test_palette_holds_the_svw_colours);
+    RUN_TEST(test_unknown_colour_is_the_nearest_entry);
+    RUN_TEST(test_nibble_and_byte_order);
+    RUN_TEST(test_fill_odd_ends_keep_neighbours);
+    RUN_TEST(test_expand_line_matches_the_8bit_layout);
     RUN_TEST(test_clip_pixels_and_lines);
     RUN_TEST(test_clip_fill_rect_all_edges);
     RUN_TEST(test_fill_rect_and_hline);

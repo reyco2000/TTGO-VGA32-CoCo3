@@ -7,9 +7,15 @@
 
 #define FIRMWARE_VERSION "0.1.0"
 
+// Board only (build_date.cpp): the date the firmware was built, in __DATE__'s form. That
+// file alone is compiled again whenever the date changes (extra_script_build_date.py),
+// so an incremental build carries the day it was built, not the day some file last was.
+const char* firmwareBuildDateRaw();
+
 // "dd.mm.yyyy" from a date in __DATE__'s form, "Mmm dd yyyy" (the day space-padded),
-// into out[11]. A date not in that form gives "??.??.????".
-inline void firmwareBuildDate(char out[11], const char* date = __DATE__)
+// into out[11]. A date not in that form, or null, gives "??.??.????". No default: a
+// __DATE__ here would be the date of whichever file included this.
+inline void firmwareBuildDate(char out[11], const char* date)
 {
     static const char kMonths[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
     strcpy(out, "??.??.????");

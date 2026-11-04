@@ -15,6 +15,7 @@
 #include "emu/font_gime.h"
 #include "emu/palette.h"
 #include "emu/render.h"
+#include "platform/menu_canvas.h"
 #include "platform/platform.h"
 #ifdef VGA_STATS
 #include "soc/i2s_struct.h"
@@ -42,13 +43,19 @@ std::atomic<const uint8_t*> s_overlay{nullptr};
 // Set before s_overlay is: every cell is non-zero, so the overlay covers its lines and
 // the picture under them need not be rendered.
 std::atomic<bool> s_overlayOpaque{false};
-// The pixel overlay (the F3 menu): kWidth * kVisibleRows device pixels in PSRAM, each
-// pixel x of a line at index x ^ 2, the order the I2S FIFO takes them in. When set it
-// is the whole picture.
+// The pixel overlay (the F3 menu): kWidth * kVisibleRows pixels of 4 bits, menu palette
+// indices, in PSRAM, laid out as menu_canvas.h says. When set it is the whole picture.
+// Half the bytes of one device pixel each: PSRAM reads (cache misses, the buffer being
+// bigger than the cache) were most of the copy's cost.
 constexpr int kVisibleRows = kHeight / 2;
+constexpr int kPixelRowBytes = menuRowBytes(kWidth);
 static_assert(kVgaPixelWidth == kWidth && kVgaPixelHeight == kVisibleRows, "pixel overlay size");
+static_assert(kVgaPixelRowBytes == kPixelRowBytes && kWidth % 8 == 0, "pixel overlay layout");
 std::atomic<const uint8_t*> s_pixelOverlay{nullptr};
 uint8_t* s_pixelBuffer;
+// Each byte of the overlay (two pixels) to its two device pixels in output order, from
+// vgaBegin. Internal RAM, as s_lut64: the interrupt reads it.
+uint16_t s_menuPairLut[256];
 
 #ifdef VIDEO_PER_FRAME_STATE
 LineState s_line0;          // the frame's mode and palette
@@ -130,14 +137,14 @@ IRAM_ATTR void noteLine(int line, uint32_t cycles)
 // One CoCo line to the buffer its two VGA lines share.
 IRAM_ATTR void drawLine(const LineState* frame, int line, uint8_t* dest)
 {
-    // One load per line. The pixel overlay is already in device order: copied straight
-    // across, with no render, no cells and no reads of video RAM.
+    // One load per line. The pixel overlay is already in output order: each word of 8
+    // pixels goes through the pair LUT into two output words, with no render, no cells
+    // and no reads of video RAM.
     const uint8_t* fb = s_pixelOverlay.load(std::memory_order_acquire);
     if (fb) {
         if (unsigned(line) >= unsigned(kVisibleRows)) return;
-        const uint32_t* src = reinterpret_cast<const uint32_t*>(fb + line * kWidth);
-        uint32_t* dst = reinterpret_cast<uint32_t*>(dest);
-        for (int i = 0; i < kWidth / 4; i++) dst[i] = src[i];
+        menuExpandLine(reinterpret_cast<const uint32_t*>(fb + line * kPixelRowBytes), reinterpret_cast<uint32_t*>(dest),
+                       s_menuPairLut, kWidth / 8);
         return;
     }
 
@@ -246,6 +253,7 @@ void vgaBegin()
         s_raw[rgb] = s_vga->createRawPixel(RGB222((rgb >> 4) & 3, (rgb >> 2) & 3, rgb & 3));
     s_overlayFg = s_raw[kOverlayFg] * 0x01010101u;
     s_overlayBg = s_raw[kOverlayBg] * 0x01010101u;
+    menuBuildPairLut(s_menuPairLut, s_raw);
     for (unsigned v = 0; v < 4; v++) s_overlayMask[v] = ((v & 2) ? 0x0000FFFFu : 0) | ((v & 1) ? 0xFFFF0000u : 0);
     vgaSetMonitor(MonitorType::RGB);    // after renderInit, which puts the renderer's own back
     setArtifactMode(0);                 // no artifact colours on an RGB monitor: the menu's default
@@ -262,8 +270,9 @@ void vgaBegin()
     }
 
     // Allocated once and never freed: the interrupt may read it at any time once set.
-    s_pixelBuffer = static_cast<uint8_t*>(ps_malloc(size_t(kWidth) * kVisibleRows));
-    if (s_pixelBuffer) memset(s_pixelBuffer, s_raw[0], size_t(kWidth) * kVisibleRows);
+    // Zero is the menu palette's black.
+    s_pixelBuffer = static_cast<uint8_t*>(ps_malloc(size_t(kPixelRowBytes) * kVisibleRows));
+    if (s_pixelBuffer) memset(s_pixelBuffer, 0, size_t(kPixelRowBytes) * kVisibleRows);
 
     s_vga->run();
 
@@ -286,11 +295,6 @@ void vgaSetPixelOverlay(const uint8_t* fb, bool on)
 uint8_t* vgaPixelBuffer()
 {
     return s_pixelBuffer;
-}
-
-const uint8_t* vgaRawPalette()
-{
-    return s_raw;
 }
 
 #ifdef VGA_STATS

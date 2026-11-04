@@ -39,7 +39,7 @@ constexpr int kBlankTracks = 35, kBlankSides = 1;
 // The pixel overlay's buffer (PSRAM, vgaPixelBuffer) and the canvas on it, set up at the
 // first open. Painted while it is on screen: a change can only tear for a frame.
 uint8_t* s_pixels;
-MenuCanvas s_canvas{nullptr, nullptr};
+MenuCanvas s_canvas{nullptr};
 MenuModel s_model;
 bool s_active;
 uint32_t s_openedAt;
@@ -215,7 +215,7 @@ void menuOpen()
             Serial.println("menu: no pixel overlay buffer (PSRAM allocation failed), menu not opened");
             return;
         }
-        s_canvas = MenuCanvas(s_pixels, vgaRawPalette());
+        s_canvas = MenuCanvas(s_pixels);
         const MenuFont* fonts = menuBoardFonts();
         s_canvas.setFonts(&fonts[0], &fonts[1], &fonts[2]);
     }
@@ -229,6 +229,7 @@ void menuOpen()
     s_model.setRam2M(g_ramBlocks.load(std::memory_order_relaxed) == kMaxBlockCount);
     s_model.setCpu6309(g_cpuModel.load(std::memory_order_relaxed) == CpuModel::HD6309);
     s_model.setAboutStats(heap_caps_get_free_size(kListCaps), ESP.getFreePsram());
+    s_model.setBuildDate(firmwareBuildDateRaw());
     s_model.reopen();
     show();     // the whole screen, before it goes up
     vgaSetPixelOverlay(s_pixels, true);

@@ -25,9 +25,10 @@ alignas(4) static uint8_t g_block[16 * 1024];   // what menu.cpp gets from inter
 // --- the canvas -----------------------------------------------------------------
 
 static constexpr int W = 640, H = 240;
-static constexpr uint8_t kUntouched = 0xFF;     // never a raw pixel of the identity LUT
-static uint8_t g_fb[W * H], g_before[W * H];
-static uint8_t g_raw[64];
+// The buffer starts all 0xFF: every pixel index 15, a spare entry the canvas never draws.
+static constexpr uint8_t kUntouched = 0xFF;
+static_assert(15 >= kMenuColours, "a spare entry");
+alignas(4) static uint8_t g_fb[W / 2 * H], g_before[W / 2 * H];
 // The board's font sizes (FabGL 6x8, 8x8, 8x14); every glyph a pattern, so text paints.
 static uint8_t g_glyphs[256 * 14];
 static const MenuFont kFonts[3] = {{6, 8, g_glyphs}, {8, 8, g_glyphs}, {8, 14, g_glyphs}};
@@ -38,21 +39,30 @@ struct Text {
     uint16_t fg, bg;
 };
 
-// MenuCanvas, keeping a note of every string drawn.
+// Colours drawn with that are not an entry of the menu palette (and so would be drawn
+// as the nearest one).
+static int g_offPalette;
+static uint16_t onPalette(uint16_t c)
+{
+    if (kMenuPalette[menuColourIndex(rgb565to222(c))] != rgb565to222(c)) g_offPalette++;
+    return c;
+}
+
+// MenuCanvas, keeping a note of every string drawn and checking every colour.
 struct RecCanvas {
-    MenuCanvas c{g_fb, g_raw};
+    MenuCanvas c{g_fb};
     std::vector<Text> texts;
     RecCanvas() { c.setFonts(&kFonts[0], &kFonts[1], &kFonts[2]); }
-    void fillScreen(uint16_t col) { c.fillScreen(col); }
-    void drawPixel(int32_t x, int32_t y, uint16_t col) { c.drawPixel(x, y, col); }
-    void fillRect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t col) { c.fillRect(x, y, w, h, col); }
-    void drawRect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t col) { c.drawRect(x, y, w, h, col); }
-    void drawFastHLine(int32_t x, int32_t y, int32_t w, uint16_t col) { c.drawFastHLine(x, y, w, col); }
-    void drawFastVLine(int32_t x, int32_t y, int32_t h, uint16_t col) { c.drawFastVLine(x, y, h, col); }
-    void drawLine(int32_t a, int32_t b, int32_t d, int32_t e, uint16_t col) { c.drawLine(a, b, d, e, col); }
-    void fillEllipse(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t col) { c.fillEllipse(x, y, w, h, col); }
+    void fillScreen(uint16_t col) { c.fillScreen(onPalette(col)); }
+    void drawPixel(int32_t x, int32_t y, uint16_t col) { c.drawPixel(x, y, onPalette(col)); }
+    void fillRect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t col) { c.fillRect(x, y, w, h, onPalette(col)); }
+    void drawRect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t col) { c.drawRect(x, y, w, h, onPalette(col)); }
+    void drawFastHLine(int32_t x, int32_t y, int32_t w, uint16_t col) { c.drawFastHLine(x, y, w, onPalette(col)); }
+    void drawFastVLine(int32_t x, int32_t y, int32_t h, uint16_t col) { c.drawFastVLine(x, y, h, onPalette(col)); }
+    void drawLine(int32_t a, int32_t b, int32_t d, int32_t e, uint16_t col) { c.drawLine(a, b, d, e, onPalette(col)); }
+    void fillEllipse(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t col) { c.fillEllipse(x, y, w, h, onPalette(col)); }
     void setTextFont(uint8_t f) { c.setTextFont(f); }
-    void setTextColor(uint16_t fg, uint16_t bg) { c.setTextColor(fg, bg); }
+    void setTextColor(uint16_t fg, uint16_t bg) { c.setTextColor(onPalette(fg), onPalette(bg)); }
     void setTextDatum(uint8_t d) { c.setTextDatum(d); }
     int16_t textWidth(const char* s) const { return c.textWidth(s); }
     int16_t fontHeight() const { return c.fontHeight(); }
@@ -64,8 +74,14 @@ struct RecCanvas {
 };
 static RecCanvas g_canvas;
 
-static uint8_t px(int x, int y) { return g_fb[y * W + (x ^ 2)]; }
-static uint8_t raw(uint16_t c) { return g_raw[rgb565to222(c)]; }
+// The RRGGBB colour of a pixel, or kUntouched.
+static uint8_t colourOf(const uint8_t* fb, int x, int y)
+{
+    const uint8_t i = menuPixel(fb, W, x, y);
+    return i == 15 ? kUntouched : kMenuPalette[i];
+}
+static uint8_t px(int x, int y) { return colourOf(g_fb, x, y); }
+static uint8_t raw(uint16_t c) { return rgb565to222(c); }
 
 // The whole screen, as on a change of screen, with only what it drew in the notes.
 static void render(MenuModel& m)
@@ -143,7 +159,6 @@ void setUp()
     mkdir(g_a, 0700);
     mkdir(g_b, 0700);
     memset(g_fb, kUntouched, sizeof g_fb);
-    for (int i = 0; i < 64; i++) g_raw[i] = uint8_t(i);
     for (size_t i = 0; i < sizeof g_glyphs; i++) g_glyphs[i] = uint8_t(0x5A ^ i);
     g_canvas.texts.clear();
 }
@@ -1439,6 +1454,7 @@ static void assertOnlyInsideTheBox(const char* what)
 }
 void test_every_screen_and_popup_paints_inside_the_box()
 {
+    g_offPalette = 0;
     for (int s = 0; s < 10; s++) {
         memset(g_fb, kUntouched, sizeof g_fb);
         MenuModel m;
@@ -1476,6 +1492,7 @@ void test_every_screen_and_popup_paints_inside_the_box()
         TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + 1, SVW_BOX_Y));
         TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + SVW_BOX_W - 1, SVW_BOX_Y + SVW_BOX_H - 2));
     }
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour outside the menu palette");
 }
 
 // Every pixel that differs from g_before lies in one of the rectangles {x, y, w, h}.
@@ -1484,9 +1501,9 @@ static void assertChangesOnlyIn(std::initializer_list<std::array<int, 4>> rects,
     int changed = 0;
     for (int y = 0; y < H; y++)
         for (int x = 0; x < W; x++) {
-            if (g_fb[y * W + x] == g_before[y * W + x]) continue;
+            if (colourOf(g_fb, x, y) == colourOf(g_before, x, y)) continue;
             changed++;
-            const int sx = x ^ 2;       // the buffer index's pixel
+            const int sx = x;
             bool in = false;
             for (const auto& r : rects) in = in || (sx >= r[0] && sx < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]);
             if (!in) {
@@ -1614,6 +1631,7 @@ void test_about_shows_the_credits_and_the_version_badge()
 {
     MenuModel m;
     m.setAboutStats(123 * 1024 + 5, 3000 * 1024);
+    m.setBuildDate("Nov  4 2026");
     openTile(m, MenuTile::About);
     render(m);
     TEST_ASSERT_TRUE(shown("Tandy Color Computer 3 Emulator"));
@@ -1624,7 +1642,7 @@ void test_about_shows_the_credits_and_the_version_badge()
     TEST_ASSERT_TRUE(shown("Heap:123K  PSRAM:3000K"));
     TEST_ASSERT_TRUE(shown("ESC Back   F3 Exit"));
     char date[11], want[48];
-    firmwareBuildDate(date);
+    firmwareBuildDate(date, "Nov  4 2026");
     snprintf(want, sizeof want, "v0.1.0  Build %s", date);
     const Text* ver = find(want);
     TEST_ASSERT_NOT_NULL(ver);
@@ -1655,10 +1673,13 @@ void test_build_date_reads_as_dd_mm_yyyy()
     TEST_ASSERT_EQUAL_STRING("25.12.1999", d);
     firmwareBuildDate(d, "Foo 1 2026");
     TEST_ASSERT_EQUAL_STRING("??.??.????", d);
-    firmwareBuildDate(d);           // this build's
+    firmwareBuildDate(d, nullptr);
+    TEST_ASSERT_EQUAL_STRING("??.??.????", d);
+    firmwareBuildDate(d, __DATE__);   // this file's compile date: a real one parses
     TEST_ASSERT_EQUAL_size_t(10, strlen(d));
     TEST_ASSERT_EQUAL_CHAR('.', d[2]);
     TEST_ASSERT_EQUAL_CHAR('.', d[5]);
+    TEST_ASSERT_TRUE(d[0] != '?');
     TEST_ASSERT_EQUAL_STRING("0.1.0", FIRMWARE_VERSION);
 }
 

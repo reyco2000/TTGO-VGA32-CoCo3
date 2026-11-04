@@ -328,11 +328,27 @@ closing was 9611 us (WIDTH 80) and 9590 us (HSCREEN 2), so **closing makes no ca
 burst**: `emuTask` restarts its schedule on resume and nothing is owed. HSCREEN 2's 14456.9 in the 8 s
 window is one printed window's edge over 7.3 s (one window read 15562), not a rate.
 
-Since Task 31 the F3 menu is the pixel overlay (640x240 device bytes in PSRAM, painted by
-`MenuCanvas`): while it is open `drawLine` copies those lines across and does no render, no
+Since Task 31 the F3 menu is the pixel overlay (640x240 pixels in PSRAM, painted by
+`MenuCanvas`): while it is open `drawLine` writes those lines out and does no render, no
 cell overlay and no video RAM reads. Before that (Task 29) the menu covered every cell and
 `drawLine` skipped `renderLine` under it; the perf overlay has empty cells, so it still renders
-the picture. The figures below were taken before either skip, with the old 40x20 cell menu. The whole-screen overlay adds about 4000 cycles to the callback and 12 points of core 0,
+the picture.
+
+On the board (VGA_STATS c00c3d2, 171 one-second windows with the menu open) the Task 31
+copy, 640 device bytes a line, cost about 10.9k cycles by the end of a callback's first line and 18-20k by
+the end of its second; maxCallback was mostly 18-28k, 12 windows went over 28000 with a peak of
+30408, and there were 6 late lines and 14 overruns in all, none of them visible. The cost was
+PSRAM cache misses: 1280 bytes, 40 cache lines, per callback, from a buffer far bigger than
+the cache. Since Task 32 the buffer holds 4 bits a pixel, indices of a 16-entry menu palette
+(the menu uses 12 colours), 320 bytes a line and 76.8 KB in all: half the reads. `drawLine`
+reads a 32-bit word of 8 pixels and writes two output words through a 256-entry table of
+half-words in internal RAM, one per byte (two pixels, already in the FIFO's order): 80
+iterations of 24 instructions a line, with no calls. The estimate is 6-7k cycles a line: 10
+cache misses at 400-490 cycles each (the old figures less their copy loop, over 20 misses a
+line) and about 2.2k for the loop, so about 12.5-14.5k a callback against the old 18-20k; the
+board measures it.
+
+The figures below were taken before either skip, with the old 40x20 cell menu. The whole-screen overlay adds about 4000 cycles to the callback and 12 points of core 0,
 because every line now also draws 40 cells over the picture it has rendered. 25360 is
 inside the last clean point of 28000. The core 0 load falls back on closing.
 

@@ -155,19 +155,17 @@ void vgaBegin();
 // opaque: no cell is 0, so the overlay draws every pixel of its lines and the picture
 // under it is not rendered at all. Leave it false when any cell can be 0.
 void vgaSetOverlay(const uint8_t* rows, bool on, bool opaque = false);
-// The pixel overlay: kVgaPixelWidth x kVgaPixelHeight device pixels, one byte each
-// (vgaRawPalette()[RRGGBB], sync bits included), line y at fb + y * kVgaPixelWidth and
-// pixel x of it at index x ^ 2. While on it is the whole picture: no render, and the
-// cell overlay is not drawn. fb is read during the VGA interrupt until it is off, so it
-// must stay allocated; drawing into it while on can only tear. src/platform/menu_canvas.h
-// draws into it.
-constexpr int kVgaPixelWidth = 640, kVgaPixelHeight = 240;
+// The pixel overlay: kVgaPixelWidth x kVgaPixelHeight pixels of 4 bits, each an index of
+// the menu palette (kMenuPalette), line y at fb + y * kVgaPixelRowBytes; the order of
+// the pixels in a line is menu_canvas.h's. While on it is the whole picture: no render,
+// and the cell overlay is not drawn. fb is read during the VGA interrupt until it is
+// off, so it must stay allocated; drawing into it while on can only tear.
+// src/platform/menu_canvas.h draws into it.
+constexpr int kVgaPixelWidth = 640, kVgaPixelHeight = 240, kVgaPixelRowBytes = kVgaPixelWidth / 2;
 void vgaSetPixelOverlay(const uint8_t* fb, bool on);
-// From vgaBegin: a buffer of that size in PSRAM, raw black, never freed; nullptr if the
-// allocation failed.
+// From vgaBegin: a buffer of that size in PSRAM, black (zero), never freed; nullptr if
+// the allocation failed.
 uint8_t* vgaPixelBuffer();
-// From vgaBegin: the device pixel of each of the 64 RRGGBB colours.
-const uint8_t* vgaRawPalette();
 // Colours of the given monitor; the picture may tear for a frame. RGB at start.
 void vgaSetMonitor(emu::MonitorType monitor);
 #ifdef VGA_STATS

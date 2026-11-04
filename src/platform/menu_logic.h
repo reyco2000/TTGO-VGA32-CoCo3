@@ -346,6 +346,9 @@ public:
         heapK_ = unsigned(heap / 1024);
         psramK_ = unsigned(psram / 1024);
     }
+    // For About: the firmware's build date in __DATE__'s form (firmwareBuildDateRaw() on
+    // the board). Kept as a pointer, so a string that lasts. Null: "??.??.????".
+    void setBuildDate(const char* date) { buildDate_ = date; }
 
     // name null or empty: nothing in the drive. d as actDrive().
     void setDrive(int d, const char* name)
@@ -721,7 +724,7 @@ private:
             return;
         case MenuScreen::About: {
             char ver[48], date[11], stats[48];
-            firmwareBuildDate(date);
+            firmwareBuildDate(date, buildDate_);
             snprintf(ver, sizeof ver, "v" FIRMWARE_VERSION "  Build %s", date);
             snprintf(stats, sizeof stats, "Heap:%uK  PSRAM:%uK", heapK_, psramK_);
             about_render(c, ver, stats);
@@ -982,6 +985,7 @@ private:
     bool cpu6309Applied_ = false;          // and the same for the CPU
     int listCursor_ = 0, listTop_ = 0;
     unsigned heapK_ = 0, psramK_ = 0;
+    const char* buildDate_ = nullptr;
     char folder_[kMenuPathSize] = "/coco/";
     char cameFrom_[kMenuPathSize] = {};    // a name in the new folder to put the cursor on
     char driveName_[kMenuDrives][kMenuNameCols + 1] = {};
