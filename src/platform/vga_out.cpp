@@ -42,7 +42,6 @@ uint32_t s_overlayMask[4];              // from 2 font bits, leftmost highest: t
 std::atomic<const uint8_t*> s_overlay{nullptr};
 // Set before s_overlay is: every cell is non-zero, so the overlay covers its lines and
 // the picture under them need not be rendered.
-std::atomic<bool> s_overlayOpaque{false};
 // The pixel overlay (the F3 menu): kWidth * kVisibleRows pixels of 4 bits, menu palette
 // indices, in PSRAM, laid out as menu_canvas.h says. When set it is the whole picture.
 // Half the bytes of one device pixel each: PSRAM reads (cache misses, the buffer being
@@ -148,24 +147,18 @@ IRAM_ATTR void drawLine(const LineState* frame, int line, uint8_t* dest)
         return;
     }
 
-    // An opaque overlay (the F3 menu: no cell is 0) writes all 640
-    // pixels of the lines it covers, so the render and its PSRAM reads are skipped.
     const uint8_t* cells = s_overlay.load(std::memory_order_acquire);
-    const bool covered = cells && s_overlayOpaque.load(std::memory_order_relaxed) &&
-                         unsigned(line) < unsigned(kVgaOverlayRows * kVgaOverlayCellLines);
-    if (!covered) {
 #ifdef VIDEO_PER_FRAME_STATE
-        LineState ls = s_line0;
-        const LineState& own = frame[line];
-        ls.addr = own.addr;
-        ls.rowInChar = own.rowInChar;
-        ls.border = own.border;
-        ls.blink = own.blink;
-        renderLine(ls, g_machine.mem, s_out640, s_lut64);
+    LineState ls = s_line0;
+    const LineState& own = frame[line];
+    ls.addr = own.addr;
+    ls.rowInChar = own.rowInChar;
+    ls.border = own.border;
+    ls.blink = own.blink;
+    renderLine(ls, g_machine.mem, s_out640, s_lut64);
 #else
-        renderLine(frame[line], g_machine.mem, s_out640, s_lut64);
+    renderLine(frame[line], g_machine.mem, s_out640, s_lut64);
 #endif
-    }
 
     if (cells) drawOverlay(cells, line, s_out640);
 
@@ -281,9 +274,8 @@ void vgaBegin()
     fabgl::CoreUsage::setBusiestCore(1);
 }
 
-void vgaSetOverlay(const uint8_t* rows, bool on, bool opaque)
+void vgaSetOverlay(const uint8_t* rows, bool on)
 {
-    s_overlayOpaque.store(opaque, std::memory_order_relaxed);
     s_overlay.store(on ? rows : nullptr, std::memory_order_release);
 }
 

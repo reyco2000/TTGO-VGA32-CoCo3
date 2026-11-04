@@ -331,8 +331,9 @@ window is one printed window's edge over 7.3 s (one window read 15562), not a ra
 Since Task 31 the F3 menu is the pixel overlay (640x240 pixels in PSRAM, painted by
 `MenuCanvas`): while it is open `drawLine` writes those lines out and does no render, no
 cell overlay and no video RAM reads. Before that (Task 29) the menu covered every cell and
-`drawLine` skipped `renderLine` under it; the perf overlay has empty cells, so it still renders
-the picture.
+`drawLine` skipped `renderLine` under it; the pixel overlay replaced that skip, which was
+removed in Task 33 along with the `opaque` parameter of `vgaSetOverlay`. The perf overlay has
+empty cells, so it still renders the picture.
 
 On the board (VGA_STATS c00c3d2, 171 one-second windows with the menu open) the Task 31
 copy, 640 device bytes a line, cost about 10.9k cycles by the end of a callback's first line and 18-20k by

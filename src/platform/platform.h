@@ -152,9 +152,7 @@ constexpr int kVgaOverlayCols = 40, kVgaOverlayRows = 20, kVgaOverlayCellLines =
 void vgaBegin();
 // rows: kVgaOverlayCols * kVgaOverlayRows bytes in internal RAM, read during the
 // VGA interrupt until overlay is off. Stays yours; changing it can only tear.
-// opaque: no cell is 0, so the overlay draws every pixel of its lines and the picture
-// under it is not rendered at all. Leave it false when any cell can be 0.
-void vgaSetOverlay(const uint8_t* rows, bool on, bool opaque = false);
+void vgaSetOverlay(const uint8_t* rows, bool on);
 // The pixel overlay: kVgaPixelWidth x kVgaPixelHeight pixels of 4 bits, each an index of
 // the menu palette (kMenuPalette), line y at fb + y * kVgaPixelRowBytes; the order of
 // the pixels in a line is menu_canvas.h's. While on it is the whole picture: no render,
