@@ -221,6 +221,38 @@ inline PcKey unshiftedIdentity(PcKey k)
 
 // Holds what each physical key pressed, so its release and its typematic repeats are
 // the key that first went down.
+// Keys the Key Mapper took raw (Capture, Test): the first press decides where a key's
+// repeats go, and they go nowhere. Without this a repeat of the key just captured would
+// reach the popup it opened (a held Down moves No -> Yes).
+class RawHold {
+public:
+    void press(uint16_t id)
+    {
+        if (holds(id)) return;
+        for (uint16_t& h : id_)
+            if (h == 0) {
+                h = id;
+                return;
+            }
+        id_[0] = id;
+    }
+    bool holds(uint16_t id) const
+    {
+        for (uint16_t h : id_)
+            if (h == id && id != 0) return true;
+        return false;
+    }
+    void release(uint16_t id)
+    {
+        for (uint16_t& h : id_)
+            if (h == id) h = 0;
+    }
+    void clear() { for (uint16_t& h : id_) h = 0; }
+
+private:
+    uint16_t id_[4] = {};
+};
+
 class KeyFeed {
 public:
     explicit KeyFeed(KeyMapper& mapper) : mapper_(mapper) {}

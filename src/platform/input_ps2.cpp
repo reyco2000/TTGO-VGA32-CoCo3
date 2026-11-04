@@ -28,6 +28,7 @@ constexpr int kPollMs = 8;
 Coco3* s_machine;
 KeyMapper* s_mapper;
 KeyRemap s_remap;
+RawHold s_rawHold;
 std::atomic<bool> s_mouseLeft{false};
 std::atomic<KeyMapMode> s_keyMode{KeyMapMode::Symbol};
 std::atomic<KbdLang> s_lang{KbdLang::US};
@@ -161,6 +162,7 @@ void handleKey(KeyFeed& feed, const fabgl::VirtualKeyItem& item)
 {
     const uint16_t id = keyIdentity(item.scancode, uint16_t(item.vk));
     if (!item.down) {
+        s_rawHold.release(id);
         feed.up(id);    // a key held from before the menu or pressed in it comes up the same
         return;
     }
@@ -170,10 +172,13 @@ void handleKey(KeyFeed& feed, const fabgl::VirtualKeyItem& item)
     if (menuActive()) {
         const bool first = feed.down(id, PcKey::None, item.SHIFT);
         const MenuKey mk = toMenuKey(item);
-        if (menuWantsRawKey() && mk != MenuKey::Esc && mk != MenuKey::Del && mk != MenuKey::F3) {
+        if (!first && s_rawHold.holds(id)) {
+            // A repeat of a key the Key Mapper took raw: it goes nowhere.
+        } else if (menuWantsRawKey() && mk != MenuKey::Esc && mk != MenuKey::Del && mk != MenuKey::F3) {
             // The Key Mapper's Capture and Test screens: the key as it is, once per press.
             // F3 still closes, Esc goes back and Delete clears, through the menu's own keys.
             if (first) {
+                s_rawHold.press(id);
                 char desc[24];
                 describeKey(toPcKey(item.vk), s_keyMode.load(std::memory_order_relaxed), desc, sizeof desc);
                 menuRawKey(id, uint16_t(item.vk), inputBindable(uint16_t(item.vk)), vkShortName(uint16_t(item.vk)), desc);

@@ -2209,6 +2209,69 @@ void test_the_capture_window_names_the_key_and_what_it_has()
     TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
 }
 
+
+void test_a_failed_save_shows_on_the_key_mapper_until_the_next_key()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    openKeyMapper(m, remap);
+    goToKey(m, "@");
+    m.key(MenuKey::Enter, true);
+    m.rawKey(0x21, 77, true, "F7", "x");
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::KeymapChanged);
+    m.setStatus("Cannot save keyboard settings");
+    render(m);
+    const Text* t = find("Cannot save keyboard settings");
+    TEST_ASSERT_NOT_NULL(t);
+    TEST_ASSERT_EQUAL_INT(SVW_HINT_Y, t->y);
+    // Repainting with nothing new draws nothing more; the next key brings the hint back.
+    renderChanges(m);
+    TEST_ASSERT_FALSE(shown("Cannot save"));
+    m.key(MenuKey::Right, true);
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("Arrows Select key"));
+    // The same on the Test screen, and a status set while a change is painted.
+    m.key(MenuKey::KeyT, true);
+    render(m);
+    m.setStatus("Cannot save keyboard settings");
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("Cannot save keyboard settings"));
+    m.key(MenuKey::Esc, true);
+    renderChanges(m);
+    TEST_ASSERT_FALSE(shown("Cannot save"));
+}
+
+// The platform's rule (input_ps2.cpp handleKey): a key the Key Mapper took raw has its
+// repeats dropped. Held Down as the captured key leaves ConfirmMap on No.
+void test_repeats_of_the_captured_key_do_not_move_the_popup()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    emu::RawHold hold;
+    openKeyMapper(m, remap);
+    goToKey(m, "@");
+    m.key(MenuKey::Enter, true);
+    const uint16_t id = 0x72;           // the Down arrow
+    TEST_ASSERT_TRUE(m.wantsRawKey());
+    hold.press(id);                     // its first press, raw
+    m.rawKey(id, 40, true, "DOWN", "DOWN");
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::ConfirmMap);
+    for (int i = 0; i < 5; i++) {       // typematic repeats
+        if (hold.holds(id)) continue;
+        m.key(MenuKey::Down, false);
+    }
+    TEST_ASSERT_EQUAL_INT(0, m.kmPopupCursor());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_EQUAL_INT(0, remap.count());
+    // After its release the key is an ordinary one again, and the table holds four.
+    hold.release(id);
+    TEST_ASSERT_FALSE(hold.holds(id));
+    for (uint16_t i = 1; i <= 4; i++) hold.press(i);
+    for (uint16_t i = 1; i <= 4; i++) TEST_ASSERT_TRUE(hold.holds(i));
+    TEST_ASSERT_FALSE(hold.holds(0));
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -2316,5 +2379,7 @@ int main(int, char**)
     RUN_TEST(test_a_key_mapper_move_repaints_two_keys_and_the_info);
     RUN_TEST(test_every_key_mapper_screen_paints_inside_the_box);
     RUN_TEST(test_the_capture_window_names_the_key_and_what_it_has);
+    RUN_TEST(test_a_failed_save_shows_on_the_key_mapper_until_the_next_key);
+    RUN_TEST(test_repeats_of_the_captured_key_do_not_move_the_popup);
     return UNITY_END();
 }

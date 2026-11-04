@@ -371,8 +371,7 @@ public:
             if (!bindable || !remap_) return MenuAct::None;
             kmPendingId_ = id;
             kmPendingVk_ = vk;
-            snprintf(kmPendingName_, sizeof kmPendingName_, "%s", name ? name : "");
-            snprintf(kmMsg_, sizeof kmMsg_, "Map  %s  to key  %s ?", emu::remapLabel(kmCapture_), kmPendingName_);
+            snprintf(kmMsg_, sizeof kmMsg_, "Map  %s  to key  %s ?", emu::remapLabel(kmCapture_), name ? name : "");
             kmState_ = KmState::List;
             openKmPopup(KmPopup::ConfirmMap, 0);
             return MenuAct::None;
@@ -992,6 +991,7 @@ private:
         using namespace menudraw;
         if (kmDrawn_ < 0) {
             sv_render_wide_frame(c, "Key Mapper", kKeymapHint);
+            kmHintDirty_ = true;
             kb_draw_case(c);
             for (int i = 0; i < kKb.count; i++) paintKmKey(c, i, i == kmSel_);
             paintKmInfo(c);
@@ -1039,22 +1039,49 @@ private:
         }
         if (kmState_ == KmState::Test) {
             const char* const lines[2] = {kmTest_[0], kmTest_[1]};
+            if (!kmTestFrame_) kmHintDirty_ = true;
             km_draw_test(c, !kmTestFrame_, lines);
             kmTestFrame_ = true;
         } else if (kmState_ == KmState::Capture) {
             // The keyboard first: this window is smaller than the "which character" popup.
-            if (kmCapDrawn_) return;
-            kmDrawn_ = -1;
-            paintKmList(c);
-            char name[24], msg[SVP_MSG_COLS + 1];
-            bindingName(kmCapture_, name, sizeof name);
-            snprintf(msg, sizeof msg, "CoCo key  %s   (now: %s)", emu::remapLabel(kmCapture_), name);
-            sv_render_popup(c, "Press the new key", msg, "DEL clears the mapping, ESC cancels.", 0, true);
-            kmCapDrawn_ = true;
+            if (!kmCapDrawn_) {
+                kmDrawn_ = -1;
+                paintKmList(c);
+                char name[24], msg[SVP_MSG_COLS + 1];
+                bindingName(kmCapture_, name, sizeof name);
+                snprintf(msg, sizeof msg, "CoCo key  %s   (now: %s)", emu::remapLabel(kmCapture_), name);
+                sv_render_popup(c, "Press the new key", msg, "DEL clears the mapping, ESC cancels.", 0, true);
+                kmCapDrawn_ = true;
+            }
         } else {
             paintKmList(c);
             if (kmPop_ != KmPopup::None) paintKmPopup(c);
         }
+        paintKmStatus(c);
+    }
+
+    // The status (a failed save, say) takes the place of the hint line until the next key,
+    // which clears it; the hint comes back then. Repainted only when it changes.
+    template<class C>
+    void paintKmStatus(C& c)
+    {
+        using namespace menudraw;
+        const char* want = status_;
+        if (!kmHintDirty_ && strcmp(kmHint_, want) == 0) return;
+        if (!want[0] && kmHintDirty_) {          // the frame's own hint is on show
+            kmHint_[0] = 0;
+            kmHintDirty_ = false;
+            return;
+        }
+        kmHintDirty_ = false;
+        strcpy(kmHint_, want);
+        c.fillRect(SVW_BOX_X + 4, SVW_HINT_Y - 1, SVW_BOX_W - 8, 10, SVW_GREEN);
+        c.setTextFont(0);
+        c.setTextDatum(TC_DATUM);
+        c.setTextColor(SVW_BLACK, SVW_GREEN);
+        c.drawString(want[0] ? want : (kmState_ == KmState::Test ? "Press keys   ESC Back" : kKeymapHint),
+                     SVW_BOX_X + SVW_BOX_W / 2, SVW_HINT_Y);
+        c.setTextDatum(TL_DATUM);
     }
 
     // --- painting -----------------------------------------------------------------
@@ -1349,7 +1376,8 @@ private:
     KmPopup kmPop_ = KmPopup::None;
     int kmSel_ = 0, kmCapture_ = 0, kmPopSel_ = 0;
     uint16_t kmPendingId_ = 0, kmPendingVk_ = 0;
-    char kmPendingName_[24] = {};
+    char kmHint_[kMenuCols + 1] = {};      // what the hint line shows: the hint, or the status
+    bool kmHintDirty_ = false;             // a frame was painted: its hint is the default
     char kmMsg_[menudraw::SVP_MSG_COLS + 1] = {};
     char kmTest_[2][36] = {};
     // What is on the screen: the key drawn as selected (-1 = all of it), the popup row,
