@@ -144,9 +144,23 @@ then 07c823d), mounted a `.dsk` and a `.vhd`, changed CPU and memory through the
 confirm, and checked the About screen: "all looks good, no flickering". Video cost with the
 menu open is in perf.md.
 
+## Key Mapper and keyboard languages (Tasks 34-36)
+
+The person checked the build of 9b96d0f on the board, 2026-11-04:
+
+- the Key Mapper screen, which draws the CoCo 3 keyboard as TTGO-VGA32-COCO does;
+- a key bound in the Key Mapper types its CoCo key in BASIC and is still bound after a power
+  cycle (`/coco/keyboard.cfg`);
+- the languages type the CoCo symbols correctly in Symbol mode, and French digits type without
+  Shift.
+
+All reported good. Portuguese (Brazil ABNT2) is not tested on a real ABNT2 keyboard; its table
+is in `src/platform/kbd_layouts.cpp`.
+
 ## Known limits carried into v1
 
 - Drives are not remounted after a power cycle.
+- The Brazil ABNT2 layout is untested on hardware.
 - Pitch and timing run 0.19% slow, because the emulated frame is locked to VGA's 59.94 Hz.
 - On OS-9 2.00.01, `/w1` opens as a small window (not diagnosed).
 - Cassette audio and the cartridge sound line are not emulated (spec §3).

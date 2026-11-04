@@ -20,7 +20,9 @@ rewritten in plain C++ small and fast enough for the ESP32.
   NitrOS-9.
 - **Sound:** the 6-bit DAC and the 1-bit sound output, on GPIO25.
 - **Input:**
-  - a PS/2 keyboard mapped to the CoCo matrix;
+  - a PS/2 keyboard mapped to the CoCo matrix, in English (US), Spanish (Latin America),
+    Portuguese (Brazil ABNT2), French or Italian layout, with a Key Mapper to bind any PC key
+    to a CoCo symbol, arrow or ALT/CTRL/CLEAR/F1/F2 key;
   - a PS/2 mouse as the right or left joystick.
 
 Software checked on the board: Disk Extended Color BASIC, OS-9 Level 2, NitrOS-9 6309
@@ -66,8 +68,10 @@ change a value; Enter opens or applies; Esc goes back one level (on the tiles it
 F3 closes from anywhere. Disks lists drives 0 and 1 and hard disks 0 and 1 (Enter opens the
 file list, `.dsk` or `.vhd`, with PgUp/PgDn/Home/End), Eject and New blank disk. Memory and
 CPU open a picker with the current choice marked; picking the other asks No/Yes and on Yes
-hard-resets the CoCo with it. Setup > Key Mapper shows the CoCo 3 keyboard: Enter on a key binds a PC key to it (Delete clears, Esc cancels), T tests what keys type, C clears all; bindings are saved on the card. Reset asks Soft reset, Hard reset or Cancel. Mounts and
-settings are not saved across power cycles.
+hard-resets the CoCo with it. Setup > Key Mapper shows the CoCo 3 keyboard: Enter on a key binds a PC key to it (Delete clears, Esc cancels), T tests what keys type, C clears all; bindings are saved on the card. Setup > Keyboard Language picks the PC keyboard's layout
+(Symbol mode; Positional mode always uses US positions). The language and the bindings are
+kept in `/coco/keyboard.cfg` on the card. Reset asks Soft reset, Hard reset or Cancel. Mounts
+and the other settings are not saved across power cycles.
 
 ## Building
 
