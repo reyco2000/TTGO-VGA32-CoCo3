@@ -26,6 +26,7 @@ captures and measurements were analysed on the PC.
 | — | F3 menu (Tasks 21 and 21a): browse the whole card, mount, New blank | **Pass** |
 | — | HD6309 (Tasks 24-26): CPU detect program, a 2 MB 6309 game | **Pass** |
 | — | Hard disk (Task 28): NitrOS-9 6309 Level 2 boots fully from a `.vhd` at 2 MB, fast clock, full speed | **Pass** |
+| — | Hard disk writes under NitrOS-9 survive eject and remount | **Pass** |
 | — | Supervisor F3 menu (Tasks 30-32): tiles, submenus, popups, About | **Pass** |
 
 ## A. Disk BASIC

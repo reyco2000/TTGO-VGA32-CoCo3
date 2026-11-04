@@ -111,6 +111,7 @@ disk and stack counters every second.
 | [docs/gime.md](docs/gime.md) | The GIME: registers, MMU, video modes, timing, and how it maps onto the board |
 | [docs/coco3-audio.md](docs/coco3-audio.md) | The sound path from the PIAs to the DAC, and the fixes that made it clean |
 | [docs/hard-disk.md](docs/hard-disk.md) | The virtual hard disk: registers, and how it differs from MAME |
+| [docs/cpu6309.md](docs/cpu6309.md) | The HD6309: what comes from MAME, how one interpreter runs both CPUs, where it differs |
 | [docs/perf.md](docs/perf.md) | Timing budgets, measurements and what they cost |
 | [docs/acceptance.md](docs/acceptance.md) | Acceptance results on the real board |
 | [docs/superpowers/specs/](docs/superpowers/specs/) | Design spec |
