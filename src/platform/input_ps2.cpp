@@ -181,7 +181,8 @@ void inputTask(void*)
     MouseJoystick stick(s_machine->joy);    // inputBegin has centred the sticks
 
     keyboardConfigLoad();       // the language and the bindings, before the first key
-    KbdLang appliedLang = KbdLang::Count;   // none yet: the first pass sets the layout
+    KbdLang appliedLang = s_lang.load(std::memory_order_relaxed);
+    keyboard->setLayout(kbdLayout(appliedLang));    // before the first key (Symbol mode at start)
 
     for (;;) {
         fabgl::VirtualKeyItem item;

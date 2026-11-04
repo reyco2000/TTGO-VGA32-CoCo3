@@ -498,6 +498,20 @@ void test_remap_count()
     TEST_ASSERT_EQUAL_INT(0, r.count());
 }
 
+static bool notOdd(uint16_t vk) { return (vk & 1) == 0; }
+void test_drop_unbindable_clears_only_refused_keys()
+{
+    KeyRemap r;
+    r.set(0, 0x10, 3);      // odd vk: refused
+    r.set(1, 0x11, 4);
+    r.set(2, 0x12, 7);      // refused
+    r.dropUnbindable(notOdd);
+    TEST_ASSERT_EQUAL_INT(1, r.count());
+    TEST_ASSERT_EQUAL_UINT16(0, r.id(0));
+    TEST_ASSERT_EQUAL_UINT16(0x11, r.id(1));
+    TEST_ASSERT_EQUAL_UINT16(0, r.id(2));
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -551,5 +565,6 @@ int main()
     RUN_TEST(test_lang_unknown_code_is_us);
     RUN_TEST(test_lang_survives_a_serialize_parse_cycle);
     RUN_TEST(test_remap_count);
+    RUN_TEST(test_drop_unbindable_clears_only_refused_keys);
     return UNITY_END();
 }

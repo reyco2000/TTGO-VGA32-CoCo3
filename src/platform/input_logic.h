@@ -99,6 +99,12 @@ public:
             if (slot_[i].id == id) return i;
         return -1;
     }
+    // Clears every binding whose vk the platform keeps for itself (ok says which may be bound).
+    void dropUnbindable(bool (*ok)(uint16_t vk))
+    {
+        for (int i = 0; i < kRemapCount; i++)
+            if (slot_[i].id != 0 && !ok(slot_[i].vk)) slot_[i] = Slot{};
+    }
     int count() const
     {
         int n = 0;

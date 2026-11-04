@@ -25,31 +25,47 @@ char* cfgPath(char* out, size_t n, const char* name)
 
 } // namespace
 
-KbdLang keyboardConfigLoad()
+// Reads name into s_buf. 0 if it is missing, -1 if it can't be read whole, else the length.
+static int readCfg(const char* name)
 {
     char path[48];
+    FILE* f = fopen(cfgPath(path, sizeof path, name), "rb");
+    if (!f) return 0;
+    const size_t n = fread(s_buf, 1, kCfgMax, f);
+    const bool bad = ferror(f) || (n == kCfgMax && fgetc(f) != EOF);
+    fclose(f);
+    if (bad) return -1;
+    s_buf[n] = 0;
+    return int(n);
+}
+
+KbdLang keyboardConfigLoad()
+{
     KeyRemap& remap = inputRemap();
     remap.clearAll();
-    FILE* f = fopen(cfgPath(path, sizeof path, "keyboard.cfg"), "rb");
-    if (!f) {
+    const char* used = "keyboard.cfg";
+    int n = readCfg(used);
+    if (n == 0) {
+        // A save cut short between its unlink and its rename leaves only the .tmp. Take it
+        // only if it ends in a newline, so a write cut short is never parsed.
+        used = "keyboard.cfg.tmp";
+        n = readCfg(used);
+        if (n > 0 && s_buf[n - 1] != '\n') n = -1;
+    }
+    if (n == 0) {
         Serial.println("keyboard.cfg: not found, US layout, no key mappings");
         return KbdLang::US;
     }
-    const size_t n = fread(s_buf, 1, kCfgMax, f);
-    const bool tooBig = n == kCfgMax && fgetc(f) != EOF;
-    fclose(f);
-    s_buf[n] = 0;
     char code[16];
-    if (tooBig || !remap.parse(s_buf, code, sizeof code)) {
+    if (n < 0 || !remap.parse(s_buf, code, sizeof code)) {
         remap.clearAll();
-        Serial.println(tooBig ? "keyboard.cfg: too big, ignored" : "keyboard.cfg: bad header, ignored");
+        Serial.printf("%s: unreadable or bad, ignored\n", used);
         return KbdLang::US;
     }
     // A stale file can't bind a key the platform keeps (the hotkeys, Shift, Esc, Delete).
-    for (int i = 0; i < kRemapCount; i++)
-        if (remap.id(i) != 0 && !inputBindable(remap.vk(i))) remap.clear(i);
+    remap.dropUnbindable(inputBindable);
     const KbdLang lang = kbdLangFromCode(code);
-    Serial.printf("keyboard.cfg: language %s, %d key mappings\n", kbdLangCode(lang), remap.count());
+    Serial.printf("%s: language %s, %d key mappings\n", used, kbdLangCode(lang), remap.count());
     inputSetLanguage(lang);
     return lang;
 }
@@ -73,9 +89,6 @@ bool keyboardConfigSave(KbdLang lang)
     }
     // FAT's rename does not overwrite. A power cut between the two leaves the .tmp, whole.
     unlink(path);
-    if (rename(tmp, path) != 0) {
-        unlink(tmp);
-        return false;
-    }
-    return true;
+    // If this fails the .tmp is the only copy: keep it, load takes it when keyboard.cfg is missing.
+    return rename(tmp, path) == 0;
 }

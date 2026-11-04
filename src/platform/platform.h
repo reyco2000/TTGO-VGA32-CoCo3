@@ -53,7 +53,8 @@ void inputSetLanguage(emu::KbdLang lang);
 emu::KbdLang inputLanguage();
 // /sdcard/coco/keyboard.cfg: the language and the Key Mapper's bindings. Load runs on
 // inputTask at its start (missing or bad file: US, no bindings, one line on Serial) and
-// applies the language; save is from the menu and is false on any failure.
+// applies the language; save is from the menu and is false on any failure. Save blocks
+// the input task on the SD card (a few writes and a rename).
 emu::KbdLang keyboardConfigLoad();
 bool keyboardConfigSave(emu::KbdLang lang);
 // inputTask's key bindings. Read and written from inputTask only (the menu runs there).
