@@ -345,8 +345,10 @@ reads a 32-bit word of 8 pixels and writes two output words through a 256-entry 
 half-words in internal RAM, one per byte (two pixels, already in the FIFO's order): 80
 iterations of 24 instructions a line, with no calls. The estimate is 6-7k cycles a line: 10
 cache misses at 400-490 cycles each (the old figures less their copy loop, over 20 misses a
-line) and about 2.2k for the loop, so about 12.5-14.5k a callback against the old 18-20k; the
-board measures it.
+line) and about 2.2k for the loop, so about 12.5-14.5k a callback against the old 18-20k.
+On the board (VGA_STATS 07c823d, 23 one-second windows with the menu open) a line cost
+6.2-8.0k cycles and maxCallback was 10-16k, peak 15970 against the old 30408, with no late
+lines, no overruns and no audio underruns. The input task's stack low point was 3052 bytes free.
 
 The figures below were taken before either skip, with the old 40x20 cell menu. The whole-screen overlay adds about 4000 cycles to the callback and 12 points of core 0,
 because every line now also draws 40 cells over the picture it has rendered. 25360 is
