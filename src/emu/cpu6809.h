@@ -156,6 +156,9 @@ public:
     void requestCycleNote() { pend_ |= P_NOTE; }
 
     Regs6809 r;
+#ifdef GIME_TRACE
+    uint16_t opPc = 0;              // where the instruction being run starts (video trace)
+#endif
 
     // ---- HD6309 extension ---------------------------------------------------
     enum : int {
@@ -1188,6 +1191,9 @@ private:
         uint8_t  mask;                          // and register mask
         uint8_t  t;
         int      xk;                            // 6309 extension: kind of call
+#ifdef GIME_TRACE
+        opPc = r.pc;
+#endif
         uint8_t  op = fetch();
     dispatch0:
         t = cyc_->p0[op];

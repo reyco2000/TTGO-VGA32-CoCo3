@@ -13,6 +13,9 @@
 #include "emu/memory.h"
 #include "emu/pia6821.h"
 #include "emu/video_state.h"
+#ifdef GIME_TRACE
+#include "emu/video_trace.h"
+#endif
 
 namespace emu {
 
@@ -73,6 +76,9 @@ public:
     Cpu6809<Coco3> cpu;
     uint64_t frameCount = 0;
     uint32_t cpuCyclesLastFrame = 0;
+#ifdef GIME_TRACE
+    VideoTrace trace;                   // drained by core 0
+#endif
 
 private:
     enum : uint8_t { kHoldClear = 1, kHoldVhd = 2 };
@@ -123,6 +129,11 @@ private:
     uint8_t hold_ = 0;                  // kHold*: the CPU doesn't run while any is set
     uint32_t clearPos_ = 0, clearEnd_ = 0;  // bytes of RAM, the spread clear's progress
     Vhd*    vhd_ = nullptr;
+#ifdef GIME_TRACE
+    uint16_t traceLine_ = 0;            // line of the frame the CPU is running
+    void traceWrite(uint16_t a, uint8_t v);
+    void traceFrame();
+#endif
 };
 
 // The interpreter's IRAM entry points (see the notes in cpu6809.h).

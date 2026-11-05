@@ -71,6 +71,9 @@ void Coco3::reset(bool hard, ClearMode clear)
         cpu.setModel(cpuModel_);        // cpu.reset() below applies it; a soft one re-applies the current model
     }
     gime.reset();
+#ifdef GIME_TRACE
+    trace.forget();
+#endif
     pia0.reset();
     pia1.reset();
     // Line 0 of a frame: both syncs idle high. Keeps the first FS fall an edge.
@@ -260,6 +263,9 @@ EMU_HOT void Coco3::writeHigh(uint16_t a, uint8_t v)
         return;
     }
     if (a >= 0xFFE0) return;
+#ifdef GIME_TRACE
+    if ((a >= 0xFF90 && (a & 0xFFF0) != 0xFFA0) || a == 0xFF22 || a == 0xFF23) traceWrite(a, v);
+#endif
 
     if (a >= 0xFF90)      gime.write(a, v);
     else if (a < 0xFF10)  pia0.write(a & 3, v);
@@ -268,6 +274,42 @@ EMU_HOT void Coco3::writeHigh(uint16_t a, uint8_t v)
     else { writeOther(a, v); return; }
     syncIrqLines();
 }
+
+#ifdef GIME_TRACE
+// In flash, called before the write reaches the chip, so a SAM strobe sees the bit it
+// is about to change. The PC is where the writing instruction starts (Cpu6809::opPc).
+void Coco3::traceWrite(uint16_t a, uint8_t v)
+{
+    const uint32_t f = uint32_t(frameCount);
+    if (a >= 0xFFC0) {
+        const int bit = (a - 0xFFC0) >> 1;
+        const bool set = a & 1;
+        trace.samWrite(f, traceLine_, cpu.opPc, a, v, bool((gime.samBits() >> bit) & 1) != set);
+    } else {
+        trace.write(f, traceLine_, cpu.opPc, a, v);
+    }
+}
+
+// After newFrame(): the state the next frame starts with, so it carries that frame's number.
+void Coco3::traceFrame()
+{
+    const uint8_t* r = gime.regs();
+    FrameSnap s;
+    s.coco = gime.legacyLatched() ? 1 : 0;
+    s.r98 = r[0x8];
+    s.r99 = r[0x9];
+    s.r9c = r[0xC];
+    s.r9d = r[0xD];
+    s.r9e = r[0xE];
+    s.r9f = r[0xF];
+    s.samV = gime.samVdgMode();
+    s.samF = uint8_t((gime.samBits() >> 3) & 0x7F);
+    s.pb = pia1.pbLatch();
+    s.vbl = int16_t(gime.vblankStartLine());
+    s.base = gime.traceVideoBase();
+    trace.frame(uint32_t(frameCount + 1), s);
+}
+#endif
 
 // Off the hot path, in flash: only what no chip claims gets here.
 // MAME coco.cpp ff60_read: $FF80-$FF85 (offsets 32-37) to current_vhd(), the rest
@@ -374,6 +416,9 @@ EMU_HOT void Coco3::runFrame()
 {
     uint32_t total = 0;
     for (int line = 0; line < kLinesPerFrame; line++) {
+#ifdef GIME_TRACE
+        traceLine_ = uint16_t(line);
+#endif
         accum_ += int32_t(gime.fastClock() ? kCyclesPerLineFast : kCyclesPerLineNormal);
         const int budget = accum_ >> 16;
         int used = 0;
@@ -407,6 +452,9 @@ EMU_HOT void Coco3::runFrame()
     }
     if (vhd_ && __builtin_expect(vhd_->ioBusy(), 0)) collectVhd();
     gime.newFrame();
+#ifdef GIME_TRACE
+    traceFrame();
+#endif
     video.publish();
     cpuCyclesLastFrame = total;
     frameCount++;

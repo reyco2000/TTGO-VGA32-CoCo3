@@ -52,6 +52,31 @@ void taskPrintStats()
 }
 #endif
 
+#ifdef GIME_TRACE
+// Core 0: drains the video trace core 1 fills (emu/video_trace.h) to the serial port, a
+// line per entry, and the counters once a second. Serial blocks this task, never core 1:
+// what doesn't fit in the ring is dropped and counted.
+void traceTask(void*)
+{
+    TracePrinter printer;
+    TraceEntry e;
+    char line[160];
+    TickType_t last = xTaskGetTickCount();
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+        for (int i = 0; i < 64 && g_machine.trace.pop(e); i++) {
+            const int n = printer.format(e, line, sizeof line);
+            if (n > 0) Serial.write(reinterpret_cast<const uint8_t*>(line), size_t(n));
+        }
+        if (xTaskGetTickCount() - last >= pdMS_TO_TICKS(1000)) {
+            last = xTaskGetTickCount();
+            Serial.printf("C writes=%u suppressed=%u dropped=%u\n", unsigned(g_machine.trace.writes()),
+                          unsigned(g_machine.trace.suppressed()), unsigned(g_machine.trace.dropped()));
+        }
+    }
+}
+#endif
+
 void printHeap(const char* when)
 {
     Serial.printf("heap %s: internal free=%u largest=%u dma free=%u psram free=%u\n", when,
@@ -108,6 +133,12 @@ void sysTask(void*)
         fatalHalt(msg);
     }
     printHeap("after RAM");
+#ifdef GIME_TRACE
+    // 32 KB: internal RAM can't hold it.
+    auto* const traceBuf = static_cast<TraceEntry*>(heap_caps_calloc(VideoTrace::kSize, sizeof(TraceEntry), MALLOC_CAP_SPIRAM));
+    if (!traceBuf) fatalHalt("Out of memory: trace ring");
+    g_machine.trace.attach(traceBuf);
+#endif
 
     RomSet roms{};
     const char* failedName = "";
@@ -125,6 +156,12 @@ void sysTask(void*)
     const uint32_t resetUs = uint32_t(esp_timer_get_time() - r0);
     Serial.printf("reset: %uK RAM, %s, %u us\n", unsigned(g_machine.mem.blockCount() * 8),
                   g_machine.cpu.model() == CpuModel::HD6309 ? "6309" : "6809", unsigned(resetUs));
+
+#ifdef GIME_TRACE
+    Serial.println("GIME_TRACE on: pc=instruction start, SAM on bit change, F=state at frame start");
+    if (xTaskCreatePinnedToCore(traceTask, "trace", 4096, nullptr, kSysPriority, nullptr, kSysCore) != pdPASS)
+        fatalHalt("Cannot start trace task");
+#endif
 
     // emuTask may never yield when behind, so core 1's idle task may starve. The
     // Arduino sdkconfig does not subscribe it, which reads as INVALID_ARG here;
