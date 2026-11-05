@@ -453,10 +453,9 @@ void test_2m_mmu_uses_all_eight_bits()
     TEST_ASSERT_EQUAL_UINT8(0x87, g_mem.read(0x0000));
 }
 
-// MAME read_mmu_register(): 6 bits, the rest the floating bus, whatever the RAM size.
-void test_2m_mmu_reads_back_six_bits_and_floating()
+// At 512K, MAME read_mmu_register(): 6 bits, the rest the floating bus.
+void test_512k_mmu_reads_back_six_bits_and_floating()
 {
-    g_mem.setBlockCount(256);
     g_gime.write(0xFFA3, 0xC5);
     g_gime.setFloatingBus(0x00);
     TEST_ASSERT_EQUAL_HEX8(0x05, g_gime.read(0xFFA3));
@@ -464,6 +463,22 @@ void test_2m_mmu_reads_back_six_bits_and_floating()
     TEST_ASSERT_EQUAL_HEX8(0x85, g_gime.read(0xFFA3));
     g_gime.setFloatingBus(0xFF);
     TEST_ASSERT_EQUAL_HEX8(0xC5, g_gime.read(0xFFA3));
+}
+
+// At 2M, all 8 bits as written, whatever the floating bus (VCC GimeRead, XRoar
+// tcc1014_read_mmu). NitrOS-9 gshell reads a task's MMU byte back to find a block.
+void test_2m_mmu_reads_back_all_eight_bits()
+{
+    g_mem.setBlockCount(256);
+    g_gime.reset();
+    g_gime.write(0xFFA0, 0xF8);
+    g_gime.write(0xFFAF, 0xC5);
+    for (uint8_t bus : {0x00, 0x80, 0xFF}) {
+        g_gime.setFloatingBus(bus);
+        TEST_ASSERT_EQUAL_HEX8(0xF8, g_gime.read(0xFFA0));
+        TEST_ASSERT_EQUAL_HEX8(0xC5, g_gime.read(0xFFAF));
+        TEST_ASSERT_EQUAL_HEX8(0x38, g_gime.read(0xFFA8));   // reset value
+    }
 }
 
 // FF9B is stored; at 2 MB its bits 5-4 wrap away, so the CPU's map never moves.
@@ -533,7 +548,8 @@ int main()
     RUN_TEST(test_vblank_start_line_never_for_infinite_mode);
     RUN_TEST(test_512k_mmu_bits_7_6_ignored);
     RUN_TEST(test_2m_mmu_uses_all_eight_bits);
-    RUN_TEST(test_2m_mmu_reads_back_six_bits_and_floating);
+    RUN_TEST(test_512k_mmu_reads_back_six_bits_and_floating);
+    RUN_TEST(test_2m_mmu_reads_back_all_eight_bits);
     RUN_TEST(test_ff9b_does_not_move_the_cpu_map);
     RUN_TEST(test_record_line_carries_the_ff9b_bank);
     return UNITY_END();
