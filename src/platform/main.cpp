@@ -53,27 +53,27 @@ void taskPrintStats()
 #endif
 
 #ifdef GIME_TRACE
-// Core 0: drains the video trace core 1 fills (emu/video_trace.h) to the serial port, a
-// line per entry, and the counters once a second. Serial blocks this task, never core 1:
-// what doesn't fit in the ring is dropped and counted.
-void traceTask(void*)
+// Core 0, from sysTask's loop: drains the video trace core 1 fills (emu/video_trace.h) to
+// the serial port, a line per entry. Serial blocks sysTask, never core 1: what doesn't fit
+// in the ring is dropped and counted. No task of its own: its stack would come out of the
+// internal RAM the SD file browser needs.
+constexpr int kTraceWakeMs = 20, kTraceWakesPerSecond = 1000 / kTraceWakeMs, kTraceBatch = 64;
+
+void traceDrain()
 {
-    TracePrinter printer;
+    static TracePrinter printer;    // keeps a snapshot's first half between calls
     TraceEntry e;
     char line[160];
-    TickType_t last = xTaskGetTickCount();
-    for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(20));
-        for (int i = 0; i < 64 && g_machine.trace.pop(e); i++) {
-            const int n = printer.format(e, line, sizeof line);
-            if (n > 0) Serial.write(reinterpret_cast<const uint8_t*>(line), size_t(n));
-        }
-        if (xTaskGetTickCount() - last >= pdMS_TO_TICKS(1000)) {
-            last = xTaskGetTickCount();
-            Serial.printf("C writes=%u suppressed=%u dropped=%u\n", unsigned(g_machine.trace.writes()),
-                          unsigned(g_machine.trace.suppressed()), unsigned(g_machine.trace.dropped()));
-        }
+    for (int i = 0; i < kTraceBatch && g_machine.trace.pop(e); i++) {
+        const int n = printer.format(e, line, sizeof line);
+        if (n > 0) Serial.write(reinterpret_cast<const uint8_t*>(line), size_t(n));
     }
+}
+
+void tracePrintCounters()
+{
+    Serial.printf("C writes=%u suppressed=%u dropped=%u\n", unsigned(g_machine.trace.writes()),
+                  unsigned(g_machine.trace.suppressed()), unsigned(g_machine.trace.dropped()));
 }
 #endif
 
@@ -159,8 +159,6 @@ void sysTask(void*)
 
 #ifdef GIME_TRACE
     Serial.println("GIME_TRACE on: pc=instruction start, SAM on bit change, F=state at frame start");
-    if (xTaskCreatePinnedToCore(traceTask, "trace", 4096, nullptr, kSysPriority, nullptr, kSysCore) != pdPASS)
-        fatalHalt("Cannot start trace task");
 #endif
 
     // emuTask may never yield when behind, so core 1's idle task may starve. The
@@ -198,8 +196,18 @@ void sysTask(void*)
     taskPinReport();
     printHeap("input up");
 
+#ifdef GIME_TRACE
+    // Wakes every 20 ms to drain the trace; the once-a-second work runs every 50th wake.
+    for (int wake = 1;; wake++) {
+        vTaskDelay(pdMS_TO_TICKS(kTraceWakeMs));
+        traceDrain();
+        if (wake < kTraceWakesPerSecond) continue;
+        wake = 0;
+        tracePrintCounters();
+#else
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));
+#endif
         perfPrint();
         printReset();
         perfOverlayUpdate();
