@@ -239,6 +239,11 @@ Everything the callback touches had to be made fast and safe to use from an inte
 
 ### Memory placement
 
+The 32K ROM, the 16K cartridge and the 8K ROM-write scratch (`emu::RomBuffers`, 56 KB) are not in
+`Memory`: the platform allocates them from internal RAM at boot (`allocateRomBuffers()`,
+`heap_caps_malloc` with `MALLOC_CAP_INTERNAL`, Task 40) and attaches them with
+`Memory::attachRomBuffers()`, so they are not in static DRAM. Host tests attach a static one.
+
 All 2 MB is allocated at boot, 256 blocks of 8K (`ram_alloc.cpp`), whatever size is in use.
 All 256 blocks come from PSRAM (Task 39; the 64K the power-on map uses, blocks `$38-$3F`,
 used to be internal RAM, which WiFi needs). Both the CPU and the callback reach any block through the same 256-entry pointer

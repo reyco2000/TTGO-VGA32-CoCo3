@@ -137,6 +137,9 @@ void diskPrintStats();          // one line to Serial per call
 #endif
 
 // --- ram_alloc.cpp ----------------------------------------------------------
+// ROM, cartridge and ROM-write scratch (56 KB) in one internal-RAM heap block, attached to the
+// machine. Call before allocateCocoRam() and loadRoms(); false if the block is not available.
+bool allocateRomBuffers(emu::Coco3&);
 // All kMaxBlockCount (2 MB), whatever size is in use, all from PSRAM (Task 39).
 // All or nothing: on failure nothing stays allocated or attached and *failedBlock names the block.
 bool allocateCocoRam(emu::Coco3&, int* failedBlock = nullptr);

@@ -11,10 +11,12 @@ static uint8_t g_blocks[256][0x2000];   // 2 MB: every block the 2M mode has
 static uint8_t g_rom[0x8000];
 static uint8_t g_cart[0x2000];
 static Memory  g_mem;
+static RomBuffers g_romBuf;
 static Gime    g_gime(g_mem);
 
 void setUp()
 {
+    g_mem.attachRomBuffers(&g_romBuf);
     g_mem.setBlockCount(64);
     for (int i = 0; i < 256; i++) {
         memset(g_blocks[i], i, sizeof g_blocks[i]);

@@ -127,6 +127,9 @@ void sysTask(void*)
         fatalHalt(msg);
     }
 
+    if (!allocateRomBuffers(g_machine)) fatalHalt("Out of memory: ROM buffers (56K internal)");
+    printHeap("after ROM buffers");
+
     int failedBlock = -1;
     if (!allocateCocoRam(g_machine, &failedBlock)) {
         snprintf(msg, sizeof msg, "Out of memory: CoCo RAM block 0x%02X", failedBlock);

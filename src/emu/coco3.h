@@ -31,6 +31,8 @@ public:
     // Every block has to be attached before reset(): Memory holds null
     // pointers until the first remap. All kMaxBlockCount of them, for 2 MB.
     void attachRam(int block, uint8_t* p);
+    // The 56 KB of ROM, cartridge and ROM-write scratch (Memory, memory.h). Before loadRoms().
+    void attachRomBuffers(RomBuffers* b) { mem.attachRomBuffers(b); }
     // kBlockCount (512K, the power-on size) or kMaxBlockCount (2 MB). Taken at the
     // next hard reset, as a real upgrade is seen only from power-on; a soft reset
     // keeps the size the machine has. mem.blockCount() is that size.

@@ -16,6 +16,7 @@ using namespace emu;
 static uint8_t g_blocks[256][0x2000];   // 2 MB: every block the 2M mode has
 alignas(4) static uint8_t g_out[640];
 static Memory  g_mem;
+static RomBuffers g_romBuf;
 static Gime    g_gime(g_mem);
 
 static const uint32_t kText = 0x10000;  // physical address of test text
@@ -54,6 +55,7 @@ static uint8_t hiresRow(uint8_t c, int row) { return row < 11 ? font_gime[c * 12
 
 void setUp()
 {
+    g_mem.attachRomBuffers(&g_romBuf);
     g_mem.setBlockCount(64);
     for (int i = 0; i < 256; i++) g_mem.attachBlock(i, g_blocks[i]);
     memset(g_blocks, 0x20, sizeof g_blocks);
@@ -858,6 +860,7 @@ void test_publish_swaps_front_and_back()
 static uint8_t g_rom[0x8000];
 static uint8_t g_cart[0x2000];
 static Coco3   g_m;
+static RomBuffers g_romBuf2;
 
 void test_line_state_recorded_per_line()
 {
@@ -881,6 +884,7 @@ void test_line_state_recorded_per_line()
     };
     memcpy(g_rom, prog, sizeof prog);
     g_rom[0x7FFE] = 0x80; g_rom[0x7FFF] = 0x00;
+    g_m.attachRomBuffers(&g_romBuf2);
     g_m.loadRoms(g_rom, g_cart);
     g_m.reset(true);
     const uint8_t before = g_m.video.front.load();
@@ -910,6 +914,7 @@ void test_boot_renders_text()
     TEST_ASSERT_TRUE(readRom(std::string(dir) + "/coco3.rom", coco3, sizeof coco3));
     TEST_ASSERT_TRUE(readRom(std::string(dir) + "/disk11.rom", disk, sizeof disk));
     for (int i = 0; i < 64; i++) g_m.attachRam(i, g_blocks[i]);
+    g_m.attachRomBuffers(&g_romBuf2);
     g_m.loadRoms(coco3, disk);
     g_m.reset(true);
     for (int f = 0; f < 120; f++) g_m.runFrame();

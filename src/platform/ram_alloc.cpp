@@ -6,6 +6,17 @@
 
 using namespace emu;
 
+// The ROM, cartridge and ROM-write scratch (56 KB, emu::RomBuffers) from internal RAM, as one
+// heap block: not static, so the static DRAM segment keeps room for WiFi (Task 40). Not
+// malloc()/new: anything of 4096 bytes or more goes to PSRAM, and the ROM has to stay internal.
+bool allocateRomBuffers(Coco3& m)
+{
+    void* p = heap_caps_malloc(sizeof(RomBuffers), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!p) return false;
+    m.attachRomBuffers(static_cast<RomBuffers*>(p));
+    return true;
+}
+
 // All 2 MB, all from PSRAM (Task 39), whatever the size in use, so the F3 menu's switch never allocates.
 bool allocateCocoRam(Coco3& m, int* failedBlock)
 {

@@ -20,6 +20,7 @@ static uint8_t g_blocks[256][0x2000];   // 2 MB: every block the 2M mode has
 static uint8_t g_rom[0x8000];
 static uint8_t g_cart[0x2000];
 static Coco3   g_m;
+static RomBuffers g_romBuf;
 
 static void put(uint16_t off, std::initializer_list<uint8_t> bytes)
 {
@@ -42,6 +43,7 @@ static void bootTiny()
 
 void setUp()
 {
+    g_m.attachRomBuffers(&g_romBuf);
     for (int i = 0; i < 256; i++) g_m.attachRam(i, g_blocks[i]);
     g_m.setRamBlocks(64);
     g_m.setCpuModel(CpuModel::MC6809);
