@@ -17,6 +17,50 @@ std::atomic<uint32_t> g_ramBlocks{kBlockCount};
 std::atomic<CpuModel> g_cpuModel{CpuModel::MC6809};
 
 namespace {
+// Who holds the pause (PauseHolders' mask). g_pauseRequest follows it: see pauseHold.
+std::atomic<uint8_t> s_pauseMask{0};
+// What the machine runs now (set at each reset), for core 0; and core 1's own cycle count.
+std::atomic<uint32_t> s_runBlocks{kBlockCount};
+std::atomic<bool> s_run6309{false};
+uint64_t s_cpuCycles;
+} // namespace
+
+void pauseHold(PauseOwner who, bool on)
+{
+    uint8_t m = s_pauseMask.load();
+    PauseHolders h;
+    do {
+        h.mask = m;
+        h.hold(who, on);
+    } while (!s_pauseMask.compare_exchange_weak(m, h.mask));
+    // Two holders on two tasks can store in the other order than their CASes ran: each one
+    // stores what the mask says, then looks again, and stores again if it moved meanwhile.
+    // The last to store saw the mask unchanged after its store, so the request matches it.
+    for (;;) {
+        const uint8_t now = s_pauseMask.load();
+        g_pauseRequest.store(now != 0);
+        if (s_pauseMask.load() == now) break;
+    }
+    // The caller's next read of g_paused stays after the store (emuTask's side: see there).
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+
+bool pauseHeld(PauseOwner who)
+{
+    PauseHolders h;
+    h.mask = s_pauseMask.load();
+    return h.held(who);
+}
+
+void emuMachineNow(uint32_t* blocks, bool* hd6309)
+{
+    *blocks = s_runBlocks.load(std::memory_order_relaxed);
+    *hd6309 = s_run6309.load(std::memory_order_relaxed);
+}
+
+uint64_t emuCpuCycles() { return s_cpuCycles; }
+
+namespace {
 
 constexpr size_t kMinPsram = 512 * 1024;
 constexpr int64_t kTickUs = 1000000 / configTICK_RATE_HZ;
@@ -181,6 +225,8 @@ void sysTask(void*)
     const uint32_t resetUs = uint32_t(esp_timer_get_time() - r0);
     Serial.printf("reset: %uK RAM, %s, %u us\n", unsigned(g_machine.mem.blockCount() * 8),
                   g_machine.cpu.model() == CpuModel::HD6309 ? "6309" : "6809", unsigned(resetUs));
+    s_runBlocks.store(g_machine.mem.blockCount(), std::memory_order_relaxed);
+    s_run6309.store(g_machine.cpu.model() == CpuModel::HD6309, std::memory_order_relaxed);
 
 #ifdef GIME_TRACE
     Serial.println("GIME_TRACE on: pc=instruction start, SAM on bit change, F=state at frame start");
@@ -194,6 +240,8 @@ void sysTask(void*)
     printHeap("after wifi");
     // Its task only waits for WiFi until emuTask runs, and starts no flash writes.
     dwBegin(network, dwCfg, dw);
+    // Only records the setting: the server starts from debugTick, once WiFi is up.
+    debugBegin(network, networkDebugSaved());
 
     // emuTask may never yield when behind, so core 1's idle task may starve. The
     // Arduino sdkconfig does not subscribe it, which reads as INVALID_ARG here;
@@ -246,6 +294,7 @@ void sysTask(void*)
         printReset();
         wifiTick();
         dwTick();
+        debugTick();
         perfOverlayUpdate();
 #ifdef VGA_STATS
         vgaPrintStats();
@@ -268,12 +317,18 @@ void emuTask(void*)
 
     for (;;) {
         if (g_pauseRequest.load(std::memory_order_acquire)) {
-            g_paused.store(true, std::memory_order_release);
-            while (g_pauseRequest.load(std::memory_order_acquire)) {
-                diskCore1Service();
-                vTaskDelay(1);
-            }
-            g_paused.store(false, std::memory_order_release);
+            // Looked at again once g_paused is false: a holder that took the pause just as it
+            // ended may have read the old g_paused (true) as its acknowledgement, so no frame
+            // runs until the request is seen clear after that store (seq_cst both sides).
+            do {
+                g_paused.store(true);
+                while (g_pauseRequest.load(std::memory_order_acquire)) {
+                    diskCore1Service();
+                    debugCore1Service();
+                    vTaskDelay(1);
+                }
+                g_paused.store(false);
+            } while (g_pauseRequest.load());
             t0 = start = esp_timer_get_time();
             n = 0;
         }
@@ -290,13 +345,17 @@ void emuTask(void*)
             s_resetUs.store(uint32_t(esp_timer_get_time() - r0), std::memory_order_relaxed);
             s_reset6309.store(g_machine.cpu.model() == CpuModel::HD6309, std::memory_order_relaxed);
             s_resetBlocks.store(g_machine.mem.blockCount(), std::memory_order_release);
+            s_runBlocks.store(g_machine.mem.blockCount(), std::memory_order_relaxed);
+            s_run6309.store(g_machine.cpu.model() == CpuModel::HD6309, std::memory_order_relaxed);
         }
         diskCore1Service();
+        debugCore1Service();
 
 #ifdef VGA_STATS
         perfNoteFill(g_machine.audio.size());
 #endif
         g_machine.runFrame();
+        s_cpuCycles += g_machine.cpuCyclesLastFrame;
 #ifdef VGA_STATS
         perfNoteFill(g_machine.audio.size());
 #endif

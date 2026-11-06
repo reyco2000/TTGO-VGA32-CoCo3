@@ -1,15 +1,18 @@
 // license:BSD-3-Clause
 // copyright-holders:reyco
 // The part of the debug HTTP API (Task 45) that knows nothing of the board: parsing, the JSON
-// writer, the request slot between the cores, the pause holders and the HID key table. The
-// server (ESP-IDF) is built on this; the native tests run it.
+// writer, a request's arguments, the register read and write, the network.cfg dump, the request
+// slot between the cores, the pause holders and the HID key table. The server (ESP-IDF,
+// debug_server.cpp) is built on this; the native tests run it.
 #pragma once
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include "emu/cpu6809.h"
 #include "emu/trace_ring.h"
+#include "platform/net_config.h"
 
 // "123" or "0x7B" (any case of x), the whole string, no sign, no overflow.
 inline bool dbgParseU32(const char* s, uint32_t* out)
@@ -115,6 +118,51 @@ inline bool dbgFormValue(const char* form, const char* key, char* out, size_t ca
     return false;
 }
 
+// key is in form, with a value or none ("hard" in "x=1&hard").
+inline bool dbgFormHas(const char* form, const char* key)
+{
+    if (!form || !key || !*key) return false;
+    const size_t kl = strlen(key);
+    while (*form) {
+        const char* end = strchr(form, '&');
+        const size_t len = end ? size_t(end - form) : strlen(form);
+        if (len >= kl && memcmp(form, key, kl) == 0 && (len == kl || form[kl] == '=')) return true;
+        form += len + (end ? 1 : 0);
+    }
+    return false;
+}
+
+// A request's arguments: the form body first, then the query string, as TTGO's WebServer
+// arg() sees them both. Either may be null.
+enum class DbgArg : uint8_t { Absent, Ok, Bad };
+struct DbgArgs {
+    const char* body;
+    const char* query;
+
+    // Bad: there, but not URL-decodable into out (cap with the NUL).
+    DbgArg get(const char* key, char* out, size_t cap) const
+    {
+        const char* f = dbgFormHas(body, key) ? body : dbgFormHas(query, key) ? query : nullptr;
+        if (!f) return DbgArg::Absent;
+        return dbgFormValue(f, key, out, cap) ? DbgArg::Ok : DbgArg::Bad;
+    }
+    bool has(const char* key) const { return dbgFormHas(body, key) || dbgFormHas(query, key); }
+    // A number (dbgParseU32); *out is left alone when Absent or Bad.
+    DbgArg u32(const char* key, uint32_t* out) const
+    {
+        char t[16];
+        const DbgArg a = get(key, t, sizeof t);
+        if (a != DbgArg::Ok) return a;
+        return dbgParseU32(t, out) ? DbgArg::Ok : DbgArg::Bad;
+    }
+    // "1" or "true", as TTGO's resume= and hard=.
+    bool flag(const char* key) const
+    {
+        char t[8];
+        return get(key, t, sizeof t) == DbgArg::Ok && (strcmp(t, "1") == 0 || strcmp(t, "true") == 0);
+    }
+};
+
 // One memory transfer on the API: at most this many bytes.
 constexpr uint32_t kDbgMaxXfer = 4096;
 
@@ -144,6 +192,7 @@ public:
     }
     DbgJson& u(uint32_t v) { return num("%u", v); }
     DbgJson& i(int32_t v) { return num("%d", v); }
+    DbgJson& u64(uint64_t v) { return num("%llu", (unsigned long long)v); }
     DbgJson& b(bool v) { return value(v ? "true" : "false"); }
     DbgJson& s(const char* v)
     {
@@ -199,7 +248,7 @@ private:
     }
     template <class V> DbgJson& num(const char* fmt, V v)
     {
-        char t[16];
+        char t[24];
         snprintf(t, sizeof t, fmt, v);
         return value(t);
     }
@@ -292,6 +341,168 @@ struct PauseHolders {
     bool request() const { return mask != 0; }
     bool held(PauseOwner o) const { return (mask & uint8_t(o)) != 0; }
 };
+
+// --- Registers (/api/registers) -----------------------------------------------------------
+// TTGO's keys. A write is a mask of the keys given, applied on core 1 in this order: d, then
+// a and b over it; w, then e and f over it.
+enum : uint16_t {
+    kDbgRegD = 1u << 0, kDbgRegA = 1u << 1, kDbgRegB = 1u << 2, kDbgRegX = 1u << 3, kDbgRegY = 1u << 4,
+    kDbgRegU = 1u << 5, kDbgRegS = 1u << 6, kDbgRegPc = 1u << 7, kDbgRegDp = 1u << 8, kDbgRegCc = 1u << 9,
+    kDbgRegW = 1u << 10, kDbgRegE = 1u << 11, kDbgRegF = 1u << 12, kDbgRegV = 1u << 13, kDbgRegMd = 1u << 14,
+    kDbgReg6309 = kDbgRegW | kDbgRegE | kDbgRegF | kDbgRegV | kDbgRegMd,
+};
+constexpr int kDbgRegCount = 15;
+
+struct DbgRegWrite {
+    uint16_t mask = 0;
+    uint16_t val[kDbgRegCount] = {};     // by bit number
+    bool has6309() const { return (mask & kDbgReg6309) != 0; }
+};
+
+namespace dbg_detail {
+struct RegKey { const char* key; uint16_t max; };
+// By bit number, as the enum above.
+constexpr RegKey kRegKeys[kDbgRegCount] = {
+    {"d", 0xFFFF}, {"a", 0xFF}, {"b", 0xFF}, {"x", 0xFFFF}, {"y", 0xFFFF}, {"u", 0xFFFF}, {"s", 0xFFFF},
+    {"pc", 0xFFFF}, {"dp", 0xFF}, {"cc", 0xFF}, {"w", 0xFFFF}, {"e", 0xFF}, {"f", 0xFF}, {"v", 0xFFFF},
+    {"md", 0xFF},
+};
+} // namespace dbg_detail
+
+// The keys present in args. False, with *badKey, for a value that is not a number or does not
+// fit its register (8 or 16 bits): TTGO truncates, this refuses. No key at all is mask 0.
+inline bool dbgRegParse(const DbgArgs& args, DbgRegWrite* out, const char** badKey)
+{
+    *out = DbgRegWrite{};
+    for (int i = 0; i < kDbgRegCount; i++) {
+        uint32_t v = 0;
+        const DbgArg a = args.u32(dbg_detail::kRegKeys[i].key, &v);
+        if (a == DbgArg::Absent) continue;
+        if (a == DbgArg::Bad || v > dbg_detail::kRegKeys[i].max) {
+            *badKey = dbg_detail::kRegKeys[i].key;
+            return false;
+        }
+        out->mask = uint16_t(out->mask | (1u << i));
+        out->val[i] = uint16_t(v);
+    }
+    return true;
+}
+
+// Core 1, between instructions. After an md write the caller re-syncs the CPU's mode.
+inline void dbgRegApply(const DbgRegWrite& w, emu::Regs6809& r)
+{
+    auto has = [&](uint16_t bit) { return (w.mask & bit) != 0; };
+    auto val = [&](uint16_t bit) {
+        int i = 0;
+        while (!(bit & (1u << i))) i++;
+        return w.val[i];
+    };
+    if (has(kDbgRegD)) r.d = val(kDbgRegD);
+    if (has(kDbgRegA)) r.a = uint8_t(val(kDbgRegA));
+    if (has(kDbgRegB)) r.b = uint8_t(val(kDbgRegB));
+    if (has(kDbgRegX)) r.x = val(kDbgRegX);
+    if (has(kDbgRegY)) r.y = val(kDbgRegY);
+    if (has(kDbgRegU)) r.u = val(kDbgRegU);
+    if (has(kDbgRegS)) r.s = val(kDbgRegS);
+    if (has(kDbgRegPc)) r.pc = val(kDbgRegPc);
+    if (has(kDbgRegDp)) r.dp = uint8_t(val(kDbgRegDp));
+    if (has(kDbgRegCc)) r.cc = uint8_t(val(kDbgRegCc));
+    if (has(kDbgRegW)) r.w = val(kDbgRegW);
+    if (has(kDbgRegE)) r.e = uint8_t(val(kDbgRegE));
+    if (has(kDbgRegF)) r.f = uint8_t(val(kDbgRegF));
+    if (has(kDbgRegV)) r.v = val(kDbgRegV);
+    if (has(kDbgRegMd)) r.md = uint8_t(val(kDbgRegMd));
+}
+
+// TTGO's register object: numbers in decimal, CC's flags E..C as 0/1, then cpu, the 6309's
+// e f w v md and native (md bit 0) only on the HD6309, then cycles.
+inline void dbgRegsJson(const emu::Regs6809& r, bool hd6309, uint64_t cycles, DbgJson& j)
+{
+    j.open('{').key("a").u(r.a).key("b").u(r.b).key("d").u(r.d).key("x").u(r.x).key("y").u(r.y);
+    j.key("u").u(r.u).key("s").u(r.s).key("pc").u(r.pc).key("dp").u(r.dp).key("cc").u(r.cc);
+    static const char* const kFlags[8] = {"E", "F", "H", "I", "N", "Z", "V", "C"};
+    j.key("flags").open('{');
+    for (int i = 0; i < 8; i++) j.key(kFlags[i]).u((r.cc >> (7 - i)) & 1u);
+    j.close('}');
+    j.key("cpu").s(hd6309 ? "6309" : "6809");
+    if (hd6309) {
+        j.key("e").u(r.e).key("f").u(r.f).key("w").u(r.w).key("v").u(r.v).key("md").u(r.md);
+        j.key("native").u(r.md & 1u);
+    }
+    j.key("cycles").u64(cycles).close('}');
+}
+
+// --- network.cfg (/api/nvram) --------------------------------------------------------------
+// Every "key=value" line of the file as a JSON string pair, the key in lower case, the last
+// line of a key only (as the file is read), blanks around both trimmed. password is never
+// sent: "set" or "". Lines with no =, an empty key or one starting with # are skipped.
+inline void dbgCfgJson(const char* text, DbgJson& j)
+{
+    j.open('{');
+    auto blank = [](char c) { return c == ' ' || c == '\t'; };
+    // The key of the line at t (length len): its start and length, or false.
+    auto keyOf = [&](const char* t, size_t len, const char** k, size_t* kl, const char** v, size_t* vl) {
+        const char* eq = static_cast<const char*>(memchr(t, '=', len));
+        if (!eq) return false;
+        const char* ks = t;
+        const char* ke = eq;
+        while (ks < ke && blank(*ks)) ks++;
+        while (ke > ks && blank(ke[-1])) ke--;
+        if (ks == ke || *ks == '#') return false;
+        const char* vs = eq + 1;
+        const char* ve = t + len;
+        while (vs < ve && blank(*vs)) vs++;
+        while (ve > vs && blank(ve[-1])) ve--;
+        *k = ks;
+        *kl = size_t(ke - ks);
+        *v = vs;
+        *vl = size_t(ve - vs);
+        return true;
+    };
+    auto sameKey = [](const char* a, const char* b, size_t n) {
+        for (size_t i = 0; i < n; i++) {
+            const char x = a[i] >= 'A' && a[i] <= 'Z' ? char(a[i] + 32) : a[i];
+            const char y = b[i] >= 'A' && b[i] <= 'Z' ? char(b[i] + 32) : b[i];
+            if (x != y) return false;
+        }
+        return true;
+    };
+    for (const char* t = text; t && *t;) {
+        const char* next;
+        const size_t len = netcfg_detail::lineAt(t, &next);
+        const char *k, *v;
+        size_t kl, vl;
+        if (keyOf(t, len, &k, &kl, &v, &vl)) {
+            bool later = false;
+            for (const char* u = next; *u && !later;) {
+                const char* n2;
+                const size_t l2 = netcfg_detail::lineAt(u, &n2);
+                const char *k2, *v2;
+                size_t kl2, vl2;
+                later = keyOf(u, l2, &k2, &kl2, &v2, &vl2) && kl2 == kl && sameKey(k, k2, kl);
+                u = n2;
+            }
+            if (!later) {
+                char key[24], val[72];
+                if (kl < sizeof key) {
+                    for (size_t i = 0; i < kl; i++) key[i] = k[i] >= 'A' && k[i] <= 'Z' ? char(k[i] + 32) : k[i];
+                    key[kl] = 0;
+                    if (strcmp(key, "password") == 0) {
+                        j.key(key).s(vl ? "set" : "");
+                    } else {
+                        // a value past val is cut: network.cfg's are at most 63 bytes
+                        const size_t n = vl < sizeof val ? vl : sizeof val - 1;
+                        memcpy(val, v, n);
+                        val[n] = 0;
+                        j.key(key).s(val);
+                    }
+                }
+            }
+        }
+        t = next;
+    }
+    j.close('}');
+}
 
 // --- Keys -------------------------------------------------------------------------------
 // FabGL 1.0.9's VirtualKey numbers (enum VirtualKey in fabutils.h; VK_NONE is 0). Task 45d

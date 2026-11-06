@@ -16,8 +16,9 @@
 #    renamed section holds anything but the expected class's code, or if there is
 #    nothing to rename: either means FabGL changed.
 #
-# 2. libc time, stdio, strtol/strtoul/atoi and environment objects (~8.7 KB). The framework's
-#    prebuilt sections.ld puts them in IRAM because of CONFIG_SPIRAM_CACHE_LIB*_IN_IRAM:
+# 2. libc time, stdio, strtol/strtoul/atoi and environment objects (~8.7 KB), and two string
+#    objects only httpd links (Task 45b). The framework's prebuilt sections.ld puts them in
+#    IRAM because of CONFIG_SPIRAM_CACHE_LIB*_IN_IRAM:
 #    with the PSRAM workaround the ROM copies can't be used, and the IRAM copies keep
 #    them callable with the cache off, as ROM code is. Nothing here calls them that way.
 #    A filtered copy of the framework's sections.ld is written to the build dir, which
@@ -28,8 +29,8 @@
 #    rules take its code and rodata. The copy is made from the pinned framework's file
 #    at each build; nothing is vendored. The build fails if a line or entry it expects
 #    is missing.
-#    mem*, str* and ctype stay in IRAM: the VGA interrupt and core 1 use them. So do
-#    itoa and utoa: abort() and __assert_func, in IRAM, call itoa.
+#    The other mem*, str* and ctype objects stay in IRAM: the VGA interrupt and core 1 use
+#    them. So do itoa and utoa: abort() and __assert_func, in IRAM, call itoa.
 import hashlib
 import os
 import re
@@ -127,6 +128,10 @@ MOVED = [
     "strtol", "strtoul", "sccl", "atoi",
     # environment
     "getenv_r", "envlock",
+    # Task 45b: esp_http_server's (httpd_parse: strncasecmp; httpd_ws: strtok_r), linked only
+    # for it. Its task is on core 0 and never runs with the cache off; nothing in IRAM calls
+    # them (core 1 and the VGA interrupt use mem*, str*cpy/len/chr, not these).
+    "strncasecmp", "strtok_r",
 ]
 
 

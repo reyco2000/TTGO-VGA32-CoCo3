@@ -12,7 +12,7 @@
 namespace {
 
 // Written once by load, before inputTask starts; after that the saved ones only by inputTask.
-bool s_running = false, s_saved = false;
+bool s_running = false, s_saved = false, s_debug = false;
 char s_savedSsid[kWifiSsidMax + 1];     // the file's ssid=, "" for none or a bad one
 
 // Zeroes, then frees: the buffers held the password.
@@ -45,7 +45,7 @@ void logDw(const char* used, DwCfg cfg, const NetDw& dw)
 
 bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg, NetDw* dw, DwCfg* dwCfg)
 {
-    s_running = s_saved = false;
+    s_running = s_saved = s_debug = false;
     *cfg = netCfgWifi(nullptr, wifi);
     *dwCfg = netCfgDw(nullptr, dw);
     if (!sdMount()) {
@@ -64,6 +64,7 @@ bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg, NetDw* dw, DwCfg* dwCfg)
     else if (n < 0) Serial.printf("%s: unreadable, network off\n", used);
     else {
         s_running = s_saved = netCfgParse(buf);
+        s_debug = netCfgDebug(buf);
         *cfg = netCfgWifi(buf, wifi);
         if (*cfg == WifiCfg::Ok) strcpy(s_savedSsid, wifi->ssid);
         // The SSID may be shown; the password only as set or not.
@@ -140,6 +141,24 @@ bool networkConfigSaveWifi(const char* ssid, const char* pass, char* why, size_t
     return ok;
 }
 
+bool networkConfigSaveDebug(bool on)
+{
+    char* const old = static_cast<char*>(malloc(kNetCfgMax + 1));
+    char* const out = static_cast<char*>(malloc(kNetCfgMax + kNetCfgDebugSlack));
+    bool ok = old && out;
+    if (ok) {
+        // As networkConfigSave: a file that can't be read is left alone, not replaced.
+        const int n = sdConfigRead("network.cfg", old, kNetCfgMax, nullptr);
+        ok = n >= 0 && netCfgSerializeDebug(on, n > 0 ? old : nullptr, out, kNetCfgMax + kNetCfgDebugSlack) &&
+             sdConfigWrite("network.cfg", out);
+    }
+    wipeFree(old, kNetCfgMax + 1);      // both held the password
+    wipeFree(out, kNetCfgMax + kNetCfgDebugSlack);
+    if (ok) s_debug = on;
+    Serial.printf("network.cfg: debug %s%s\n", on ? "on" : "off", ok ? "" : ": save FAILED");
+    return ok;
+}
+
 WifiCfg networkConfigReadWifi(NetWifi* wifi)
 {
     WifiCfg cfg = netCfgWifi(nullptr, wifi);
@@ -155,3 +174,4 @@ const char* networkSavedSsid() { return s_savedSsid; }
 
 bool networkRunning() { return s_running; }
 bool networkSaved() { return s_saved; }
+bool networkDebugSaved() { return s_debug; }

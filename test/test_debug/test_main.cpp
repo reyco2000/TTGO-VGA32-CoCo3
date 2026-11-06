@@ -446,6 +446,136 @@ void test_png_sink_failure_is_reported()
     TEST_ASSERT_FALSE(png.end());
 }
 
+// --- Task 45b: arguments, registers, the network.cfg dump ----------------------------------
+
+void test_form_has_and_args()
+{
+    TEST_ASSERT_TRUE(dbgFormHas("a=1&pc=2", "pc"));
+    TEST_ASSERT_TRUE(dbgFormHas("hard", "hard"));
+    TEST_ASSERT_TRUE(dbgFormHas("x=1&hard&y", "hard"));
+    TEST_ASSERT_FALSE(dbgFormHas("pcx=1", "pc"));
+    TEST_ASSERT_FALSE(dbgFormHas("xpc=1", "pc"));
+    TEST_ASSERT_FALSE(dbgFormHas("", "pc"));
+    TEST_ASSERT_FALSE(dbgFormHas(nullptr, "pc"));
+
+    char v[8];
+    DbgArgs a{"pc=0x10&data=%zz", "pc=5&space=phys&long=123456789"};
+    TEST_ASSERT_EQUAL_INT(int(DbgArg::Ok), int(a.get("pc", v, sizeof v)));
+    TEST_ASSERT_EQUAL_STRING("0x10", v);                // the body wins
+    TEST_ASSERT_EQUAL_INT(int(DbgArg::Ok), int(a.get("space", v, sizeof v)));
+    TEST_ASSERT_EQUAL_STRING("phys", v);                // then the query string
+    TEST_ASSERT_EQUAL_INT(int(DbgArg::Bad), int(a.get("data", v, sizeof v)));
+    TEST_ASSERT_EQUAL_INT(int(DbgArg::Bad), int(a.get("long", v, sizeof v)));   // too long is bad, not absent
+    TEST_ASSERT_EQUAL_INT(int(DbgArg::Absent), int(a.get("x", v, sizeof v)));
+    TEST_ASSERT_TRUE(a.has("long"));
+    TEST_ASSERT_FALSE(a.has("x"));
+
+    uint32_t n = 0;
+    TEST_ASSERT_EQUAL_INT(int(DbgArg::Ok), int(a.u32("pc", &n)));
+    TEST_ASSERT_EQUAL_UINT32(16, n);
+    TEST_ASSERT_EQUAL_INT(int(DbgArg::Bad), int(a.u32("space", &n)));
+    n = 77;
+    TEST_ASSERT_EQUAL_INT(int(DbgArg::Absent), int(a.u32("x", &n)));
+    TEST_ASSERT_EQUAL_UINT32(77, n);
+    TEST_ASSERT_TRUE(a.flag("long") == false);
+    DbgArgs f{"resume=1&r2=true&r3=0", nullptr};
+    TEST_ASSERT_TRUE(f.flag("resume"));
+    TEST_ASSERT_TRUE(f.flag("r2"));
+    TEST_ASSERT_FALSE(f.flag("r3"));
+    TEST_ASSERT_FALSE(f.flag("none"));
+    DbgArgs none{nullptr, nullptr};
+    TEST_ASSERT_EQUAL_INT(int(DbgArg::Absent), int(none.get("pc", v, sizeof v)));
+}
+
+void test_reg_write()
+{
+    DbgRegWrite w;
+    const char* bad = nullptr;
+    TEST_ASSERT_TRUE(dbgRegParse(DbgArgs{"pc=0x3f00&a=0x12&cc=0x50", nullptr}, &w, &bad));
+    TEST_ASSERT_EQUAL_HEX16(kDbgRegPc | kDbgRegA | kDbgRegCc, w.mask);
+    TEST_ASSERT_FALSE(w.has6309());
+
+    emu::Regs6809 r{};
+    r.d = 0xAABB;
+    r.pc = 1;
+    dbgRegApply(w, r);
+    TEST_ASSERT_EQUAL_HEX16(0x3F00, r.pc);
+    TEST_ASSERT_EQUAL_HEX16(0x12BB, r.d);
+    TEST_ASSERT_EQUAL_HEX8(0x50, r.cc);
+
+    // d first, then its halves: a and b given with d win over it, as TTGO
+    TEST_ASSERT_TRUE(dbgRegParse(DbgArgs{"d=0x1234&b=0x99", nullptr}, &w, &bad));
+    dbgRegApply(w, r);
+    TEST_ASSERT_EQUAL_HEX16(0x1299, r.d);
+    TEST_ASSERT_TRUE(dbgRegParse(DbgArgs{"w=0x1111&e=0x22&v=0x3333&md=1", nullptr}, &w, &bad));
+    TEST_ASSERT_TRUE(w.has6309());
+    dbgRegApply(w, r);
+    TEST_ASSERT_EQUAL_HEX16(0x2211, r.w);
+    TEST_ASSERT_EQUAL_HEX16(0x3333, r.v);
+    TEST_ASSERT_EQUAL_HEX8(1, r.md);
+    TEST_ASSERT_TRUE(dbgRegParse(DbgArgs{"x=1&y=2&u=3&s=4&dp=5&f=6", nullptr}, &w, &bad));
+    dbgRegApply(w, r);
+    TEST_ASSERT_EQUAL_UINT16(1, r.x);
+    TEST_ASSERT_EQUAL_UINT16(2, r.y);
+    TEST_ASSERT_EQUAL_UINT16(3, r.u);
+    TEST_ASSERT_EQUAL_UINT16(4, r.s);
+    TEST_ASSERT_EQUAL_UINT8(5, r.dp);
+    TEST_ASSERT_EQUAL_HEX16(0x2206, r.w);
+
+    TEST_ASSERT_FALSE(dbgRegParse(DbgArgs{"a=256", nullptr}, &w, &bad));
+    TEST_ASSERT_EQUAL_STRING("a", bad);
+    TEST_ASSERT_FALSE(dbgRegParse(DbgArgs{"pc=0x10000", nullptr}, &w, &bad));
+    TEST_ASSERT_EQUAL_STRING("pc", bad);
+    TEST_ASSERT_FALSE(dbgRegParse(DbgArgs{"x=abc", nullptr}, &w, &bad));
+    TEST_ASSERT_EQUAL_STRING("x", bad);
+    TEST_ASSERT_TRUE(dbgRegParse(DbgArgs{"other=1", nullptr}, &w, &bad));
+    TEST_ASSERT_EQUAL_HEX16(0, w.mask);
+}
+
+void test_regs_json()
+{
+    emu::Regs6809 r{};
+    r.a = 0x12;
+    r.b = 0x34;
+    r.x = 0x100;
+    r.pc = 0xC000;
+    r.cc = 0xD5;    // E F I N Z . . C -> 1101 0101
+    r.w = 0x5678;
+    r.v = 9;
+    r.md = 3;
+    char buf[512];
+    DbgJson j(buf, sizeof buf);
+    dbgRegsJson(r, false, 5000000000ull, j);
+    TEST_ASSERT_TRUE(j.ok());
+    TEST_ASSERT_EQUAL_STRING("{\"a\":18,\"b\":52,\"d\":4660,\"x\":256,\"y\":0,\"u\":0,\"s\":0,\"pc\":49152,\"dp\":0,"
+                             "\"cc\":213,\"flags\":{\"E\":1,\"F\":1,\"H\":0,\"I\":1,\"N\":0,\"Z\":1,\"V\":0,\"C\":1},"
+                             "\"cpu\":\"6809\",\"cycles\":5000000000}",
+                             buf);
+    DbgJson k(buf, sizeof buf);
+    dbgRegsJson(r, true, 7, k);
+    TEST_ASSERT_TRUE(k.ok());
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\"cpu\":\"6309\",\"e\":86,\"f\":120,\"w\":22136,\"v\":9,\"md\":3,\"native\":1,"
+                                     "\"cycles\":7}"));
+}
+
+void test_cfg_json()
+{
+    char buf[256];
+    DbgJson j(buf, sizeof buf);
+    dbgCfgJson("network=on\r\n Password = secret \nSSID=home\n# note\n\nnoequals\nssid=work\ndebug=on", j);
+    TEST_ASSERT_TRUE(j.ok());
+    // keys in lower case, the last line of a key counts, the password only as set
+    TEST_ASSERT_EQUAL_STRING("{\"network\":\"on\",\"password\":\"set\",\"ssid\":\"work\",\"debug\":\"on\"}", buf);
+
+    DbgJson k(buf, sizeof buf);
+    dbgCfgJson("password=\nk=a\"b", k);
+    TEST_ASSERT_EQUAL_STRING("{\"password\":\"\",\"k\":\"a\\\"b\"}", buf);
+
+    DbgJson e(buf, sizeof buf);
+    dbgCfgJson(nullptr, e);
+    TEST_ASSERT_EQUAL_STRING("{}", buf);
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -463,5 +593,9 @@ int main()
     RUN_TEST(test_crc_adler);
     RUN_TEST(test_png);
     RUN_TEST(test_png_sink_failure_is_reported);
+    RUN_TEST(test_form_has_and_args);
+    RUN_TEST(test_reg_write);
+    RUN_TEST(test_regs_json);
+    RUN_TEST(test_cfg_json);
     return UNITY_END();
 }

@@ -77,9 +77,11 @@ void close()
     vgaSetPixelOverlay(s_pixels, false);
     perfOverlaySuspend(false);
     s_active = false;
-    g_pauseRequest.store(false, std::memory_order_release);
-    while (g_paused.load(std::memory_order_acquire)) vTaskDelay(1);     // or the next open could see a stale ack
-    audioMute(false);
+    // An API pause (debug server) outlives the menu: the machine stays paused, and silent.
+    pauseHold(PauseOwner::Menu, false);
+    while (!g_pauseRequest.load(std::memory_order_acquire) && g_paused.load(std::memory_order_acquire))
+        vTaskDelay(1);
+    if (!pauseHeld(PauseOwner::Api)) audioMute(false);
     Serial.printf("menu: closed after %u ms\n", unsigned(millis() - s_openedAt));
 }
 
@@ -314,7 +316,7 @@ void menuOpen()
         s_canvas.setFonts(&fonts[0], &fonts[1], &fonts[2]);
     }
     s_openedAt = millis();
-    g_pauseRequest.store(true, std::memory_order_release);
+    pauseHold(PauseOwner::Menu, true);
     while (!g_paused.load(std::memory_order_acquire)) vTaskDelay(1);
     audioMute(true);
     diskFlushAll();

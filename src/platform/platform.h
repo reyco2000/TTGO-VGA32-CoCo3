@@ -9,6 +9,7 @@
 #include "emu/coco3.h"
 #include "emu/keymap.h"
 #include "emu/palette.h"
+#include "platform/debug_logic.h"
 #include "platform/dw_logic.h"
 #include "platform/input_logic.h"
 #include "platform/menu_logic.h"
@@ -18,11 +19,11 @@
 extern emu::Coco3 g_machine;
 
 // --- main.cpp ---------------------------------------------------------------
-// Set g_pauseRequest, then wait for g_paused: emuTask stops between frames and
+// Ask with pauseHold (below), then wait for g_paused: emuTask stops between frames and
 // stays stopped until the request is cleared. Time spent paused is not owed.
-// After clearing the request, wait for !g_paused before requesting again:
-// g_paused still reads true until emuTask has resumed, so it would not yet
-// acknowledge the new request.
+// g_paused still reads true for a moment after the request is cleared; a request
+// made then takes that as its acknowledgement, which is safe: emuTask looks at the
+// request again after clearing g_paused and runs no frame while it is set.
 extern std::atomic<bool> g_pauseRequest, g_paused;
 // Any core: emuTask resets the machine before its next frame. Ask with
 // menuRequestReset() (menu_logic.h, with kResetNone/Soft/Hard): of two requests in
@@ -35,6 +36,17 @@ extern std::atomic<uint32_t> g_ramBlocks;
 // The same for the CPU, emu::CpuModel::MC6809 (power-on) or HD6309. Never saved.
 extern std::atomic<emu::CpuModel> g_cpuModel;
 void emuTask(void*);
+// Who holds the pause (debug_logic.h): the menu and the debug API each take and drop their
+// own, and g_pauseRequest is on while either holds it, so closing the menu does not end an API
+// pause nor /api/resume one under the open menu. Any task; the only writer of g_pauseRequest.
+// Waiting for g_paused afterwards is the caller's, as above.
+void pauseHold(PauseOwner who, bool on);
+bool pauseHeld(PauseOwner who);
+// Any core: the RAM blocks and the CPU the machine runs now, as of its last reset (g_ramBlocks
+// and g_cpuModel are what the next hard reset takes).
+void emuMachineNow(uint32_t* blocks, bool* hd6309);
+// Core 1 only (a debugRunOnCore1 function): the CPU cycles run since boot, at the last frame's end.
+uint64_t emuCpuCycles();
 
 // --- task_pin.cpp -----------------------------------------------------------
 // Prints the tasks asked for with no core (FabGL's are), which it put on core 0.
@@ -193,6 +205,10 @@ bool networkConfigSaveWifi(const char* ssid, const char* pass, char* why, size_t
 WifiCfg networkConfigReadWifi(NetWifi* wifi);
 // The SSID the file has, as of the boot's load and the saves since ("" for none).
 const char* networkSavedSsid();
+// The Debug Server row's save: debug= replaced, every other line kept; false on any failure,
+// and then the saved value stays as it was. From inputTask, blocking it on the card.
+bool networkConfigSaveDebug(bool on);
+bool networkDebugSaved();       // debug= as of the boot's load and the saves since
 bool networkRunning();          // the layout this boot has
 bool networkSaved();            // what the next boot will read
 
@@ -262,6 +278,29 @@ bool dwShutdown(uint32_t timeoutMs);
 // What network.cfg had at boot for Setup's DriveWire screen (Task 44b): host ("" if none),
 // port and the ROM variant (dw_rom=timeout).
 const NetDw& dwConfig();
+
+// --- debug_server.cpp -------------------------------------------------------
+// The debug HTTP API (docs/debug-api.md), TTGO-VGA32-COCO's routes on ESP-IDF's httpd, port
+// 80, core 0. With it off there is no task, no socket and no buffer; emuTask pays one atomic
+// load a frame.
+// debugBegin: once, from sysTask, after dwBegin and before emuTask: records the setting
+// (network.cfg's debug=, used only with Network On). debugTick: sysTask, about once a second:
+// starts the server when it is on and WiFi is Connected, stops it when it is off or WiFi is
+// not; one line on Serial for each. A stop drops an API pause, so a lost connection never
+// leaves the machine paused. debugSetEnabled: from the menu (inputTask): saves debug= first
+// (false, and nothing changes, if that failed), then starts or stops the server at once. Start
+// and stop are under one mutex, from either task, and a stop waits for the request in flight.
+void debugBegin(bool network, bool savedOn);
+void debugTick();
+bool debugSetEnabled(bool on);
+bool debugEnabled();
+void debugStatusText(char* out, size_t n);  // "Off", "On (no WiFi)" or "http://a.b.c.d"
+// emuTask, between frames and in the pause loop: runs a request waiting for core 1.
+void debugCore1Service();
+// Core 0, a server handler: fn(ctx) on core 1 at its next frame boundary or pause tick (so it
+// also runs with the machine paused or the menu open). False if it did not run within
+// timeoutMs; it never returns while fn may still run.
+bool debugRunOnCore1(DbgSlot::Fn fn, void* ctx, uint32_t timeoutMs);
 
 // --- rom_loader.cpp ---------------------------------------------------------
 constexpr const char* kSdMountPath = "/sdcard";     // FAT volume, for stdio paths
