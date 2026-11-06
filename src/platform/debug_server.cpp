@@ -668,6 +668,8 @@ void debugStatusText(char* out, size_t n)
     }
     char ip[16];
     if (s_running.load(std::memory_order_relaxed) && wifiIp(ip, sizeof ip)) snprintf(out, n, "http://%s", ip);
+    else if (!s_network) snprintf(out, n, "On (Network Off)");
+    else if (s_startFailed) snprintf(out, n, "On (failed)");
     else snprintf(out, n, "On (no WiFi)");
 }
 

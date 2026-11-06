@@ -221,12 +221,13 @@ enum class MenuKey : uint8_t { None, Up, Down, PageUp, PageDown, Home, End, Left
 // The WiFi screen's: WifiScan (free the old list, start a scan; its end goes to
 // wifiScanResult or wifiScanFailed), WifiScanCancel, WifiCloseNets (free the list: back on
 // the actions), WifiConnectNew (free the list, takePick, save and connect), WifiConnectSaved
-// (network.cfg's), WifiDisconnect and WifiForget (Yes in its popup).
+// (network.cfg's), WifiDisconnect, WifiForget (Yes in its popup) and DebugToggle (the Debug
+// Server row in Setup: Enter, Left or Right).
 enum class MenuAct : uint8_t { None, Close, ListDisks, ReadFolder, CloseList, Mount, Eject, NewBlank, Joystick, Keyboard, Monitor,
                                Artifact, Memory, Cpu, Perf, SoftReset, HardReset,
                                Language, KeymapChanged, Network,
                                WifiScan, WifiScanCancel, WifiCloseNets, WifiConnectNew, WifiConnectSaved,
-                               WifiDisconnect, WifiForget };
+                               WifiDisconnect, WifiForget, DebugToggle };
 
 struct MenuSettings {
     bool joyLeft = false, positional = false, composite = false, perfOn = false;
@@ -256,8 +257,12 @@ enum class MenuTile : uint8_t { Disks, Machine, Setup, Reset, About, Resume, Cou
 enum class DisksRow : uint8_t { Drive0, Drive1, Hard0, Hard1, Eject, NewBlank, Count };
 enum class MachineRow : uint8_t { Memory, Cpu, Monitor, Artifact, Count };
 // Wifi shows the station's state (wifi_logic.h); Enter opens the WiFi screen.
-enum class SetupRow : uint8_t { Joystick, KeyboardMode, Language, KeyMapper, Perf, Network, Wifi, Count };
-static_assert(int(SetupRow::Count) <= menudraw::SVW_LIST_ROWS, "the Setup list must fit");
+// Debug is the Debug Server row (On / Off, saved as debug= in network.cfg). The Setup list has
+// more rows than the window shows, so it scrolls (setupTop_); the other lists must fit.
+enum class SetupRow : uint8_t { Joystick, KeyboardMode, Language, KeyMapper, Perf, Network, Wifi, Debug, Count };
+static_assert(int(SetupRow::Count) <= 8, "dirtyRows_ is one byte");
+static_assert(int(DisksRow::Count) <= menudraw::SVW_LIST_ROWS && int(MachineRow::Count) <= menudraw::SVW_LIST_ROWS,
+              "the Disks and Machine lists must fit");
 
 class MenuModel {
 public:
@@ -447,6 +452,18 @@ public:
         return true;
     }
 
+    // The Debug Server row's value (debugStatusText: Off, On (...), http://ip). Like setWifi:
+    // only a new text marks the row. True if it changed.
+    bool setDebugText(const char* text)
+    {
+        if (strncmp(debugText_, text, sizeof debugText_ - 1) == 0) return false;
+        strncpy(debugText_, text, sizeof debugText_ - 1);
+        debugText_[sizeof debugText_ - 1] = 0;
+        markRow(MenuScreen::Setup, int(SetupRow::Debug));
+        return true;
+    }
+    int setupTop() const { return setupTop_; }
+
     // --- the WiFi screen (sv_wifi.cpp) ---------------------------------------------
     // Name and password entry: every key but F3 comes through textKey, repeats too (first
     // false), so a held character types again. Enter and Esc act on a first press only.
@@ -616,7 +633,7 @@ public:
     int rowY(int i) const
     {
         using namespace menudraw;
-        return SVW_LIST_Y + (SVW_LIST_ROWS - rowCount()) / 2 * SVW_ROW_H + i * SVW_ROW_H;
+        return SVW_LIST_Y + (SVW_LIST_ROWS - visibleRows()) / 2 * SVW_ROW_H + (i - topRow()) * SVW_ROW_H;
     }
     // What the status line shows: the last message, or on the file list its note.
     const char* statusText() const
@@ -667,6 +684,7 @@ private:
     {
         screen_ = s;
         if (s != MenuScreen::Main) row_ = 0;
+        setupTop_ = 0;
         full_ = true;
     }
 
@@ -697,6 +715,18 @@ private:
         return MenuAct::None;
     }
 
+    // The rows the window shows, and the first of them (only Setup scrolls).
+    int visibleRows() const { return std::min(rowCount(), menudraw::SVW_LIST_ROWS); }
+    int topRow() const { return screen_ == MenuScreen::Setup ? setupTop_ : 0; }
+    bool rowShown(int i) const { return i >= topRow() && i < topRow() + visibleRows(); }
+    // Scroll the Setup window just far enough to show the cursor.
+    void keepRowShown()
+    {
+        if (screen_ != MenuScreen::Setup) return;
+        if (row_ < setupTop_) setupTop_ = row_;
+        if (row_ >= setupTop_ + menudraw::SVW_LIST_ROWS) setupTop_ = row_ - menudraw::SVW_LIST_ROWS + 1;
+    }
+
     int rowCount() const
     {
         switch (screen_) {
@@ -714,9 +744,11 @@ private:
         switch (k) {
         case MenuKey::Up:
             if (row_ > 0) row_--;
+            keepRowShown();
             return MenuAct::None;
         case MenuKey::Down:
             if (row_ < rowCount() - 1) row_++;
+            keepRowShown();
             return MenuAct::None;
         case MenuKey::Esc:
             goScreen(MenuScreen::Main);
@@ -818,6 +850,8 @@ private:
         case SetupRow::Wifi:
             if (enter) openWifi();
             return MenuAct::None;
+        case SetupRow::Debug:
+            return MenuAct::DebugToggle;
         default:
             settings_.perfOn = !settings_.perfOn;
             return MenuAct::Perf;
@@ -943,7 +977,7 @@ private:
 
     void markRow(MenuScreen s, int r)
     {
-        if (screen_ == s) dirtyRows_ |= uint8_t(1u << r);
+        if (screen_ == s && rowShown(r)) dirtyRows_ |= uint8_t(1u << r);
     }
 
     // The two strings in one line of the status's width.
@@ -1310,6 +1344,7 @@ private:
     {
         goScreen(MenuScreen::Setup);
         row_ = int(SetupRow::Wifi);
+        keepRowShown();
     }
     void beginText(WifiView v)
     {
@@ -1721,7 +1756,8 @@ private:
         default: {
             static const char* const kTitle[3] = {"Disk Manager", "Machine", "Settings"};
             sv_render_wide_frame(c, kTitle[screen_ == MenuScreen::Disks ? 0 : screen_ == MenuScreen::Machine ? 1 : 2], kListHint);
-            for (int i = 0; i < rowCount(); i++) paintRow(c, i, i == row_);
+            for (int i = topRow(); i < topRow() + visibleRows(); i++) paintRow(c, i, i == row_);
+            drawnSetupTop_ = setupTop_;
             draw_status(c, statusText());
             return;
         }
@@ -1758,7 +1794,11 @@ private:
         default: {
             uint8_t rows = dirtyRows_;
             if (drawnCursor_ != cursor) rows |= uint8_t((1u << drawnCursor_) | (1u << cursor));
-            for (int i = 0; i < rowCount(); i++)
+            if (screen_ == MenuScreen::Setup && drawnSetupTop_ != setupTop_) {
+                rows = 0xFF;                    // a scroll: the whole list
+                drawnSetupTop_ = setupTop_;
+            }
+            for (int i = topRow(); i < topRow() + visibleRows(); i++)
                 if (rows & (1u << i)) paintRow(c, i, i == cursor);
             break;
         }
@@ -1822,9 +1862,9 @@ private:
             }
         } else {
             static const char* const kLabel[] = {"Joystick", "Keyboard Mode", "Keyboard Language", "Key Mapper",
-                                                 "Perf overlay", "Network", "WiFi"};
+                                                 "Perf overlay", "Network", "WiFi", "Debug Server"};
             static const uint8_t kIcon[] = {ROW_ICON_JOYSTICK, ROW_ICON_KEYBOARD, ROW_ICON_LANGUAGE, ROW_ICON_KEYCAP,
-                                            ROW_ICON_WIFI, ROW_ICON_WIFI, ROW_ICON_WIFI};
+                                            ROW_ICON_WIFI, ROW_ICON_WIFI, ROW_ICON_WIFI, ROW_ICON_CHECK};
             label = kLabel[i];
             icon = kIcon[i];
             switch (SetupRow(i)) {
@@ -1843,12 +1883,20 @@ private:
                 value = buf;
                 break;
             case SetupRow::Wifi:     value = wifi_; break;
+            case SetupRow::Debug:    value = debugText_[0] ? debugText_ : "Off"; break;
             default:                 value = settings_.perfOn ? "On" : "Off"; break;
             }
         }
         const int y = rowY(i);
         sv_render_wide_row(c, y, label, value, hl);
         draw_row_icon(c, icon, SVW_ICON_X, y + 2, hl ? SVW_DKBLUE : SVW_GREEN, hl ? SVW_WHITE : SVW_BLACK);
+        // Hidden rows: a small arrow at the list's right edge, on the first / last row shown.
+        const uint16_t ink = hl ? SVW_WHITE : SVW_DKBLUE;
+        const int ax = SVW_LIST_X + SVW_LIST_W - 6;
+        if (i == topRow() && topRow() > 0)
+            for (int k = 0; k < 4; k++) c.fillRect(ax - k, y + 4 + k, 2 * k + 1, 1, ink);
+        if (i == topRow() + visibleRows() - 1 && i < rowCount() - 1)
+            for (int k = 0; k < 4; k++) c.fillRect(ax - (3 - k), y + 4 + k, 2 * (3 - k) + 1, 1, ink);
     }
 
     template<class C>
@@ -1993,6 +2041,8 @@ private:
     bool cpu6309Applied_ = false;          // and the same for the CPU
     bool netRunning_ = false;              // the memory layout of this boot: network on
     char wifi_[kMenuNameCols + 1] = "Off"; // the WiFi row's value
+    char debugText_[24] = {};              // the Debug Server row's value
+    int setupTop_ = 0, drawnSetupTop_ = 0; // the Setup window's first row, and as painted
     // The WiFi screen: where the user is, the scan's list (the caller's block), the entry.
     WifiView wfView_ = WifiView::Main;
     int wfRow_ = 0, wfPopSel_ = 0;

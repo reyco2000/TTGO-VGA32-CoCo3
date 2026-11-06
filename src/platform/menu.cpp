@@ -232,6 +232,13 @@ bool pollWifiState()
     return s_model.setWifiPanel(panel) || row;
 }
 
+bool pollDebugText()
+{
+    char text[24];
+    debugStatusText(text, sizeof text);
+    return s_model.setDebugText(text);
+}
+
 void wifiScan()
 {
     freeNets();
@@ -328,6 +335,7 @@ void menuOpen()
     s_model.setNetwork(networkSaved(), networkRunning());
     pollWifiState();
     s_model.setWifiSaved(networkSavedSsid());
+    pollDebugText();
     s_polledAt = millis();
     s_model.setRemap(&inputRemap());
     s_model.setKeyNamer(inputKeyName);
@@ -453,6 +461,10 @@ static void apply(MenuAct act)
         wifiForget();
         pollWifiState();
         break;
+    case MenuAct::DebugToggle:
+        if (!debugSetEnabled(!debugEnabled())) s_model.setStatus("cannot write the card");
+        pollDebugText();
+        break;
     case MenuAct::SoftReset:
         reset(kResetSoft);
         return;
@@ -473,7 +485,9 @@ void menuPoll()
         show();
         return;
     }
-    if (pollWifiState()) show();      // the WiFi row or the panel alone, if on show
+    const bool wifi = pollWifiState();
+    const bool dbg = pollDebugText();
+    if (wifi || dbg) show();      // the WiFi / Debug row or the panel alone, if on show
 }
 
 bool menuWantsRawKey() { return s_active && s_model.wantsRawKey(); }

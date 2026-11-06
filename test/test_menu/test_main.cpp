@@ -1100,6 +1100,8 @@ void test_artifact_cycles_both_ways()
 
 // --- setup ------------------------------------------------------------------
 
+static void assertChangesOnlyIn(std::initializer_list<std::array<int, 4>> rects, const char* what);
+
 void test_setup_rows_toggle_live()
 {
     MenuModel m;
@@ -1123,18 +1125,18 @@ void test_setup_rows_toggle_live()
     m.key(MenuKey::Down, true);
     m.key(MenuKey::Down, true);
     m.key(MenuKey::Down, true);                     // the last row: no wrap
-    TEST_ASSERT_EQUAL_INT(int(SetupRow::Wifi), m.row());
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Debug), m.row());
     render(m);
     TEST_ASSERT_TRUE(shown("Positional"));
-    TEST_ASSERT_TRUE(highlighted("WiFi"));
+    TEST_ASSERT_TRUE(highlighted("Debug Server"));
 }
 
-void test_setup_has_seven_rows_with_labels_and_values()
+void test_setup_has_eight_rows_seven_shown()
 {
     MenuModel m;
     openTile(m, MenuTile::Setup);
-    TEST_ASSERT_EQUAL_INT(7, int(SetupRow::Count));
-    TEST_ASSERT_TRUE(SVW_LIST_ROWS >= 7);
+    TEST_ASSERT_EQUAL_INT(8, int(SetupRow::Count));
+    TEST_ASSERT_EQUAL_INT(7, SVW_LIST_ROWS);
     m.setMappedCount(0);
     render(m);
     TEST_ASSERT_TRUE(shown("Joystick"));
@@ -1150,6 +1152,77 @@ void test_setup_has_seven_rows_with_labels_and_values()
     TEST_ASSERT_TRUE(m.rowY(6) + SVW_ROW_H <= SVW_LIST_Y + SVW_LIST_ROWS * SVW_ROW_H);
     TEST_ASSERT_TRUE(m.rowY(6) + SVW_ROW_H < STATUS_Y - 1);
 }
+void test_setup_scrolls_to_the_debug_row()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Setup);
+    render(m);
+    TEST_ASSERT_FALSE(shown("Debug Server"));
+    for (int i = 0; i < 6; i++) m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(0, m.setupTop());
+    render(m);
+    // A move inside the window repaints two rows only.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Up, true);
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(5), SVW_LIST_W, SVW_ROW_H * 2}}, "move");
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Down, true);                 // the 8th row: the window scrolls by one
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Debug), m.row());
+    TEST_ASSERT_EQUAL_INT(1, m.setupTop());
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("Debug Server"));
+    TEST_ASSERT_FALSE(shown("Joystick"));
+    TEST_ASSERT_TRUE(highlighted("Debug Server"));
+    m.key(MenuKey::Down, true);                 // no wrap
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Debug), m.row());
+    for (int i = 0; i < 7; i++) m.key(MenuKey::Up, true);
+    TEST_ASSERT_EQUAL_INT(0, m.row());
+    TEST_ASSERT_EQUAL_INT(0, m.setupTop());
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("Joystick"));
+    TEST_ASSERT_FALSE(shown("Debug Server"));
+    // Down x7 from the top: the scroll is by one.
+    for (int i = 0; i < 7; i++) m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(1, m.setupTop());
+}
+
+void test_setup_debug_row()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Setup);
+    for (int i = 0; i < 7; i++) m.key(MenuKey::Down, true);
+    const MenuSettings before = m.settings();
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::DebugToggle);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::DebugToggle);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::DebugToggle);
+    TEST_ASSERT_EQUAL_MEMORY(&before, &m.settings(), sizeof before);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Off"));
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_TRUE(m.setDebugText("http://1.2.3.4"));
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(SetupRow::Debug)), SVW_LIST_W, SVW_ROW_H}}, "debug");
+    TEST_ASSERT_TRUE(shown("http://1.2.3.4"));
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_FALSE(m.setDebugText("http://1.2.3.4"));
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_TRUE(m.setDebugText("On (Network Off)"));
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("On (Network Off)"));
+    // Scrolled out: the text is kept and nothing paints.
+    for (int i = 0; i < 7; i++) m.key(MenuKey::Up, true);
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_TRUE(m.setDebugText("On (failed)"));
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    for (int i = 0; i < 7; i++) m.key(MenuKey::Down, true);
+    render(m);
+    TEST_ASSERT_TRUE(shown("On (failed)"));
+}
+
 void test_language_cycles_both_ways_and_wraps()
 {
     MenuModel m;
@@ -3727,7 +3800,9 @@ int main(int, char**)
     RUN_TEST(test_monitor_brings_the_artifact_mode_it_implies);
     RUN_TEST(test_artifact_cycles_both_ways);
     RUN_TEST(test_setup_rows_toggle_live);
-    RUN_TEST(test_setup_has_seven_rows_with_labels_and_values);
+    RUN_TEST(test_setup_has_eight_rows_seven_shown);
+    RUN_TEST(test_setup_scrolls_to_the_debug_row);
+    RUN_TEST(test_setup_debug_row);
     RUN_TEST(test_language_cycles_both_ways_and_wraps);
     RUN_TEST(test_language_in_positional_mode_says_so);
     RUN_TEST(test_key_mapper_row_value_and_opening);

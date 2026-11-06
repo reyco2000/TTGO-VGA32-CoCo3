@@ -297,7 +297,7 @@ void debugBegin(bool network, bool savedOn);
 void debugTick();
 bool debugSetEnabled(bool on);
 bool debugEnabled();
-void debugStatusText(char* out, size_t n);  // "Off", "On (no WiFi)" or "http://a.b.c.d"
+void debugStatusText(char* out, size_t n);  // "Off", "On (Network Off)", "On (no WiFi)", "On (failed)" or "http://a.b.c.d"
 // emuTask, between frames and in the pause loop: runs a request waiting for core 1.
 void debugCore1Service();
 // Core 0, a server handler: fn(ctx) on core 1 at its next frame boundary or pause tick (so it
