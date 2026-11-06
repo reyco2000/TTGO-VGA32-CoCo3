@@ -48,6 +48,7 @@ inline int hexVal(char c)
 // Hex text to bytes: the count, or -1 for an odd length, a bad character, or more than cap bytes.
 inline int dbgHexDecode(const char* s, uint8_t* out, size_t cap)
 {
+    if (!s) return -1;
     const size_t n = strlen(s);
     if (n & 1 || n / 2 > cap || n / 2 > 0x7FFFFFFF) return -1;
     for (size_t i = 0; i < n; i += 2) {
@@ -82,7 +83,7 @@ inline size_t dbgUrlDecode(const char* in, size_t n, char* out, size_t cap)
         if (c == '%') {
             if (i + 2 >= n) return SIZE_MAX;
             const int h = dbg_detail::hexVal(in[i + 1]), l = dbg_detail::hexVal(in[i + 2]);
-            if (h < 0 || l < 0) return SIZE_MAX;
+            if (h < 0 || l < 0 || (h | l) == 0) return SIZE_MAX;   // %00 would cut the string
             c = char(h << 4 | l);
             i += 2;
         } else if (c == '+') {
@@ -216,7 +217,8 @@ private:
                 text("\\r");
             } else if (c == '\t') {
                 text("\\t");
-            } else if (c < 0x20) {
+            } else if (c < 0x20 || c >= 0x80) {
+                // not known to be UTF-8 (a file name): Latin-1 as the code point
                 char t[8];
                 snprintf(t, sizeof t, "\\u%04x", c);
                 text(t);
@@ -243,7 +245,9 @@ public:
 
     bool submit(Fn fn, void* ctx)
     {
-        if (st_.load(std::memory_order_acquire) != Empty) return false;
+        // Filling is private: the winner owns fn_ and ctx_ until it publishes Pending.
+        uint8_t e = Empty;
+        if (!st_.compare_exchange_strong(e, Filling, std::memory_order_acq_rel)) return false;
         fn_ = fn;
         ctx_ = ctx;
         st_.store(Pending, std::memory_order_release);
@@ -270,7 +274,7 @@ public:
     }
 
 private:
-    enum : uint8_t { Empty, Pending, Taken, Done };
+    enum : uint8_t { Empty, Pending, Taken, Done, Filling };
     std::atomic<uint8_t> st_{Empty};
     Fn fn_ = nullptr;
     void* ctx_ = nullptr;

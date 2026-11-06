@@ -42,6 +42,7 @@ void test_hex()
     TEST_ASSERT_EQUAL_INT(2, dbgHexDecode("AbCd", b, sizeof b));
     TEST_ASSERT_EQUAL_UINT8(0xAB, b[0]);
     TEST_ASSERT_EQUAL_INT(0, dbgHexDecode("", b, sizeof b));
+    TEST_ASSERT_EQUAL_INT(-1, dbgHexDecode(nullptr, b, sizeof b));
     TEST_ASSERT_EQUAL_INT(-1, dbgHexDecode("123", b, sizeof b));
     TEST_ASSERT_EQUAL_INT(-1, dbgHexDecode("zz", b, sizeof b));
     TEST_ASSERT_EQUAL_INT(-1, dbgHexDecode("0102030405", b, 4));
@@ -82,6 +83,9 @@ void test_url_form()
     TEST_ASSERT_EQUAL_STRING("a b", v);
     TEST_ASSERT_EQUAL_UINT(1, dbgUrlDecode("a%2", 1, v, sizeof v));    // n cuts the input: "a" only
     TEST_ASSERT_EQUAL_UINT(SIZE_MAX, dbgUrlDecode("a%2", 3, v, sizeof v));
+    TEST_ASSERT_EQUAL_UINT(SIZE_MAX, dbgUrlDecode("a%00b", 5, v, sizeof v));
+    TEST_ASSERT_FALSE(dbgFormValue("p=a%00b", "p", v, sizeof v));
+    TEST_ASSERT_TRUE(dbgFormValue("p=a%01b", "p", v, sizeof v));
 }
 
 void test_mem_range()
@@ -116,6 +120,12 @@ void test_json()
     TEST_ASSERT_TRUE(k.ok());
     TEST_ASSERT_EQUAL_STRING("\"\\u0001\"", c);
 
+    char hi[32];
+    DbgJson h(hi, sizeof hi);
+    h.s("a\xE9\xFF" "b");
+    TEST_ASSERT_TRUE(h.ok());
+    TEST_ASSERT_EQUAL_STRING("\"a\\u00e9\\u00ffb\"", hi);
+
     char small[10];
     DbgJson o(small, sizeof small);
     o.open('{').key("abcdefgh").u(123456).close('}');
@@ -148,6 +158,26 @@ void test_slot_basic()
     s.release();
     TEST_ASSERT_FALSE(s.done());
     TEST_ASSERT_TRUE(s.submit(bump, &n));
+}
+
+void test_slot_two_submitters()
+{
+    for (int round = 0; round < 2000; round++) {
+        DbgSlot s;
+        std::atomic<int> wins{0}, go{0};
+        int n = 0;
+        auto try_submit = [&] {
+            while (!go.load()) {}
+            if (s.submit(bump, &n)) wins++;
+        };
+        std::thread a(try_submit), b(try_submit);
+        go = 1;
+        a.join();
+        b.join();
+        TEST_ASSERT_EQUAL_INT(1, wins.load());
+        TEST_ASSERT_TRUE(s.service());
+        TEST_ASSERT_EQUAL_INT(1, n);
+    }
 }
 
 void test_slot_cancel_race()
@@ -425,6 +455,7 @@ int main()
     RUN_TEST(test_mem_range);
     RUN_TEST(test_json);
     RUN_TEST(test_slot_basic);
+    RUN_TEST(test_slot_two_submitters);
     RUN_TEST(test_slot_cancel_race);
     RUN_TEST(test_pause_holders);
     RUN_TEST(test_hid_table);
