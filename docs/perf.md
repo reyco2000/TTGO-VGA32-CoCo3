@@ -467,6 +467,38 @@ change, before the commit:
 
 No measurable cost.
 
+## IRAM for WiFi (Task 41)
+
+Linking WiFi (`esp_wifi_init`/`esp_wifi_start`) adds about 16.1 KB to `.iram0.text`, almost
+all of it prebuilt (libphy, coexist, rtc, freertos, pp). At e7a2603 IRAM had 2448 bytes free,
+so `extra_script_iram.py` moves code that never runs from an interrupt or with the flash
+cache off to flash, without patching FabGL or the framework:
+
+- FabGL's `BitmappedDisplayController` drawing code, its `Rect` helpers and `SoundGenerator`
+  (about 7.3 KB): their `.iram1.*` sections are renamed to `.text.*` after compiling and before
+  archiving. Nothing here draws through that class or starts that generator.
+- libc time, stdio, `strtol`/`strtoul`/`sccl` and `getenv_r` objects (about 8.7 KB, code and
+  rodata): a filtered copy of the framework's `sections.ld` in the build dir, found first by
+  `-T sections.ld`. `mem*`, `str*`, ctype, `itoa` and `utoa` stay in IRAM (the VGA interrupt,
+  core 1, `abort()` and `__assert_func` use them).
+
+IRAM free is `0x400A0000 - _iram_end`. Static DRAM left is the top of `dram0_0_seg`
+(0x3FFDC200) minus `_heap_start`.
+
+| Build | `.iram0.text` | IRAM free | `.dram0.data` | `.dram0.bss` | static DRAM left |
+|---|---|---|---|---|---|
+| plain, before | 127595 | 2448 | 19532 | 37880 | 67160 |
+| plain, after | 111031 | 19012 | 19360 | 37880 | 67336 |
+| VGA_STATS, before | 128111 | 1932 | 19644 | 40024 | 64904 |
+| VGA_STATS, after | 111547 | 18496 | 19472 | 40024 | 65080 |
+| WiFi probe, plain | 127271 | **2772** | 26196 | 51512 | 46864 |
+| WiFi probe, VGA_STATS | 127787 | **2256** | 26308 | 53656 | 44608 |
+
+The WiFi probe is a scratch build, not in the tree, with the calls above added after "input up".
+Both link. A scan of the final images finds no direct call and no literal from IRAM code into
+the moved code. The one IRAM reference is `esp_reent_init` storing the address of `_cleanup_r`,
+which is not a call.
+
 ## Host throughput (Task 11)
 
 These are HOST figures only. They say nothing about ESP32 speed; the on-device
