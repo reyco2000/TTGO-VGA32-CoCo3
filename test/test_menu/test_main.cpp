@@ -17,6 +17,7 @@
 #include <vector>
 #include "platform/menu_logic.h"
 #include "platform/net_config.h"
+#include "platform/wifi_logic.h"
 
 using namespace menudraw;
 
@@ -1119,19 +1120,20 @@ void test_setup_rows_toggle_live()
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Perf);
     TEST_ASSERT_TRUE(m.settings().perfOn);
     m.key(MenuKey::Down, true);
+    m.key(MenuKey::Down, true);
     m.key(MenuKey::Down, true);                     // the last row: no wrap
-    TEST_ASSERT_EQUAL_INT(int(SetupRow::Network), m.row());
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Wifi), m.row());
     render(m);
     TEST_ASSERT_TRUE(shown("Positional"));
-    TEST_ASSERT_TRUE(highlighted("Network"));
+    TEST_ASSERT_TRUE(highlighted("WiFi"));
 }
 
-void test_setup_has_six_rows_with_labels_and_values()
+void test_setup_has_seven_rows_with_labels_and_values()
 {
     MenuModel m;
     openTile(m, MenuTile::Setup);
-    TEST_ASSERT_EQUAL_INT(6, int(SetupRow::Count));
-    TEST_ASSERT_TRUE(SVW_LIST_ROWS >= 6);
+    TEST_ASSERT_EQUAL_INT(7, int(SetupRow::Count));
+    TEST_ASSERT_TRUE(SVW_LIST_ROWS >= 7);
     m.setMappedCount(0);
     render(m);
     TEST_ASSERT_TRUE(shown("Joystick"));
@@ -1141,9 +1143,11 @@ void test_setup_has_six_rows_with_labels_and_values()
     TEST_ASSERT_TRUE(shown("Key Mapper"));
     TEST_ASSERT_TRUE(shown("Perf overlay"));
     TEST_ASSERT_TRUE(shown("Network"));
-    // Centred as the other lists are, whole rows on the list.
-    TEST_ASSERT_EQUAL_INT(SVW_LIST_Y + (SVW_LIST_ROWS - 6) / 2 * SVW_ROW_H, m.rowY(0));
-    TEST_ASSERT_TRUE(m.rowY(5) + SVW_ROW_H <= SVW_LIST_Y + SVW_LIST_ROWS * SVW_ROW_H);
+    TEST_ASSERT_TRUE(shown("WiFi"));
+    // Centred as the other lists are, whole rows on the list, above the status line.
+    TEST_ASSERT_EQUAL_INT(SVW_LIST_Y + (SVW_LIST_ROWS - 7) / 2 * SVW_ROW_H, m.rowY(0));
+    TEST_ASSERT_TRUE(m.rowY(6) + SVW_ROW_H <= SVW_LIST_Y + SVW_LIST_ROWS * SVW_ROW_H);
+    TEST_ASSERT_TRUE(m.rowY(6) + SVW_ROW_H < STATUS_Y - 1);
 }
 void test_language_cycles_both_ways_and_wraps()
 {
@@ -2425,6 +2429,198 @@ void test_repeats_of_the_captured_key_do_not_move_the_popup()
     TEST_ASSERT_FALSE(hold.holds(0));
 }
 
+
+// --- the WiFi row, network.cfg's WiFi keys and the station's state ---------------------
+
+void test_wifi_row_is_read_only_and_repaints_alone()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Setup);
+    render(m);
+    TEST_ASSERT_TRUE(drawnAt("Off", m.rowY(int(SetupRow::Wifi)) + 1));      // before any state
+    toRow(m, int(SetupRow::Wifi));
+    const MenuSettings before = m.settings();
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
+    TEST_ASSERT_EQUAL_MEMORY(&before, &m.settings(), sizeof before);
+    TEST_ASSERT_EQUAL_STRING("", m.statusText());
+    renderChanges(m);
+    // A new state repaints that row only; the same one again paints nothing.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_TRUE(m.setWifi("Connecting"));
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(SetupRow::Wifi)), SVW_LIST_W, SVW_ROW_H}}, "wifi");
+    TEST_ASSERT_TRUE(drawnAt("Connecting", m.rowY(int(SetupRow::Wifi)) + 1));
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_FALSE(m.setWifi("Connecting"));
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    // Off the Setup screen the text is kept for the next time it shows, and nothing paints.
+    m.key(MenuKey::Esc, true);
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_TRUE(m.setWifi("192.168.1.50"));
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    openTile(m, MenuTile::Setup);
+    render(m);
+    TEST_ASSERT_TRUE(drawnAt("192.168.1.50", m.rowY(int(SetupRow::Wifi)) + 1));
+}
+
+void test_network_cfg_wifi_keys()
+{
+    NetWifi w;
+    TEST_ASSERT_TRUE(netCfgWifi(nullptr, &w) == WifiCfg::None);
+    TEST_ASSERT_TRUE(netCfgWifi("", &w) == WifiCfg::None);
+    TEST_ASSERT_TRUE(netCfgWifi("network=on\n", &w) == WifiCfg::None);    // missing
+    TEST_ASSERT_TRUE(netCfgWifi("network=on\nssid=\npassword=12345678\n", &w) == WifiCfg::None);  // empty
+    // Spaces inside kept, blanks around trimmed, CRLF, keys in any case.
+    TEST_ASSERT_TRUE(netCfgWifi("network=on\r\n SSID = My Home Net \r\nPassword=\tpass word 1\t\r\n", &w) == WifiCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("My Home Net", w.ssid);
+    TEST_ASSERT_EQUAL_STRING("pass word 1", w.password);
+    // An = in the value: all after the first one.
+    TEST_ASSERT_TRUE(netCfgWifi("ssid=a=b\npassword==x=y=z==\n", &w) == WifiCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("a=b", w.ssid);
+    TEST_ASSERT_EQUAL_STRING("=x=y=z==", w.password);
+    // No password line, or an empty one: an open network.
+    TEST_ASSERT_TRUE(netCfgWifi("ssid=cafe", &w) == WifiCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("cafe", w.ssid);
+    TEST_ASSERT_EQUAL_STRING("", w.password);
+    TEST_ASSERT_TRUE(netCfgWifi("ssid=cafe\npassword=\n", &w) == WifiCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("", w.password);
+    // The last line of a key counts; other keys that start the same don't.
+    TEST_ASSERT_TRUE(netCfgWifi("ssid=one\nssid=two\nssids=three\npasswords=x\n", &w) == WifiCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("two", w.ssid);
+    TEST_ASSERT_EQUAL_STRING("", w.password);
+    // The limits: SSID 32, password 8..63.
+    const std::string s32(32, 's'), p8(8, 'p'), p63(63, 'p');
+    TEST_ASSERT_TRUE(netCfgWifi(("ssid=" + s32 + "\npassword=" + p63).c_str(), &w) == WifiCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING(s32.c_str(), w.ssid);
+    TEST_ASSERT_EQUAL_STRING(p63.c_str(), w.password);
+    TEST_ASSERT_TRUE(netCfgWifi(("ssid=x\npassword=" + p8).c_str(), &w) == WifiCfg::Ok);
+    TEST_ASSERT_TRUE(netCfgWifi(("ssid=" + s32 + "s\npassword=" + p8).c_str(), &w) == WifiCfg::SsidTooLong);
+    TEST_ASSERT_EQUAL_STRING("", w.ssid);
+    TEST_ASSERT_TRUE(netCfgWifi(("ssid=x\npassword=" + p63 + "p").c_str(), &w) == WifiCfg::BadPassword);
+    TEST_ASSERT_EQUAL_STRING("", w.ssid);
+    TEST_ASSERT_EQUAL_STRING("", w.password);
+    TEST_ASSERT_TRUE(netCfgWifi("ssid=x\npassword=1234567\n", &w) == WifiCfg::BadPassword);
+    // The network= line is still read as before.
+    TEST_ASSERT_TRUE(netCfgParse("ssid=x\nnetwork=on\npassword=network=off\n"));
+}
+
+void test_network_cfg_save_keeps_the_wifi_keys()
+{
+    const char* old = "ssid=My Home Net\r\npassword=a=b c d e\r\nnetwork=off\r\n";
+    char out[kNetCfgMax + kNetCfgSlack];
+    TEST_ASSERT_TRUE(netCfgSerialize(true, old, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("network=on\nssid=My Home Net\npassword=a=b c d e\n", out);
+    TEST_ASSERT_TRUE(netCfgParse(out));
+    NetWifi w;
+    TEST_ASSERT_TRUE(netCfgWifi(out, &w) == WifiCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("My Home Net", w.ssid);
+    TEST_ASSERT_EQUAL_STRING("a=b c d e", w.password);
+    // A file with the longest values has room to spare under kNetCfgMax.
+    const std::string big = "network=on\nssid=" + std::string(kWifiSsidMax, 's') + "\npassword=" +
+                            std::string(kWifiPassMax, 'p') + "\n";
+    TEST_ASSERT_TRUE(big.size() < kNetCfgMax / 4);
+}
+
+static const uint8_t kIp[4] = {192, 168, 1, 50};
+
+static std::string wifiText(const WifiLink& l)
+{
+    char t[40];
+    l.text(t, sizeof t);
+    return t;
+}
+
+void test_wifi_link_states_and_texts()
+{
+    WifiLink l;
+    TEST_ASSERT_TRUE(l.state() == WifiState::Off);
+    TEST_ASSERT_EQUAL_STRING("Off", wifiText(l).c_str());
+    l.noConfig(false);
+    TEST_ASSERT_EQUAL_STRING("No SSID", wifiText(l).c_str());
+    l.noConfig(true);
+    TEST_ASSERT_EQUAL_STRING("Bad network.cfg", wifiText(l).c_str());
+    // Off and NoConfig ignore the events.
+    l.disconnected(201, 0);
+    l.gotIp(kIp, 0);
+    TEST_ASSERT_TRUE(l.state() == WifiState::NoConfig);
+    TEST_ASSERT_FALSE(l.retryDue(100000));
+
+    WifiLink c;
+    c.connecting();
+    TEST_ASSERT_EQUAL_STRING("Connecting", wifiText(c).c_str());
+    char ip[16];
+    TEST_ASSERT_FALSE(c.ip(ip, sizeof ip));
+    TEST_ASSERT_EQUAL_STRING("", ip);
+    const uint32_t n0 = c.changes();
+    c.gotIp(kIp, 5000);
+    TEST_ASSERT_TRUE(c.changes() != n0);
+    TEST_ASSERT_TRUE(c.state() == WifiState::Connected);
+    TEST_ASSERT_EQUAL_STRING("192.168.1.50", wifiText(c).c_str());
+    TEST_ASSERT_TRUE(c.ip(ip, sizeof ip));
+    TEST_ASSERT_EQUAL_STRING("192.168.1.50", ip);
+    c.disconnected(201, 6000);
+    TEST_ASSERT_TRUE(c.state() == WifiState::Failed);
+    TEST_ASSERT_EQUAL_INT(201, c.reason());
+    TEST_ASSERT_EQUAL_STRING("Failed (201)", wifiText(c).c_str());
+    TEST_ASSERT_FALSE(c.ip(ip, sizeof ip));
+
+    WifiLink f;
+    f.startFailed();
+    TEST_ASSERT_EQUAL_STRING("Failed", wifiText(f).c_str());
+    TEST_ASSERT_FALSE(f.retrying());
+    f.disconnected(2, 0);                       // no retry for a driver that never started
+    TEST_ASSERT_FALSE(f.retryDue(100000));
+}
+
+// Every failure waits twice as long as the one before, up to 30 s; an IP starts over at 1 s.
+void test_wifi_link_backoff()
+{
+    WifiLink l;
+    l.connecting();
+    uint32_t now = 0xFFFFF000u;                 // the millisecond count wraps on the way
+    const uint32_t expect[] = {1000, 2000, 4000, 8000, 16000, 30000, 30000};
+    for (uint32_t d : expect) {
+        l.disconnected(15, now);
+        TEST_ASSERT_TRUE(l.retrying());
+        TEST_ASSERT_EQUAL_UINT32(d, l.lastRetryDelayMs());
+        TEST_ASSERT_FALSE(l.retryDue(now));
+        TEST_ASSERT_FALSE(l.retryDue(now + d - 1));
+        // A second event while it waits changes the reason, not the time.
+        l.disconnected(205, now + 1);
+        TEST_ASSERT_EQUAL_INT(205, l.reason());
+        TEST_ASSERT_EQUAL_UINT32(d, l.lastRetryDelayMs());
+        TEST_ASSERT_TRUE(l.retryDue(now + d));
+        TEST_ASSERT_FALSE(l.retryDue(now + d));     // once
+        l.connecting();
+        now += d;
+    }
+    l.gotIp(kIp, now);
+    l.disconnected(8, now);
+    TEST_ASSERT_EQUAL_UINT32(1000, l.lastRetryDelayMs());
+}
+
+void test_wifi_link_heap_report_once_10_s_after_the_first_ip()
+{
+    WifiLink l;
+    l.connecting();
+    TEST_ASSERT_FALSE(l.heapReportDue(50000));      // never connected
+    l.gotIp(kIp, 1000);
+    TEST_ASSERT_FALSE(l.heapReportDue(10999));
+    TEST_ASSERT_TRUE(l.heapReportDue(11000));
+    TEST_ASSERT_FALSE(l.heapReportDue(20000));
+    // A reconnect later doesn't bring it back.
+    l.disconnected(1, 30000);
+    l.retryDue(31000);
+    l.connecting();
+    l.gotIp(kIp, 32000);
+    TEST_ASSERT_FALSE(l.heapReportDue(50000));
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -2487,7 +2683,7 @@ int main(int, char**)
     RUN_TEST(test_monitor_brings_the_artifact_mode_it_implies);
     RUN_TEST(test_artifact_cycles_both_ways);
     RUN_TEST(test_setup_rows_toggle_live);
-    RUN_TEST(test_setup_has_six_rows_with_labels_and_values);
+    RUN_TEST(test_setup_has_seven_rows_with_labels_and_values);
     RUN_TEST(test_language_cycles_both_ways_and_wraps);
     RUN_TEST(test_language_in_positional_mode_says_so);
     RUN_TEST(test_key_mapper_row_value_and_opening);
@@ -2540,5 +2736,11 @@ int main(int, char**)
     RUN_TEST(test_network_cfg_serialize_keeps_other_lines);
     RUN_TEST(test_network_cfg_file_round_trip);
     RUN_TEST(test_repeats_of_the_captured_key_do_not_move_the_popup);
+    RUN_TEST(test_wifi_row_is_read_only_and_repaints_alone);
+    RUN_TEST(test_network_cfg_wifi_keys);
+    RUN_TEST(test_network_cfg_save_keeps_the_wifi_keys);
+    RUN_TEST(test_wifi_link_states_and_texts);
+    RUN_TEST(test_wifi_link_backoff);
+    RUN_TEST(test_wifi_link_heap_report_once_10_s_after_the_first_ip);
     return UNITY_END();
 }

@@ -235,7 +235,10 @@ Everything the callback touches had to be made fast and safe to use from an inte
   horizontal offset). This took HSCREEN 2 with a full overlay from 27476 to 20567 cycles.
 - **No flash writes while VGA runs.** Video RAM is mostly in PSRAM, which is reached
   through the flash cache, so NVS, SPIFFS and OTA are off-limits. SD writes go over
-  another SPI bus and are safe.
+  another SPI bus and are safe. That is why WiFi (Network On) is started in sysTask before
+  emuTask and `vgaBegin`, with NVS off and RAM storage: `esp_wifi_init`/`esp_wifi_start` may
+  write PHY calibration data to flash, and a WiFi probe started after the VGA crashed with
+  "Cache disabled but cached memory region accessed" (Task 43a, docs/perf.md).
 
 ### Memory placement
 

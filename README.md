@@ -47,7 +47,24 @@ real joysticks and the hi-res joystick interface.
 /coco/roms/coco3.rom    Color BASIC 3 / Extended BASIC, 32 KB  (required)
 /coco/roms/disk11.rom   Disk BASIC 1.1, 8 KB                    (for disks)
 /coco/disks/            a good place for .dsk and .vhd images; new blank disks go here
+/coco/network.cfg       the Network setting and the WiFi network (optional)
 ```
+
+`network.cfg` is plain text, a `key=value` a line, for example:
+
+```
+network=on
+ssid=MyHomeNetwork
+password=my secret passphrase
+```
+
+With `network=on` the board joins that network at boot (WPA2, or an open network with no
+`password=` line or an empty one) and Setup > WiFi shows `Connecting`, the IP address, or
+`Failed (reason)`; it retries on its own. The SSID is up to 32 bytes, the password 8 to 63.
+A value is everything after the first `=`, with spaces at both ends trimmed, so a password
+can hold `=` but cannot start or end with a space. The menu changes only the `network=`
+line; edit the SSID and password on a PC for now. The password is never printed on the
+serial port or shown on the screen.
 
 You supply the ROMs. The GIME character font is built in. The F3 menu can browse the
 whole card, so images can sit in any folder.
@@ -72,7 +89,8 @@ hard-resets the CoCo with it. Setup > Key Mapper shows the CoCo 3 keyboard: Ente
 (Symbol mode; Positional mode always uses US positions). The language and the bindings are
 kept in `/coco/keyboard.cfg` on the card. Setup > Network (Off/On) is kept in
 `/coco/network.cfg` and picks the memory layout at the next boot (`On (restart)` means saved,
-not yet in use; restart the board to apply it). Nothing starts WiFi yet. Reset asks Soft reset,
+not yet in use; restart the board to apply it). With Network On the WiFi row under it shows
+the station's state (`Off`, `No SSID`, `Connecting`, the IP, `Failed (201)`). Reset asks Soft reset,
 Hard reset or Cancel. Mounts and the other settings are not saved across power cycles.
 
 ## Building

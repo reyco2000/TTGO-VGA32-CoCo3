@@ -240,7 +240,8 @@ enum class MenuPopup : uint8_t { None, Memory, Cpu, Reset };
 enum class MenuTile : uint8_t { Disks, Machine, Setup, Reset, About, Resume, Count };
 enum class DisksRow : uint8_t { Drive0, Drive1, Hard0, Hard1, Eject, NewBlank, Count };
 enum class MachineRow : uint8_t { Memory, Cpu, Monitor, Artifact, Count };
-enum class SetupRow : uint8_t { Joystick, KeyboardMode, Language, KeyMapper, Perf, Network, Count };
+// Wifi is read-only: the station's state this boot (wifi_logic.h), never a key's doing.
+enum class SetupRow : uint8_t { Joystick, KeyboardMode, Language, KeyMapper, Perf, Network, Wifi, Count };
 static_assert(int(SetupRow::Count) <= menudraw::SVW_LIST_ROWS, "the Setup list must fit");
 
 class MenuModel {
@@ -411,6 +412,18 @@ public:
         settings_.network = !settings_.network;
         markRow(MenuScreen::Setup, int(SetupRow::Network));
         setStatus("Cannot save network setting");
+    }
+
+    // The WiFi row's value, WifiLink::text's (Off, Connecting, the IP...). It changes on its
+    // own while the menu is open: the caller passes it now and then, and only a new text
+    // marks the row, so the next render repaints that row alone. True if it changed.
+    bool setWifi(const char* text)
+    {
+        if (strncmp(wifi_, text, sizeof wifi_ - 1) == 0) return false;
+        strncpy(wifi_, text, sizeof wifi_ - 1);
+        wifi_[sizeof wifi_ - 1] = 0;
+        markRow(MenuScreen::Setup, int(SetupRow::Wifi));
+        return true;
     }
 
     void setPerfOn(bool on)
@@ -654,6 +667,8 @@ private:
             settings_.network = !settings_.network;
             if (settings_.network != netRunning_) setStatus("Applies after restart");
             return MenuAct::Network;
+        case SetupRow::Wifi:
+            return MenuAct::None;
         default:
             settings_.perfOn = !settings_.perfOn;
             return MenuAct::Perf;
@@ -1254,9 +1269,9 @@ private:
             }
         } else {
             static const char* const kLabel[] = {"Joystick", "Keyboard Mode", "Keyboard Language", "Key Mapper",
-                                                 "Perf overlay", "Network"};
+                                                 "Perf overlay", "Network", "WiFi"};
             static const uint8_t kIcon[] = {ROW_ICON_JOYSTICK, ROW_ICON_KEYBOARD, ROW_ICON_LANGUAGE, ROW_ICON_KEYCAP,
-                                            ROW_ICON_WIFI, ROW_ICON_WIFI};
+                                            ROW_ICON_WIFI, ROW_ICON_WIFI, ROW_ICON_WIFI};
             label = kLabel[i];
             icon = kIcon[i];
             switch (SetupRow(i)) {
@@ -1274,6 +1289,7 @@ private:
                          settings_.network != netRunning_ ? " (restart)" : "");
                 value = buf;
                 break;
+            case SetupRow::Wifi:     value = wifi_; break;
             default:                 value = settings_.perfOn ? "On" : "Off"; break;
             }
         }
@@ -1423,6 +1439,7 @@ private:
     bool ram2MApplied_ = false;            // what the machine has, or will have after the reset
     bool cpu6309Applied_ = false;          // and the same for the CPU
     bool netRunning_ = false;              // the memory layout of this boot: network on
+    char wifi_[kMenuNameCols + 1] = "Off"; // the WiFi row's value
     int listCursor_ = 0, listTop_ = 0;
     unsigned heapK_ = 0, psramK_ = 0;
     const char* buildDate_ = nullptr;

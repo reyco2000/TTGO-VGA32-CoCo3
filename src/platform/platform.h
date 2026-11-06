@@ -11,6 +11,8 @@
 #include "emu/palette.h"
 #include "platform/input_logic.h"
 #include "platform/menu_logic.h"
+#include "platform/net_config.h"
+#include "platform/wifi_logic.h"
 
 extern emu::Coco3 g_machine;
 
@@ -93,6 +95,9 @@ void menuKey(MenuKey key, bool first);
 bool menuWantsRawKey();
 void menuRawKey(uint16_t id, uint16_t vk, bool bindable, const char* name, const char* describe);
 bool menuActive();
+// Now and then while the menu is open (inputTask's loop calls it every pass): repaints the
+// Setup screen's WiFi row when the state has changed. Cheap when shut or too soon.
+void menuPoll();
 
 // --- audio_out.cpp ----------------------------------------------------------
 // Call from core 0, once, after vgaBegin: starts I2S0 on GPIO25 and audioTask, which
@@ -163,12 +168,29 @@ bool sdConfigWrite(const char* name, const char* text);
 // --- net_config.cpp ---------------------------------------------------------
 // /sdcard/coco/network.cfg, the Network setting (net_config.h). Load from sysTask at boot,
 // before the memory is allocated: it mounts the card, and no card, no file or a bad file is
-// Off; one line on Serial. It sets both values below. Save from the menu (inputTask): false on
-// any failure, and then the saved value stays as it was. Blocks that task on the card.
-bool networkConfigLoad();
+// Off; one line on Serial. It sets both values below, and *wifi and *cfg to the file's
+// ssid= and password= (netCfgWifi; None without a file). The password is never printed: the
+// caller wipes *wifi once wifiBegin has it. Save from the menu (inputTask): false on any
+// failure, and then the saved value stays as it was; a file there that can't be read (over
+// kNetCfgMax, say) is a failure too, not replaced. Blocks that task on the card.
+bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg);
 bool networkConfigSave(bool on);
 bool networkRunning();          // the layout this boot has
 bool networkSaved();            // what the next boot will read
+
+// --- wifi_sta.cpp -----------------------------------------------------------
+// wifiBegin: once, from sysTask, after the memory and the ROMs and before emuTask and
+// vgaBegin (it may write flash: see the file). With network false: Off and nothing else.
+// With Network On and cfg Ok it starts the station and asks to connect; any step failing
+// leaves WiFi off with a line on Serial, never a halt. A copy of wifi is the driver's.
+// wifiTick: sysTask, about once a second: logs the changes, reconnects when the backoff says
+// so (wifi_logic.h), and prints the heap once, 10 s after the first IP.
+// The rest from any task on core 0.
+void wifiBegin(bool network, WifiCfg cfg, const NetWifi& wifi);
+void wifiTick();
+WifiState wifiState();
+bool wifiIp(char* out, size_t n);           // "a.b.c.d" while Connected, else false and ""
+void wifiStatusText(char* out, size_t n);   // the menu's WiFi row: WifiLink::text
 
 // --- rom_loader.cpp ---------------------------------------------------------
 constexpr const char* kSdMountPath = "/sdcard";     // FAT volume, for stdio paths

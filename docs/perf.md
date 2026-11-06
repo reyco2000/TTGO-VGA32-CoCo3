@@ -502,6 +502,37 @@ Serial says which at boot: `memory layout: network off, internal free=... larges
 free=... psram free=...`. A change from the menu is saved at once and applies at the next
 boot; a hard reset keeps the layout. Task 42 starts no WiFi.
 
+## WiFi (Task 43a)
+
+With Network On and an `ssid=` in `network.cfg`, `wifi_sta.cpp` starts the station in sysTask
+after the memory and the ROMs and before emuTask and `vgaBegin` (docs/gime.md, "No flash
+writes while VGA runs"). Plain ESP-IDF, not Arduino's `WiFi` class (built with our core-1 flag
+and the default buffers): `esp_netif_init`, the default event loop, the default STA netif,
+`esp_wifi_init` with the lean settings above (static rx 4, dynamic rx 16, static tx 4, AMPDU
+rx/tx off, NVS off, task on core 0), RAM storage, STA mode, WPA2 threshold (open with no
+password), `esp_wifi_start`, power save off (latency for DriveWire), `esp_wifi_connect`.
+Any step failing leaves WiFi off with a line on Serial; the boot never halts for it. A
+disconnect retries after 1, 2, 4, 8, 16, then every 30 s (sysTask's once-a-second loop); an
+IP starts the delay over. The state machine is `wifi_logic.h`, host-tested.
+
+Costs measured by the probes (progress.md, 2026-11-05): internal heap, netif 9.4 KB,
+`esp_wifi_init` 56.1 KB, start 2.1 KB (about 67.5 KB). Linking WiFi also costs static DRAM,
+in both layouts: about 20.6 KB (`.dram0.data` +6.9 KB, `.dram0.bss` +13.7 KB: libnet80211
+7.5 KB, libpp 3.8 KB, lwIP 3.1 KB, libphy 2.2 KB, coexist 1.8 KB, wpa_supplicant 1.4 KB).
+Not yet measured on the board: Network Off had about 8.6 KB of internal heap left at "input
+up" (Task 42, VGA_STATS), less than that static growth, so Off with WiFi linked has to be
+checked before it is relied on.
+
+| Build (Task 43a) | `.iram0.text` | IRAM free | `.dram0.data` | `.dram0.bss` | static DRAM left |
+|---|---|---|---|---|---|
+| plain | 127511 | 2532 | 26276 | 51560 | 46736 |
+| VGA_STATS | 128027 | 2016 | 26388 | 53704 | 44480 |
+
+Serial at boot: `wifi: heap before / after esp_wifi_init / after esp_wifi_start` (internal
+8-bit free, low-water, largest), the cores of the `wifi`, `tiT` and `sys_evt` tasks, then
+`wifi: connected to "...", ip ...`, and once, 10 s after the first IP, `wifi: heap 10 s after
+connecting`. The SSID is printed, the password never.
+
 ## IRAM for WiFi (Task 41)
 
 Linking WiFi (`esp_wifi_init`/`esp_wifi_start`) adds about 16.1 KB to `.iram0.text`, almost

@@ -43,6 +43,9 @@ MenuCanvas s_canvas{nullptr};
 MenuModel s_model;
 bool s_active;
 uint32_t s_openedAt;
+uint32_t s_polledAt;
+// How often an open menu looks at the WiFi state, which changes on its own.
+constexpr uint32_t kPollWifiMs = 250;
 
 void show() { s_model.render(s_canvas); }
 
@@ -236,6 +239,10 @@ void menuOpen()
     s_model.setCpu6309(g_cpuModel.load(std::memory_order_relaxed) == CpuModel::HD6309);
     s_model.setLanguage(uint8_t(inputLanguage()));
     s_model.setNetwork(networkSaved(), networkRunning());
+    char wifi[kMenuNameCols + 1];
+    wifiStatusText(wifi, sizeof wifi);
+    s_model.setWifi(wifi);
+    s_polledAt = millis();
     s_model.setRemap(&inputRemap());
     s_model.setKeyNamer(inputKeyName);
     s_model.setAboutStats(heap_caps_get_free_size(kListCaps), ESP.getFreePsram());
@@ -331,6 +338,15 @@ void menuKey(MenuKey key, bool first)
         return;
     }
     show();
+}
+
+void menuPoll()
+{
+    if (!s_active || millis() - s_polledAt < kPollWifiMs) return;
+    s_polledAt = millis();
+    char wifi[kMenuNameCols + 1];
+    wifiStatusText(wifi, sizeof wifi);
+    if (s_model.setWifi(wifi)) show();      // the WiFi row alone, if Setup is on show
 }
 
 bool menuWantsRawKey() { return s_active && s_model.wantsRawKey(); }

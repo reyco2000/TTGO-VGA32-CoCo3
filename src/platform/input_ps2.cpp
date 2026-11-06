@@ -233,6 +233,7 @@ void inputTask(void*)
         const uint32_t t0 = ESP.getCycleCount();
 #endif
         if (got) handleKey(feed, item);
+        menuPoll();
 
         const KeyMapMode wantMode = s_keyMode.load(std::memory_order_relaxed);
         if (wantMode != mode) {

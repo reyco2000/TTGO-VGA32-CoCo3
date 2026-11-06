@@ -129,7 +129,9 @@ void sysTask(void*)
 
     // The card before the memory: the Network setting on it picks the layout (ram_alloc.cpp),
     // fixed until the next boot. No card or no file is Off; loadRoms then says what is missing.
-    const bool network = networkConfigLoad();
+    NetWifi wifi;
+    WifiCfg wifiCfg;
+    const bool network = networkConfigLoad(&wifi, &wifiCfg);
     const char* const mode = network ? "network on" : "network off";
     if (!allocateRomBuffers(g_machine, network)) {
         snprintf(msg, sizeof msg, "Out of memory: ROM buffers (56K %s, %s)", network ? "PSRAM" : "internal", mode);
@@ -178,6 +180,13 @@ void sysTask(void*)
     // emuTask may never yield when behind, so core 1's idle task may starve. The
     // Arduino sdkconfig does not subscribe it, which reads as INVALID_ARG here;
     // ESP_OK would mean a different sdkconfig and is just as good.
+    // WiFi here: past the memory and the ROMs, before emuTask and vgaBegin, as starting it
+    // may write flash (PHY calibration), and with the cache off the VGA interrupt would
+    // read PSRAM (docs/gime.md). It never halts: a failure leaves WiFi off.
+    wifiBegin(network, wifiCfg, wifi);
+    for (volatile char* p = wifi.password; p < wifi.password + sizeof wifi.password; p++) *p = 0;
+    printHeap("after wifi");
+
     const esp_err_t wdt = esp_task_wdt_delete(xTaskGetIdleTaskHandleForCPU(kEmuCore));
     Serial.printf("core 1 idle watchdog: %s\n", esp_err_to_name(wdt));
 
@@ -224,6 +233,7 @@ void sysTask(void*)
 #endif
         perfPrint();
         printReset();
+        wifiTick();
         perfOverlayUpdate();
 #ifdef VGA_STATS
         vgaPrintStats();

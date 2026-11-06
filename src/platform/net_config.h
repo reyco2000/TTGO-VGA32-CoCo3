@@ -4,17 +4,25 @@
 // at boot, before the memory is allocated, as it picks the layout (ram_alloc.cpp). This part
 // knows nothing of the board, so the native tests run it; net_config.cpp reads and writes the file.
 //
-//   network=on      all CoCo RAM and the ROM buffers in PSRAM: internal RAM left for WiFi
-//   network=off     blocks $38-$3F and the ROM buffers in internal RAM (the default)
+//   network=on      all CoCo RAM and the ROM buffers in PSRAM: internal RAM left for WiFi,
+//                   and the WiFi station started with the two keys below
+//   network=off     blocks $38-$3F and the ROM buffers in internal RAM (the default), no WiFi
+//   ssid=<name>     the network to join, 1 to 32 bytes
+//   password=<key>  its WPA2 passphrase, 8 to 63 bytes; empty or no line for an open network
 //
-// The key and the value in any case, spaces around them and the = allowed, CRLF or LF. Any
-// other line is not this file's business: it is skipped on reading and kept on writing, so
-// the keys a later task adds (an SSID, say) survive a change from the menu.
+// The key in any case, spaces around it and the = allowed, CRLF or LF. The value is all of
+// the line after the first =, blanks (space, tab) trimmed at both ends: a password may hold
+// an =, but not a leading or trailing blank. For each key the last line counts. A value too
+// long, or a password of 1 to 7 bytes, makes the WiFi part not configured (netCfgWifi says
+// which). Any other line is not this file's business: it is skipped on reading and kept on
+// writing. The menu only writes network=: the ssid= and password= lines are kept as they are.
 #pragma once
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 
-// The most of the file read or written; past it the file counts as unreadable.
+// The most of the file read or written; past it the file counts as unreadable: Network Off
+// at boot, and the menu refuses to save over it (rather than lose its other lines).
 constexpr size_t kNetCfgMax = 1024;
 // What netCfgSerialize can add to the old text: one "network=off\n" and a final newline.
 constexpr size_t kNetCfgSlack = 16;
@@ -44,14 +52,13 @@ inline size_t lineAt(const char* text, const char** next)
     return len;
 }
 
-// A "network = <value>" line: true, and the value's start and length. Else false.
-inline bool networkLine(const char* s, size_t len, const char** value, size_t* vlen)
+// A "<key> = <value>" line (key in lower case): true, and the value's start and length.
+inline bool keyLine(const char* s, size_t len, const char* key, const char** value, size_t* vlen)
 {
     const char* end = s + len;
     while (s < end && blank(*s)) s++;
-    constexpr size_t kKey = 7;      // "network"
-    if (!startsNoCase(s, size_t(end - s), "network")) return false;
-    s += kKey;
+    if (!startsNoCase(s, size_t(end - s), key)) return false;
+    s += strlen(key);
     while (s < end && blank(*s)) s++;
     if (s == end || *s != '=') return false;
     s++;
@@ -60,6 +67,11 @@ inline bool networkLine(const char* s, size_t len, const char** value, size_t* v
     *value = s;
     *vlen = size_t(end - s);
     return true;
+}
+
+inline bool networkLine(const char* s, size_t len, const char** value, size_t* vlen)
+{
+    return keyLine(s, len, "network", value, vlen);
 }
 
 } // namespace netcfg_detail
@@ -111,4 +123,45 @@ inline bool netCfgSerialize(bool on, const char* old, char* out, size_t n)
     }
     out[off] = 0;
     return true;
+}
+
+// The WiFi keys. The limits are the 802.11 ones esp_wifi takes (wifi_sta_config_t).
+constexpr size_t kWifiSsidMax = 32, kWifiPassMin = 8, kWifiPassMax = 63;
+
+enum class WifiCfg : uint8_t { None, Ok, SsidTooLong, BadPassword };
+
+struct NetWifi {
+    char ssid[kWifiSsidMax + 1];
+    char password[kWifiPassMax + 1];    // "" for an open network
+};
+
+// The ssid= and password= of text (null or "": no file) into *out, NUL-terminated. Ok only
+// with an SSID that fits and a password of 0 or 8..63 bytes; for anything else *out is all
+// zeros. None: no ssid= line, or an empty one.
+inline WifiCfg netCfgWifi(const char* text, NetWifi* out)
+{
+    using namespace netcfg_detail;
+    memset(out, 0, sizeof *out);
+    const char *ssid = nullptr, *pass = nullptr;
+    size_t ssidLen = 0, passLen = 0;
+    while (text && *text) {
+        const char* next;
+        const size_t len = lineAt(text, &next);
+        const char* v;
+        size_t vlen;
+        if (keyLine(text, len, "ssid", &v, &vlen)) {
+            ssid = v;
+            ssidLen = vlen;
+        } else if (keyLine(text, len, "password", &v, &vlen)) {
+            pass = v;
+            passLen = vlen;
+        }
+        text = next;
+    }
+    if (!ssid || ssidLen == 0) return WifiCfg::None;
+    if (ssidLen > kWifiSsidMax) return WifiCfg::SsidTooLong;
+    if (passLen > kWifiPassMax || (passLen > 0 && passLen < kWifiPassMin)) return WifiCfg::BadPassword;
+    memcpy(out->ssid, ssid, ssidLen);
+    if (pass) memcpy(out->password, pass, passLen);
+    return WifiCfg::Ok;
 }
