@@ -318,10 +318,7 @@ void menuKey(MenuKey key, bool first)
         break;
     case MenuAct::Network:
         // For the next boot only: the layout stays as this boot made it.
-        if (!networkConfigSave(set.network)) {
-            s_model.setNetwork(networkSaved(), networkRunning());
-            s_model.setStatus("Cannot save network setting");
-        }
+        s_model.networkSaveResult(networkConfigSave(set.network));
         break;
     case MenuAct::Perf:
         perfToggleOverlay();

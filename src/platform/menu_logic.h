@@ -403,6 +403,15 @@ public:
         netRunning_ = running;
         markRow(MenuScreen::Setup, int(SetupRow::Network));
     }
+    // After MenuAct::Network: whether the caller saved the new value. If not, the row goes
+    // back to the value still on the card (the one before the toggle) and the status says so.
+    void networkSaveResult(bool ok)
+    {
+        if (ok) return;
+        settings_.network = !settings_.network;
+        markRow(MenuScreen::Setup, int(SetupRow::Network));
+        setStatus("Cannot save network setting");
+    }
 
     void setPerfOn(bool on)
     {

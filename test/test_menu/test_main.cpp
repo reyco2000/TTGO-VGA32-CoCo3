@@ -2264,7 +2264,7 @@ void test_network_row_running_on()
     TEST_ASSERT_EQUAL_STRING("Off (restart)", networkValue(n).c_str());
 }
 
-// What menu.cpp does when the save fails: the saved value back, and the failure said.
+// A failed save: the saved value back, and the failure said. A good one changes nothing.
 void test_network_failed_save_puts_back_the_saved_value()
 {
     MenuModel m;
@@ -2273,13 +2273,20 @@ void test_network_failed_save_puts_back_the_saved_value()
     toRow(m, int(SetupRow::Network));
     render(m);
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Network);
-    m.setNetwork(false, false);
-    m.setStatus("Cannot save network setting");
+    m.networkSaveResult(true);
+    TEST_ASSERT_TRUE(m.settings().network);
+    TEST_ASSERT_EQUAL_STRING("Applies after restart", m.statusText());
+    // On is on the card; back to Off fails: the row shows On again.
+    render(m);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Network);
+    TEST_ASSERT_FALSE(m.settings().network);
+    m.networkSaveResult(false);
+    TEST_ASSERT_TRUE(m.settings().network);
+    TEST_ASSERT_EQUAL_STRING("Cannot save network setting", m.statusText());
     renderChanges(m);
     TEST_ASSERT_TRUE(shown("Cannot save network setting"));
-    TEST_ASSERT_FALSE(shown("On (restart)"));
-    TEST_ASSERT_TRUE(drawnAt("Off", m.rowY(int(SetupRow::Network)) + 1));   // the row repainted
-    TEST_ASSERT_FALSE(m.settings().network);
+    TEST_ASSERT_TRUE(drawnAt("On (restart)", m.rowY(int(SetupRow::Network)) + 1));   // the row repainted
+    TEST_ASSERT_FALSE(shown("Applies after restart"));
 }
 
 void test_network_cfg_parse()
