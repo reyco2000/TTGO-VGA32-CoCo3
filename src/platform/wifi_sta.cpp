@@ -16,6 +16,11 @@
 // sysTask; on a timeout WiFi is stopped and deinitialised, still before the VGA, and the
 // boot goes on with WiFi off. esp_wifi_connect comes only after STA_START.
 //
+// Since Task 43b's second fix round the VGA callback skips PSRAM while the cache is off
+// (vga_out.cpp), so a flash write the driver still does after the VGA (the first connect on
+// a fresh board stores PHY calibration / NVS data) costs blank lines, not a crash. The rules
+// here stay: fewer flash writes, fewer blank lines.
+//
 // THE RULE after vgaBegin (the menu's WiFi screen, wifiTick): never esp_wifi_stop,
 // esp_wifi_start, esp_wifi_init, esp_wifi_deinit or esp_wifi_set_mode, and never turn
 // power save on. Each can disable and re-enable the PHY, which may calibrate it again and

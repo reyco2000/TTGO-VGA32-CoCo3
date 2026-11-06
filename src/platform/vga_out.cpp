@@ -5,12 +5,18 @@
 //
 // The callback is an ESP_INTR_FLAG_IRAM level 1 interrupt on core 0, the core
 // being set by CONFIG_ESP32_WIFI_TASK_PINNED_TO_CORE_1 in platformio.ini. It reads
-// video RAM, most of it in PSRAM, so it would fault if it ran while the flash cache
-// is off: nothing may write the on-board flash once VGA is up (NVS, SPIFFS, OTA).
+// video RAM, most of it in PSRAM, which is reached through the flash cache. While a
+// flash write or erase has the cache off (WiFi's first-use PHY calibration and NVS
+// init, on a board's first connect: the Task 43b boot loop), only IRAM interrupts run,
+// and a PSRAM or flash access from one panics ("Cache disabled but cached memory region
+// accessed"). So the callback first asks spi_flash_cache_enabled() (IRAM): with the
+// cache off it fills its two line buffers with black from internal RAM and returns,
+// touching nothing in PSRAM or flash. A flash write costs blank lines, never a crash.
 // SD writes go through another SPI bus and leave the cache on.
 #include <Arduino.h>
 #include <atomic>
 #include <cstring>
+#include "esp_spi_flash.h"
 #include "fabgl.h"
 #include "emu/font_gime.h"
 #include "emu/palette.h"
@@ -30,6 +36,10 @@ constexpr int kScanlinesPerCallback = 4;
 constexpr uint8_t kOverlayFg = 0x3F, kOverlayBg = 0x01;     // RRGGBB: white on dark blue
 
 fabgl::VGADirectController* s_vga;
+// FabGL's interrupt reads this object (its callback, line buffers) with the cache maybe
+// off: new puts anything this small in internal RAM (CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL).
+static_assert(sizeof(fabgl::VGADirectController) < CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL,
+              "the VGA controller must come from internal RAM");
 
 // All of these are in internal RAM, zero-initialised .bss.
 uint8_t s_raw[64];          // device pixel of each RRGGBB colour
@@ -37,6 +47,7 @@ uint8_t s_lut64[64];        // from the last buildLut
 alignas(4) uint8_t s_out640[kWidth];     // renderLine writes it a word at a time
 uint8_t s_font[sizeof font_gime];   // the flash copy isn't for the interrupt
 uint32_t s_overlayFg, s_overlayBg;      // the pixel in all 4 bytes of a word
+uint32_t s_blackWord;                   // black in all 4 bytes: the lines drawn with the cache off
 uint32_t s_overlayMask[4];              // from 2 font bits, leftmost highest: their 2 pixels each
 
 std::atomic<const uint8_t*> s_overlay{nullptr};
@@ -60,7 +71,7 @@ LineState s_line0;          // the frame's mode and palette
 
 #ifdef VGA_STATS
 struct VgaStats {
-    uint32_t calls, sumCycles, maxCycles, late, overrun;
+    uint32_t calls, sumCycles, maxCycles, late, overrun, cacheOff;
     int core;
     // The last late one: which line, descriptors gone when the callback was entered and
     // when found late, and cycles since entry.
@@ -180,6 +191,18 @@ IRAM_ATTR void drawLine(const LineState* frame, int line, uint8_t* dest)
 // and start to be lost at 29000.
 IRAM_ATTR void drawScanline(void*, uint8_t* dest, int scanLine)
 {
+    // Flash cache off (a flash write on either core): no PSRAM, no flash. Black lines from
+    // internal RAM only, the same 640 bytes each as drawLine writes.
+    if (!spi_flash_cache_enabled()) {
+        uint32_t* a = reinterpret_cast<uint32_t*>(dest);
+        uint32_t* b = reinterpret_cast<uint32_t*>(dest + 2 * kWidth);
+        const uint32_t black = s_blackWord;
+        for (int i = 0; i < kWidth / 4; i++) a[i] = b[i] = black;
+#ifdef VGA_STATS
+        s_stats.cacheOff = s_stats.cacheOff + 2;
+#endif
+        return;
+    }
 #ifdef VGA_STATS
     const uint32_t t0 = ESP.getCycleCount();
     const uint32_t eofDesc = I2S1.out_eof_des_addr;
@@ -242,6 +265,7 @@ void vgaBegin()
     // After setResolution: a raw pixel carries the sync levels of the mode.
     for (int rgb = 0; rgb < 64; rgb++)
         s_raw[rgb] = s_vga->createRawPixel(RGB222((rgb >> 4) & 3, (rgb >> 2) & 3, rgb & 3));
+    s_blackWord = s_raw[0] * 0x01010101u;
     s_overlayFg = s_raw[kOverlayFg] * 0x01010101u;
     s_overlayBg = s_raw[kOverlayBg] * 0x01010101u;
     menuBuildPairLut(s_menuPairLut, s_raw);
@@ -292,17 +316,18 @@ void vgaPrintStats()
 {
     portDISABLE_INTERRUPTS();
     const uint32_t calls = s_stats.calls, sum = s_stats.sumCycles, max = s_stats.maxCycles, late = s_stats.late;
-    const uint32_t overrun = s_stats.overrun;
+    const uint32_t overrun = s_stats.overrun, cacheOff = s_stats.cacheOff;
     const int core = s_stats.core;
     s_stats.calls = 0;
     s_stats.sumCycles = 0;
     s_stats.maxCycles = 0;
     s_stats.late = 0;
     s_stats.overrun = 0;
+    s_stats.cacheOff = 0;
     portENABLE_INTERRUPTS();
-    Serial.printf("vga core=%d calls=%u avgCycles=%u maxCallback=%u late=%u overrun=%u core0Pct=%u\n", core, unsigned(calls),
-                  unsigned(calls ? sum / calls : 0), unsigned(max), unsigned(late), unsigned(overrun),
-                  unsigned(uint64_t(sum) * 100 / getCpuFrequencyMhz() / 1000000));
+    Serial.printf("vga core=%d calls=%u avgCycles=%u maxCallback=%u late=%u overrun=%u cacheOff=%u core0Pct=%u\n", core,
+                  unsigned(calls), unsigned(calls ? sum / calls : 0), unsigned(max), unsigned(late), unsigned(overrun),
+                  unsigned(cacheOff), unsigned(uint64_t(sum) * 100 / getCpuFrequencyMhz() / 1000000));
 
     // Copied with interrupts on: a sample moving meanwhile is one line's worth of noise.
     uint32_t worst[2] = {0, 0};

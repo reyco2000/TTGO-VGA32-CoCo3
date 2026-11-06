@@ -551,6 +551,10 @@ scan done` (free, low-water, largest) give that peak on the board.
 | plain | 127511 | 2532 | 26628 | 51624 | 46320 |
 | VGA_STATS | 128027 | 2016 | 26724 | 53760 | 44088 |
 
+The VGA callback's cache-off guard (Task 43b fix round 2, docs/gime.md) costs 36 bytes of IRAM plain
+(`.iram0.text` 127511 -> 127547, free 2496) and 60 with VGA_STATS (128027 -> 128087, free 1956), and one IRAM call (`spi_flash_cache_enabled`, a register
+read) per callback.
+
 ### ROM in PSRAM (Task 43a fix)
 
 The ROM, cartridge and ROM-write scratch (56 KB, `RomBuffers`) are in PSRAM in both layouts;

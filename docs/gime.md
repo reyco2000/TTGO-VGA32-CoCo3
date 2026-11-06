@@ -233,20 +233,35 @@ Everything the callback touches had to be made fast and safe to use from an inte
   sit inside one 8K block, which is almost always the case. Only a line crossing a block
   boundary is copied, with `memcpy`, and only the bytes shown (257 when there is a
   horizontal offset). This took HSCREEN 2 with a full overlay from 27476 to 20567 cycles.
-- **No flash writes while VGA runs.** Video RAM is mostly in PSRAM, which is reached
-  through the flash cache, so NVS, SPIFFS and OTA are off-limits. SD writes go over
-  another SPI bus and are safe. That is why WiFi (Network On) is started in sysTask before
-  emuTask and `vgaBegin`, with NVS off and RAM storage: `esp_wifi_init`/`esp_wifi_start` may
-  write PHY calibration data to flash, and a WiFi probe started after the VGA crashed with
-  "Cache disabled but cached memory region accessed" (Task 43a, docs/perf.md).
-  `esp_wifi_start` returns before the WiFi task enables the PHY, and on a board with no
-  calibration in NVS yet that enable stores one in flash: the first Network On boot of 316f6fb
-  crashed that way in the VGA interrupt. So the start waits for `WIFI_EVENT_STA_START` (5 s at
-  most, else WiFi off) before emuTask and `vgaBegin`. After `vgaBegin` nothing calls
-  `esp_wifi_stop`/`start`/`init`/`deinit`/`set_mode` or turns power save on, since each can
-  re-enable the PHY and recalibrate it into flash: the menu's WiFi screen (Task 43b) only uses
-  `esp_wifi_set_config` (RAM storage), `esp_wifi_connect`, `esp_wifi_disconnect` and the scan
-  calls (src/platform/wifi_sta.cpp).
+- **A flash write costs blank lines, never a crash.** Video RAM is mostly in PSRAM, which is
+  reached through the flash cache. While a flash write or erase has the cache off, only IRAM
+  interrupts run, and one that touches PSRAM or flash panics ("Cache disabled but cached memory
+  region accessed"). So the VGA callback (vga_out.cpp `drawScanline`) first asks
+  `spi_flash_cache_enabled()` (IRAM): with the cache off it fills its two line buffers with black
+  from internal RAM and returns, touching no PSRAM and no flash (checked by disassembly; VGA_STATS
+  counts them as `cacheOff=` on the `vga` line). A flash write shows as a few blank lines and maybe
+  an audio gap. The known case is WiFi's first-use write: on a board with no PHY calibration or
+  NVS data yet, the first connect after `vgaBegin` stores them (the Task 43b boot loop on c523460:
+  each panic cut the write short, so it came back every boot). SD writes go over another SPI bus
+  and leave the cache on.
+  - Core 1 during a flash op: IDF parks the other core in an IRAM spin (the IPC task, top
+    priority), so emuTask just stops for the write's few ms. Its frame loop then catches up from
+    its schedule (no frame dropped; past 2 frames of backlog the schedule restarts, losing
+    wall-clock time only, main.cpp). The audio ring is neither filled nor drained meanwhile and
+    the DMA repeats its buffer: an underrun or a short repeat is the only audible effect.
+  - The other IRAM interrupts: FabGL's `VGADirectController::ISRHandler` (the only one this
+    firmware or FabGL installs with `ESP_INTR_FLAG_IRAM`) reads the I2S1 registers, its own
+    statics (DRAM) and the controller object, which is internal (static_assert on its size
+    against `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL`), then calls `drawScanline`. Audio has no
+    interrupt (audioTask polls the DMA). FabGL's PS/2 (RTC, level 2), the UART and the SD's SPI
+    bus are installed without `ESP_INTR_FLAG_IRAM`, so IDF holds them off while the cache is off.
+    The rest (WiFi, esp_timer, FreeRTOS, IPC) are IDF's own, IRAM-safe by design.
+  - Still kept, harmless and right: WiFi (Network On) starts in sysTask before emuTask and
+    `vgaBegin`, waiting for `WIFI_EVENT_STA_START` (5 s at most, else WiFi off), with NVS off and
+    RAM storage. After `vgaBegin` nothing calls `esp_wifi_stop`/`start`/`init`/`deinit`/`set_mode`
+    or turns power save on: the menu's WiFi screen (Task 43b) only uses `esp_wifi_set_config`
+    (RAM storage), `esp_wifi_connect`, `esp_wifi_disconnect` and the scan calls
+    (src/platform/wifi_sta.cpp). Fewer flash writes, fewer blank lines.
 
 ### Memory placement
 
