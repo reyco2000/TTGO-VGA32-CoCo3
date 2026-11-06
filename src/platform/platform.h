@@ -137,12 +137,38 @@ void diskPrintStats();          // one line to Serial per call
 #endif
 
 // --- ram_alloc.cpp ----------------------------------------------------------
-// ROM, cartridge and ROM-write scratch (56 KB) in one internal-RAM heap block, attached to the
-// machine. Call before allocateCocoRam() and loadRoms(); false if the block is not available.
-bool allocateRomBuffers(emu::Coco3&);
-// All kMaxBlockCount (2 MB), whatever size is in use, all from PSRAM (Task 39).
+// Where the memory goes is the Network setting read at boot (networkConfigLoad), fixed until
+// the next boot: a hard reset does not reallocate.
+//   network off: blocks 0x38-0x3F (the 512K screen gshell uses) and the ROM buffers in
+//                internal RAM, the other blocks in PSRAM. The VGA interrupt reads the
+//                displayed screen, and from PSRAM that costs it ~500 cycles a line.
+//   network on:  everything in PSRAM, to leave internal RAM for WiFi (~67.5 KB).
+// ROM, cartridge and ROM-write scratch (56 KB) in one heap block, attached to the machine.
+// Call before allocateCocoRam() and loadRoms(); false if the block is not available.
+bool allocateRomBuffers(emu::Coco3&, bool network);
+// All kMaxBlockCount (2 MB), whatever size is in use, placed as above.
 // All or nothing: on failure nothing stays allocated or attached and *failedBlock names the block.
-bool allocateCocoRam(emu::Coco3&, int* failedBlock = nullptr);
+bool allocateCocoRam(emu::Coco3&, bool network, int* failedBlock = nullptr);
+
+// --- sd_config.cpp ----------------------------------------------------------
+// The settings files in /sdcard/coco/, name like "keyboard.cfg". With the card mounted, from
+// core 0, never core 1. Read: name, or if it is missing name.tmp when that ends in a newline
+// (what a save cut short leaves); *fromTmp (may be null) says which. 0 if neither is there,
+// -1 if the file can't be read whole within max bytes, else the length; buf needs max + 1,
+// and holds the text NUL-terminated. Write: name.tmp, then unlink name and rename; false on
+// any failure. A failed rename keeps the .tmp, which the next read takes.
+int sdConfigRead(const char* name, char* buf, size_t max, bool* fromTmp);
+bool sdConfigWrite(const char* name, const char* text);
+
+// --- net_config.cpp ---------------------------------------------------------
+// /sdcard/coco/network.cfg, the Network setting (net_config.h). Load from sysTask at boot,
+// before the memory is allocated: it mounts the card, and no card, no file or a bad file is
+// Off; one line on Serial. It sets both values below. Save from the menu (inputTask): false on
+// any failure, and then the saved value stays as it was. Blocks that task on the card.
+bool networkConfigLoad();
+bool networkConfigSave(bool on);
+bool networkRunning();          // the layout this boot has
+bool networkSaved();            // what the next boot will read
 
 // --- rom_loader.cpp ---------------------------------------------------------
 constexpr const char* kSdMountPath = "/sdcard";     // FAT volume, for stdio paths

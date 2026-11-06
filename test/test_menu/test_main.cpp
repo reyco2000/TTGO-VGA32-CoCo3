@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 #include "platform/menu_logic.h"
+#include "platform/net_config.h"
 
 using namespace menudraw;
 
@@ -1117,19 +1118,20 @@ void test_setup_rows_toggle_live()
     m.key(MenuKey::Down, true);
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Perf);
     TEST_ASSERT_TRUE(m.settings().perfOn);
+    m.key(MenuKey::Down, true);
     m.key(MenuKey::Down, true);                     // the last row: no wrap
-    TEST_ASSERT_EQUAL_INT(int(SetupRow::Perf), m.row());
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Network), m.row());
     render(m);
     TEST_ASSERT_TRUE(shown("Positional"));
-    TEST_ASSERT_TRUE(highlighted("Perf overlay"));
+    TEST_ASSERT_TRUE(highlighted("Network"));
 }
 
-void test_setup_has_five_rows_with_labels_and_values()
+void test_setup_has_six_rows_with_labels_and_values()
 {
     MenuModel m;
     openTile(m, MenuTile::Setup);
-    TEST_ASSERT_EQUAL_INT(5, int(SetupRow::Count));
-    TEST_ASSERT_TRUE(SVW_LIST_ROWS >= 5);
+    TEST_ASSERT_EQUAL_INT(6, int(SetupRow::Count));
+    TEST_ASSERT_TRUE(SVW_LIST_ROWS >= 6);
     m.setMappedCount(0);
     render(m);
     TEST_ASSERT_TRUE(shown("Joystick"));
@@ -1138,9 +1140,10 @@ void test_setup_has_five_rows_with_labels_and_values()
     TEST_ASSERT_TRUE(shown("English (US)"));
     TEST_ASSERT_TRUE(shown("Key Mapper"));
     TEST_ASSERT_TRUE(shown("Perf overlay"));
+    TEST_ASSERT_TRUE(shown("Network"));
     // Centred as the other lists are, whole rows on the list.
-    TEST_ASSERT_EQUAL_INT(SVW_LIST_Y + (SVW_LIST_ROWS - 5) / 2 * SVW_ROW_H, m.rowY(0));
-    TEST_ASSERT_TRUE(m.rowY(4) + SVW_ROW_H <= SVW_LIST_Y + SVW_LIST_ROWS * SVW_ROW_H);
+    TEST_ASSERT_EQUAL_INT(SVW_LIST_Y + (SVW_LIST_ROWS - 6) / 2 * SVW_ROW_H, m.rowY(0));
+    TEST_ASSERT_TRUE(m.rowY(5) + SVW_ROW_H <= SVW_LIST_Y + SVW_LIST_ROWS * SVW_ROW_H);
 }
 void test_language_cycles_both_ways_and_wraps()
 {
@@ -2210,6 +2213,149 @@ void test_the_capture_window_names_the_key_and_what_it_has()
 }
 
 
+// --- the Network row and network.cfg ------------------------------------------------
+
+// The value drawn on the Network row (right of its label), or "".
+static std::string networkValue(MenuModel& m)
+{
+    render(m);
+    const int y = m.rowY(int(SetupRow::Network)) + 1;
+    for (const Text& t : g_canvas.texts)
+        if (t.y == y && t.s != "Network") return t.s;
+    return "";
+}
+
+void test_network_row_toggles_saved_value_and_marks_a_restart()
+{
+    MenuModel m;
+    m.setNetwork(false, false);
+    openTile(m, MenuTile::Setup);
+    toRow(m, int(SetupRow::Network));
+    TEST_ASSERT_EQUAL_STRING("Off", networkValue(m).c_str());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Network);
+    TEST_ASSERT_TRUE(m.settings().network);
+    TEST_ASSERT_EQUAL_STRING("Applies after restart", m.statusText());
+    TEST_ASSERT_EQUAL_STRING("On (restart)", networkValue(m).c_str());
+    // Back to what this boot has: no mark and nothing to apply.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::Network);
+    TEST_ASSERT_FALSE(m.settings().network);
+    TEST_ASSERT_EQUAL_STRING("", m.statusText());
+    TEST_ASSERT_EQUAL_STRING("Off", networkValue(m).c_str());
+    // Enter toggles too; a typematic repeat does nothing.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Network);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, false) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.settings().network);
+}
+
+void test_network_row_running_on()
+{
+    MenuModel m;
+    m.setNetwork(true, true);
+    openTile(m, MenuTile::Setup);
+    toRow(m, int(SetupRow::Network));
+    TEST_ASSERT_EQUAL_STRING("On", networkValue(m).c_str());
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_EQUAL_STRING("Off (restart)", networkValue(m).c_str());
+    TEST_ASSERT_EQUAL_STRING("Applies after restart", m.statusText());
+    // Saved Off by an earlier visit: the mark shows from the start.
+    MenuModel n;
+    n.setNetwork(false, true);
+    openTile(n, MenuTile::Setup);
+    TEST_ASSERT_EQUAL_STRING("Off (restart)", networkValue(n).c_str());
+}
+
+// What menu.cpp does when the save fails: the saved value back, and the failure said.
+void test_network_failed_save_puts_back_the_saved_value()
+{
+    MenuModel m;
+    m.setNetwork(false, false);
+    openTile(m, MenuTile::Setup);
+    toRow(m, int(SetupRow::Network));
+    render(m);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Network);
+    m.setNetwork(false, false);
+    m.setStatus("Cannot save network setting");
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("Cannot save network setting"));
+    TEST_ASSERT_FALSE(shown("On (restart)"));
+    TEST_ASSERT_TRUE(drawnAt("Off", m.rowY(int(SetupRow::Network)) + 1));   // the row repainted
+    TEST_ASSERT_FALSE(m.settings().network);
+}
+
+void test_network_cfg_parse()
+{
+    TEST_ASSERT_FALSE(netCfgParse(nullptr));                    // no file
+    TEST_ASSERT_FALSE(netCfgParse(""));
+    TEST_ASSERT_TRUE(netCfgParse("network=on\n"));
+    TEST_ASSERT_FALSE(netCfgParse("network=off\n"));
+    TEST_ASSERT_TRUE(netCfgParse("network=on"));                // no final newline
+    TEST_ASSERT_TRUE(netCfgParse("network=on\r\n"));            // CRLF
+    TEST_ASSERT_TRUE(netCfgParse("  Network =  ON \t\r\n"));    // any case, spaces
+    TEST_ASSERT_FALSE(netCfgParse("ssid=home\n# a comment\n")); // missing line: Off
+    TEST_ASSERT_FALSE(netCfgParse("network=yes\n"));            // a bad value is skipped
+    TEST_ASSERT_TRUE(netCfgParse("network=on\nnetwork=maybe\n"));
+    TEST_ASSERT_FALSE(netCfgParse("network=on\nnetwork=off\n"));    // the last one counts
+    TEST_ASSERT_TRUE(netCfgParse("ssid=x\r\nnetwork=on\r\npass=y"));
+    TEST_ASSERT_FALSE(netCfgParse("networks=on\n"));            // another key
+    TEST_ASSERT_FALSE(netCfgParse("network on\n"));             // no =
+    TEST_ASSERT_FALSE(netCfgParse("\x01\xff junk\n=on\n"));
+}
+
+void test_network_cfg_serialize_keeps_other_lines()
+{
+    char out[kNetCfgMax + kNetCfgSlack];
+    TEST_ASSERT_TRUE(netCfgSerialize(true, nullptr, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("network=on\n", out);
+    TEST_ASSERT_TRUE(netCfgSerialize(false, "", out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("network=off\n", out);
+    // Other keys kept in order, CRLF made LF, every network= line replaced by the one first.
+    TEST_ASSERT_TRUE(netCfgSerialize(true, "ssid=home\r\nnetwork=off\r\n Network = junk\npass=a b", out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("network=on\nssid=home\npass=a b\n", out);
+    TEST_ASSERT_TRUE(netCfgParse(out));
+    // Round trip.
+    TEST_ASSERT_TRUE(netCfgSerialize(false, out, out + 512, 512));
+    TEST_ASSERT_EQUAL_STRING("network=off\nssid=home\npass=a b\n", out + 512);
+    TEST_ASSERT_FALSE(netCfgParse(out + 512));
+    // Too small: false.
+    TEST_ASSERT_FALSE(netCfgSerialize(true, nullptr, out, 11));
+    TEST_ASSERT_TRUE(netCfgSerialize(true, nullptr, out, 12));
+    TEST_ASSERT_FALSE(netCfgSerialize(true, "ssid=home\n", out, 21));
+    TEST_ASSERT_TRUE(netCfgSerialize(true, "ssid=home\n", out, 22));
+    // The largest file there can be always fits in kNetCfgMax + kNetCfgSlack.
+    std::string big(kNetCfgMax, 'x');
+    TEST_ASSERT_TRUE(netCfgSerialize(false, big.c_str(), out, sizeof out));
+    TEST_ASSERT_EQUAL_size_t(12 + kNetCfgMax + 1, strlen(out));
+}
+
+// The file itself, in a temp folder: the text written is what is read back.
+void test_network_cfg_file_round_trip()
+{
+    char dir[] = "/tmp/t42_netcfg_XXXXXX";
+    TEST_ASSERT_NOT_NULL(mkdtemp(dir));
+    const std::string path = std::string(dir) + "/network.cfg";
+    FILE* f = fopen(path.c_str(), "wb");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("# kept\r\nnetwork=off\r\nssid=x\r\n", f);
+    fclose(f);
+    char old[kNetCfgMax + 1] = {};
+    f = fopen(path.c_str(), "rb");
+    old[fread(old, 1, kNetCfgMax, f)] = 0;
+    fclose(f);
+    TEST_ASSERT_FALSE(netCfgParse(old));
+    char out[kNetCfgMax + kNetCfgSlack];
+    TEST_ASSERT_TRUE(netCfgSerialize(true, old, out, sizeof out));
+    f = fopen(path.c_str(), "wb");
+    fputs(out, f);
+    fclose(f);
+    f = fopen(path.c_str(), "rb");
+    old[fread(old, 1, kNetCfgMax, f)] = 0;
+    fclose(f);
+    TEST_ASSERT_EQUAL_STRING("network=on\n# kept\nssid=x\n", old);
+    TEST_ASSERT_TRUE(netCfgParse(old));
+    unlink(path.c_str());
+    TEST_ASSERT_EQUAL_INT(0, rmdir(dir));
+}
+
 void test_a_failed_save_shows_on_the_key_mapper_until_the_next_key()
 {
     MenuModel m;
@@ -2334,7 +2480,7 @@ int main(int, char**)
     RUN_TEST(test_monitor_brings_the_artifact_mode_it_implies);
     RUN_TEST(test_artifact_cycles_both_ways);
     RUN_TEST(test_setup_rows_toggle_live);
-    RUN_TEST(test_setup_has_five_rows_with_labels_and_values);
+    RUN_TEST(test_setup_has_six_rows_with_labels_and_values);
     RUN_TEST(test_language_cycles_both_ways_and_wraps);
     RUN_TEST(test_language_in_positional_mode_says_so);
     RUN_TEST(test_key_mapper_row_value_and_opening);
@@ -2380,6 +2526,12 @@ int main(int, char**)
     RUN_TEST(test_every_key_mapper_screen_paints_inside_the_box);
     RUN_TEST(test_the_capture_window_names_the_key_and_what_it_has);
     RUN_TEST(test_a_failed_save_shows_on_the_key_mapper_until_the_next_key);
+    RUN_TEST(test_network_row_toggles_saved_value_and_marks_a_restart);
+    RUN_TEST(test_network_row_running_on);
+    RUN_TEST(test_network_failed_save_puts_back_the_saved_value);
+    RUN_TEST(test_network_cfg_parse);
+    RUN_TEST(test_network_cfg_serialize_keeps_other_lines);
+    RUN_TEST(test_network_cfg_file_round_trip);
     RUN_TEST(test_repeats_of_the_captured_key_do_not_move_the_popup);
     return UNITY_END();
 }

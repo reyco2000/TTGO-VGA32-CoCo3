@@ -218,7 +218,7 @@ enum class MenuKey : uint8_t { None, Up, Down, PageUp, PageDown, Home, End, Left
 // of the two is what the machine already has).
 enum class MenuAct : uint8_t { None, Close, ListDisks, ReadFolder, CloseList, Mount, Eject, NewBlank, Joystick, Keyboard, Monitor,
                                Artifact, Memory, Cpu, Perf, SoftReset, HardReset,
-                               Language, KeymapChanged };
+                               Language, KeymapChanged, Network };
 
 struct MenuSettings {
     bool joyLeft = false, positional = false, composite = false, perfOn = false;
@@ -226,6 +226,7 @@ struct MenuSettings {
     bool ram2M = false;         // 2 MB, or 512K
     bool cpu6309 = false;       // HD6309, or MC6809
     uint8_t lang = 0;           // a KbdLang
+    bool network = false;       // the Network setting saved for the next boot
 };
 
 // The screens, as the supervisor of TTGO-VGA32-COCO has them: a grid of tiles, icon
@@ -239,7 +240,7 @@ enum class MenuPopup : uint8_t { None, Memory, Cpu, Reset };
 enum class MenuTile : uint8_t { Disks, Machine, Setup, Reset, About, Resume, Count };
 enum class DisksRow : uint8_t { Drive0, Drive1, Hard0, Hard1, Eject, NewBlank, Count };
 enum class MachineRow : uint8_t { Memory, Cpu, Monitor, Artifact, Count };
-enum class SetupRow : uint8_t { Joystick, KeyboardMode, Language, KeyMapper, Perf, Count };
+enum class SetupRow : uint8_t { Joystick, KeyboardMode, Language, KeyMapper, Perf, Network, Count };
 static_assert(int(SetupRow::Count) <= menudraw::SVW_LIST_ROWS, "the Setup list must fit");
 
 class MenuModel {
@@ -393,6 +394,15 @@ public:
     int kmCapturing() const { return kmCapture_; }
     // The two lines of the Test screen, the newest second.
     const char* kmTestLine(int i) const { return kmTest_[i]; }
+
+    // The Network setting: saved, what the card has for the next boot (the row's value), and
+    // running, the memory layout this boot has. The row marks a saved value that differs.
+    void setNetwork(bool saved, bool running)
+    {
+        settings_.network = saved;
+        netRunning_ = running;
+        markRow(MenuScreen::Setup, int(SetupRow::Network));
+    }
 
     void setPerfOn(bool on)
     {
@@ -629,6 +639,12 @@ private:
         case SetupRow::KeyMapper:
             if (enter) openKeymap();
             return MenuAct::None;
+        case SetupRow::Network:
+            // Saved for the next boot: the memory layout is fixed at boot. The caller saves it,
+            // and on a failure puts back the saved value and says so.
+            settings_.network = !settings_.network;
+            if (settings_.network != netRunning_) setStatus("Applies after restart");
+            return MenuAct::Network;
         default:
             settings_.perfOn = !settings_.perfOn;
             return MenuAct::Perf;
@@ -1229,9 +1245,9 @@ private:
             }
         } else {
             static const char* const kLabel[] = {"Joystick", "Keyboard Mode", "Keyboard Language", "Key Mapper",
-                                                 "Perf overlay"};
+                                                 "Perf overlay", "Network"};
             static const uint8_t kIcon[] = {ROW_ICON_JOYSTICK, ROW_ICON_KEYBOARD, ROW_ICON_LANGUAGE, ROW_ICON_KEYCAP,
-                                            ROW_ICON_WIFI};
+                                            ROW_ICON_WIFI, ROW_ICON_WIFI};
             label = kLabel[i];
             icon = kIcon[i];
             switch (SetupRow(i)) {
@@ -1241,6 +1257,12 @@ private:
             case SetupRow::KeyMapper:
                 if (const int n = mappedNow()) snprintf(buf, sizeof buf, "%d mapped", n);
                 else buf[0] = 0;
+                value = buf;
+                break;
+            case SetupRow::Network:
+                // "(restart)": saved for the next boot, not what this boot has.
+                snprintf(buf, sizeof buf, "%s%s", settings_.network ? "On" : "Off",
+                         settings_.network != netRunning_ ? " (restart)" : "");
                 value = buf;
                 break;
             default:                 value = settings_.perfOn ? "On" : "Off"; break;
@@ -1391,6 +1413,7 @@ private:
     bool confirming_ = false, pending_ = false;
     bool ram2MApplied_ = false;            // what the machine has, or will have after the reset
     bool cpu6309Applied_ = false;          // and the same for the CPU
+    bool netRunning_ = false;              // the memory layout of this boot: network on
     int listCursor_ = 0, listTop_ = 0;
     unsigned heapK_ = 0, psramK_ = 0;
     const char* buildDate_ = nullptr;

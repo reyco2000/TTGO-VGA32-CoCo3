@@ -127,15 +127,26 @@ void sysTask(void*)
         fatalHalt(msg);
     }
 
-    if (!allocateRomBuffers(g_machine)) fatalHalt("Out of memory: ROM buffers (56K internal)");
+    // The card before the memory: the Network setting on it picks the layout (ram_alloc.cpp),
+    // fixed until the next boot. No card or no file is Off; loadRoms then says what is missing.
+    const bool network = networkConfigLoad();
+    const char* const mode = network ? "network on" : "network off";
+    if (!allocateRomBuffers(g_machine, network)) {
+        snprintf(msg, sizeof msg, "Out of memory: ROM buffers (56K %s, %s)", network ? "PSRAM" : "internal", mode);
+        fatalHalt(msg);
+    }
     printHeap("after ROM buffers");
 
     int failedBlock = -1;
-    if (!allocateCocoRam(g_machine, &failedBlock)) {
-        snprintf(msg, sizeof msg, "Out of memory: CoCo RAM block 0x%02X", failedBlock);
+    if (!allocateCocoRam(g_machine, network, &failedBlock)) {
+        snprintf(msg, sizeof msg, "Out of memory: CoCo RAM block 0x%02X (%s)", failedBlock, mode);
         fatalHalt(msg);
     }
-    printHeap("after RAM");
+    Serial.printf("memory layout: %s, internal free=%u largest=%u dma free=%u psram free=%u\n", mode,
+                  unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+                  unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
+                  unsigned(heap_caps_get_free_size(MALLOC_CAP_DMA)),
+                  unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
 #ifdef GIME_TRACE
     // 32 KB: internal RAM can't hold it.
     auto* const traceBuf = static_cast<TraceEntry*>(heap_caps_calloc(VideoTrace::kSize, sizeof(TraceEntry), MALLOC_CAP_SPIRAM));

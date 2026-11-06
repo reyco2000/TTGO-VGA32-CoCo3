@@ -240,13 +240,29 @@ Everything the callback touches had to be made fast and safe to use from an inte
 ### Memory placement
 
 The 32K ROM, the 16K cartridge and the 8K ROM-write scratch (`emu::RomBuffers`, 56 KB) are not in
-`Memory`: the platform allocates them from internal RAM at boot (`allocateRomBuffers()`,
-`heap_caps_malloc` with `MALLOC_CAP_INTERNAL`, Task 40) and attaches them with
-`Memory::attachRomBuffers()`, so they are not in static DRAM. Host tests attach a static one.
+`Memory`: the platform allocates them on the heap at boot (`allocateRomBuffers()`, Task 40) and
+attaches them with `Memory::attachRomBuffers()`, so they are not in static DRAM. Host tests
+attach a static one.
 
 All 2 MB is allocated at boot, 256 blocks of 8K (`ram_alloc.cpp`), whatever size is in use.
-All 256 blocks come from PSRAM (Task 39; the 64K the power-on map uses, blocks `$38-$3F`,
-used to be internal RAM, which WiFi needs). Both the CPU and the callback reach any block through the same 256-entry pointer
+Where they go is the Network setting in `/coco/network.cfg`, read at boot before anything is
+allocated and fixed until the next boot (a hard reset does not reallocate; Task 42):
+
+| Network | Blocks `$38-$3F` | The other 248 blocks | `RomBuffers` |
+|---|---|---|---|
+| Off (default, also with no card, no file or a bad one) | internal RAM | PSRAM | internal RAM |
+| On | PSRAM | PSRAM | PSRAM |
+
+Off is the placement before Task 39. Blocks `$38-$3F` are the 64K the power-on map uses, and
+at 512K the screen NitrOS-9's gshell draws its graphics in. The VGA interrupt reads the
+displayed screen line by line, and from PSRAM a 160-byte line costs it about 500 cycles of
+cache misses: with those blocks in PSRAM gshell's graphics screen took the callback past its
+budget (about 450 overruns a second and flicker on the lower two thirds, against about 3 a
+second with them internal). Half of them internal was not enough, as the screen spans both
+halves. On frees that 64K and the 56 KB of `RomBuffers` for WiFi (about 67.5 KB of internal
+RAM), at that cost to gshell's graphics. See docs/perf.md, "Network boot layout (Task 42)".
+
+Both the CPU and the callback reach any block through the same 256-entry pointer
 table, masking the block number with `Memory::blockMask()`: `$3F` at 512K (the power-on size,
 MAME's default), `$FF` at 2 MB. That mask is MAME's `memory_pointer()`, the address mod the
 RAM size: at 512K the MMU's bits 7-6 and `$FF9B` fold away. At 2 MB the MMU uses all 8 bits

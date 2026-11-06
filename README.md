@@ -70,8 +70,10 @@ file list, `.dsk` or `.vhd`, with PgUp/PgDn/Home/End), Eject and New blank disk.
 CPU open a picker with the current choice marked; picking the other asks No/Yes and on Yes
 hard-resets the CoCo with it. Setup > Key Mapper shows the CoCo 3 keyboard: Enter on a key binds a PC key to it (Delete clears, Esc cancels), T tests what keys type, C clears all; bindings are saved on the card. Setup > Keyboard Language picks the PC keyboard's layout
 (Symbol mode; Positional mode always uses US positions). The language and the bindings are
-kept in `/coco/keyboard.cfg` on the card. Reset asks Soft reset, Hard reset or Cancel. Mounts
-and the other settings are not saved across power cycles.
+kept in `/coco/keyboard.cfg` on the card. Setup > Network (Off/On) is kept in
+`/coco/network.cfg` and picks the memory layout at the next boot (`On (restart)` means saved,
+not yet in use; restart the board to apply it). Nothing starts WiFi yet. Reset asks Soft reset,
+Hard reset or Cancel. Mounts and the other settings are not saved across power cycles.
 
 ## Building
 
@@ -99,7 +101,10 @@ disk and stack counters every second.
   - the menu.
 - **Memory:**
   - the hot code is in IRAM;
-  - all CoCo RAM is in PSRAM, which leaves the internal RAM for WiFi and the rest.
+  - the CoCo RAM is in PSRAM, except, with Network Off (the default), the 64K the power-on
+    map uses, which is internal with the ROM so the VGA interrupt reads the screen fast;
+    Network On puts all of it in PSRAM to leave the internal RAM for WiFi. The setting is
+    read at boot.
 
 | Folder | |
 |---|---|

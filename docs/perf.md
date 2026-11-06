@@ -457,15 +457,50 @@ IRAM: `.iram0.text` 122071, margin 9001; it was 9081.
 
 ## All RAM in PSRAM (Task 39)
 
-Blocks `$38-$3F` (64K) moved from internal RAM to PSRAM, so all CoCo RAM is in PSRAM and 64K
-of internal RAM is free for WiFi. Measured on the board with a scratch build identical to this
-change, before the commit:
+Blocks `$38-$3F` (64K) moved from internal RAM to PSRAM, so all CoCo RAM was in PSRAM and 64K
+of internal RAM free for WiFi. Since Task 42 that is only so with Network On; Off, the default,
+keeps those blocks internal again (next section). Measured on the board with a scratch build
+identical to this change, before the commit:
 
 - BASIC prompt, 0.89 MHz, 25 s: emu 5160 us/frame (5164 after), idle 69% both, VGA maxCallback about 9.55k both, late/overrun 0. DMA-capable free RAM after input-up 8660 before, 74324 after (+65.7 KB).
 - BASIC fast loop (`10 POKE65497,0` / `20 A=A+1:GOTO20`): emu mean 9630 us/frame before, 9600 after; idle 41-44% both; underruns 0.
 - NitrOS-9 text/gshell desktop: VGA maxCallback 14.9k before, 15-16k after, late 1 each. gshell graphics (after only): 28-29.9k with overruns, the known, accepted figure.
 
-No measurable cost.
+No measurable cost in these runs. gshell's graphics screen, measured later, was the exception:
+next section.
+
+## Network boot layout (Task 42)
+
+Board measurements (VGA_STATS, gshell desktop with a window open, same screen each time):
+
+| Build | Blocks `$38-$3F` | Overruns per second (gfx) | Median callback | Flicker the person saw |
+|---|---|---|---|---|
+| 860463d, before Task 39 | internal | 3 | 27976 | bottom sixth only, very little |
+| e7a2603 (Task 39 + 40) | PSRAM | 450 | 29036 | lower two thirds |
+| 255ac42 (+ Task 41) | PSRAM | 417 | 29313 | lower two thirds |
+| probe, `$3C-$3F` internal | half | 374 | 29202 | bottom 20-30 lines |
+| probe, `$38-$3B` internal | half | 427 | 28218 | bottom third |
+
+The VGA interrupt reads the displayed screen, and a 160-byte line from PSRAM costs about 500
+cycles of cache misses; the gshell screen at 512K spans all of `$38-$3F`, so half of them
+internal is not enough. Task 41 was not the cause (its A/B against e7a2603 matched).
+
+WiFi with lean settings (static rx 4, dynamic rx 16, static tx 4, AMPDU off, NVS off, started
+before emuTask and VGA) took about 67.5 KB of internal RAM: netif 9.4 KB, `esp_wifi_init`
+56.1 KB, start 2.1 KB. With all RAM in PSRAM but the ROM buffers internal, 184 bytes were left
+after VGA, audio and input. WiFi and 64K of internal CoCo RAM cannot both fit.
+
+So the Setup row Network, saved in `/coco/network.cfg` and read at boot before any allocation,
+picks one of two layouts (`ram_alloc.cpp`, docs/gime.md "Memory placement"):
+
+- Off (default; also with no card, no file or a bad one): blocks `$38-$3F` and the ROM buffers
+  (56 KB) internal, as at 860463d.
+- On: all 256 blocks and the ROM buffers in PSRAM, about 120 KB more internal RAM than Off,
+  for WiFi; gshell's graphics then flicker as measured above.
+
+Serial says which at boot: `memory layout: network off, internal free=... largest=... dma
+free=... psram free=...`. A change from the menu is saved at once and applies at the next
+boot; a hard reset keeps the layout. Task 42 starts no WiFi.
 
 ## IRAM for WiFi (Task 41)
 

@@ -235,6 +235,7 @@ void menuOpen()
     s_model.setRam2M(g_ramBlocks.load(std::memory_order_relaxed) == kMaxBlockCount);
     s_model.setCpu6309(g_cpuModel.load(std::memory_order_relaxed) == CpuModel::HD6309);
     s_model.setLanguage(uint8_t(inputLanguage()));
+    s_model.setNetwork(networkSaved(), networkRunning());
     s_model.setRemap(&inputRemap());
     s_model.setKeyNamer(inputKeyName);
     s_model.setAboutStats(heap_caps_get_free_size(kListCaps), ESP.getFreePsram());
@@ -314,6 +315,13 @@ void menuKey(MenuKey key, bool first)
         return;
     case MenuAct::KeymapChanged:
         keymapChanged();
+        break;
+    case MenuAct::Network:
+        // For the next boot only: the layout stays as this boot made it.
+        if (!networkConfigSave(set.network)) {
+            s_model.setNetwork(networkSaved(), networkRunning());
+            s_model.setStatus("Cannot save network setting");
+        }
         break;
     case MenuAct::Perf:
         perfToggleOverlay();
