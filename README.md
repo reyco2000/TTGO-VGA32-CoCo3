@@ -98,16 +98,21 @@ dw_rom=standard
 - `dw_port=` 1 to 65535, default 65504.
 - `dw_rom=standard|timeout` (default standard): which HDB-DOS goes in the cartridge slot.
   `standard` is `/coco/roms/hdbdw3bc3.rom`; `timeout` is `hdbdw3bc3t.rom`, the same HDB-DOS
-  with a 2 s timeout in DWRead. Standard HDB-DOS waits for the server's reply for ever with
-  interrupts masked, so a server that goes away mid-command freezes the CoCo until a reset;
-  the timeout build gives up after 2 s and reports an I/O error instead.
+  with a 2 s timeout in DWRead. **Standard waits for the server:** with the server down (at
+  boot or mid-command) the CoCo sits in DWRead with interrupts masked and looks frozen, as
+  on real hardware, and carries on by itself when the server answers. **Timeout** gives up
+  after 2 s and reports an I/O error instead.
 
 **DriveWire on swaps Disk BASIC for HDB-DOS**: `disk11.rom` is not loaded, so the floppy
 drives (`.dsk` through the WD1793) are not usable from BASIC; set `drivewire=off` to get them
 back. If the HDB-DOS file is missing or not 8 KB, the boot says so on the serial port and
 loads `disk11.rom` as usual. The boot's `ROMs loaded:` line names the cartridge ROM used.
-With the port on and no server reachable, `$FF41`/`$FF42` read `$5A` (as MAME with no
-socket). A CoCo reset keeps the connection: what the server still sends for the old
+The port is always there, the server may not be: with no server connected `$FF41` says
+nothing is waiting and what the CoCo writes is kept and sent when the server connects (as
+real Becker hardware and TTGO-VGA32-COCO, not MAME, whose port with no socket reads `$5A`
+and lets HDB-DOS run on with junk). If the server drops while a request is still going
+out, the request is sent again whole on the next connection; one that had all gone out is
+lost with the connection, and the standard HDB-DOS then waits until a reset. A CoCo reset keeps the connection: what the server still sends for the old
 request is thrown away, and HDB-DOS's next command carries on. The connection is opened
 again only if it fails or the server closes it.
 

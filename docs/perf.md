@@ -575,7 +575,9 @@ No measurable cost: the ROM's hot bytes stay in the PSRAM cache. Network Off is 
 ## DriveWire (Task 44)
 
 The Becker port (`src/emu/becker.h`, MAME `coco_dwsock.cpp`) is two SPSC rings in the machine
-(internal RAM): rx 2 KB server -> CoCo, tx 512 B CoCo -> server. A `$FF41`/`$FF42` access with
+(internal RAM): rx 2 KB server -> CoCo, tx 512 B CoCo -> server. With no server the port
+reads as nothing waiting and keeps the CoCo's writes for when one connects (fix round 3, not
+MAME's no-socket `$5A`). A `$FF41`/`$FF42` access with
 the port on costs core 1 one flash call and two atomic loads (link state, the other side's
 index); nothing runs per instruction or per line. `dw_client.cpp` is a task on core 0
 (priority 1, 3 KB stack): DNS/connect (3 s timeout, `TCP_NODELAY`), then a loop that sends what
@@ -599,13 +601,13 @@ it should. The controller measures the idle and active core-0 load on the board.
 **CoCo reset (fix round 2).** The connection is kept. The first build closed and reconnected,
 and pyDriveWire (listening with backlog 0, one connection at a time, as FujiNet-PC) stayed on
 the old connection and ignored the new SYNs: every reconnect failed with 116 (ETIMEDOUT) until
-the server was restarted. Now the port reads as link down from the reset until core 0 has
-flushed both rings, dropped the unsent rest of the old request and drained the old reply
+the server was restarted. Now the port shows nothing waiting from the reset until core 0 has
+flushed rx, dropped the old request (the ring's pre-reset bytes and the unsent rest) and drained the old reply
 until 50 ms pass with no byte (500 ms at most, `DwResync`). DriveWire has its own opcodes to
 resync a server (OP_RESET, OP_INIT); whether HDB-DOS sends one when it starts is for the board
 to show. A reset in the middle of a request leaves the server waiting for the rest of it, so
 the next command's first bytes may complete it: expect one failed command after such a
-reset (HDB-DOS retries). A deliberate close
+reset (HDB-DOS retries). What the CoCo writes after the reset is kept and sent after the drain. A deliberate close
 (WiFi lost, `dwShutdown` for a restart) sends a FIN and waits up to 200 ms for the server's.
 
 **Latency.** Core 1 runs a frame of CoCo time in a burst (about 9.4 ms of the 16.7 ms period at

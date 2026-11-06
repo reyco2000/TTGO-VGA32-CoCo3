@@ -619,15 +619,19 @@ void test_becker_decode_on_and_off()
     TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF42));
 
     g_m.setBeckerEnabled(true);
-    // On, link down: MAME's no socket, $5A, and the latch no longer sees those two.
-    TEST_ASSERT_EQUAL_HEX8(0x5A, g_m.read(0xFF41));
-    TEST_ASSERT_EQUAL_HEX8(0x5A, g_m.read(0xFF42));
+    // On, no server: nothing waiting (not MAME's $5A), the write kept for the server, and the
+    // latch no longer sees those two.
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF41));
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF42));
     g_m.write(0xFF41, 0x01);
     g_m.write(0xFF42, 0x02);
     TEST_ASSERT_EQUAL_HEX8(0x0A, r.wd.latch());
-    TEST_ASSERT_FALSE(g_m.becker.txPending());
+    TEST_ASSERT_TRUE(g_m.becker.txPending());
 
     g_m.becker.setLinkUp(true);
+    uint8_t queued;
+    TEST_ASSERT_EQUAL_UINT(1, g_m.becker.txPop(&queued, 1));
+    TEST_ASSERT_EQUAL_HEX8(0x02, queued);
     TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF41));
     const uint8_t reply[] = {0xC3, 0x00, 0x7F};
     TEST_ASSERT_EQUAL_UINT(3, g_m.becker.rxPush(reply, 3));
@@ -695,8 +699,8 @@ void test_becker_reset_drops_a_half_done_exchange()
     TEST_ASSERT_TRUE(g_m.becker.resetRequested());
     g_m.write(0xFF90, 0x04);
     TEST_ASSERT_EQUAL_UINT(0, g_m.becker.rxPending());
-    // Down until core 0 has acted on it.
-    TEST_ASSERT_EQUAL_HEX8(0x5A, g_m.read(0xFF41));
+    // Nothing waiting until core 0 has acted on it.
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF41));
     g_m.becker.clearReset();
     TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF41));
     g_m.reset(true);
@@ -732,6 +736,7 @@ void test_becker_from_a_6809_program()
     g_m.becker.setLinkUp(true);
     bootTiny();
     g_m.becker.clearReset();        // core 0's part of the reset (dw_client)
+    const uint32_t underruns = g_m.becker.underruns();     // the machine outlives each test
     g_m.runFrame();
     uint8_t got[8];
     TEST_ASSERT_EQUAL_UINT(3, g_m.becker.txPop(got, sizeof got));
@@ -743,7 +748,7 @@ void test_becker_from_a_6809_program()
     g_m.runFrame();
     TEST_ASSERT_EQUAL_HEX8(0xAB, g_m.read(0x0100));
     TEST_ASSERT_EQUAL_HEX8(0xCD, g_m.read(0x0101));
-    TEST_ASSERT_EQUAL_UINT(0, g_m.becker.underruns());
+    TEST_ASSERT_EQUAL_UINT(underruns, g_m.becker.underruns());
 }
 
 // What disk11.rom $D83x does: command, wait for DRQ, then HALT and NMI do the rest.

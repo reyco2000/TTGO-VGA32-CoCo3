@@ -13,9 +13,13 @@
 //
 // A CoCo reset keeps the connection: pyDriveWire and FujiNet-PC serve one connection at a
 // time and ignore a new one while the old is open, so a reconnect locked the board out until
-// the server was restarted. The rings are flushed (the port reads as link down meanwhile,
-// emu/becker.h), the bytes the server still sends for the old request are drained until
-// 50 ms pass quietly (DwResync), and the next DriveWire command resyncs the server.
+// the server was restarted. rx and the old request are flushed (the port shows nothing
+// waiting meanwhile, emu/becker.h), the bytes the server still sends for the old request are
+// drained until 50 ms pass quietly (DwResync), and the next DriveWire command resyncs the
+// server.
+//
+// With no server (not yet connected, or dropped) the CoCo's writes wait in the tx ring and
+// go when the link is up, so a CoCo waiting in HDB-DOS's DWRead carries on by itself.
 // Deliberate closes are graceful (closeGraceful: FIN, then a short wait); dwShutdown is the
 // one for a restart.
 //
@@ -124,10 +128,14 @@ void closeGraceful(int s)
 
 enum class End : uint8_t { Wifi, Error, Shutdown };
 
-// One connection's state: what of the CoCo's bytes is not yet sent, and the reply timing.
+// What was taken from the tx ring and not yet all sent. It outlives a connection: after a
+// drop the whole chunk goes again on the next one (a new session: what the old one got of it
+// is lost with it), as it is the request the CoCo is waiting on. Only a CoCo reset drops it.
+size_t s_txLen, s_txOff;
+
+// One connection's state: the reply timing and the pacing.
 struct Conn {
     int s;
-    size_t txLen = 0, txOff = 0;
     uint32_t rxAt = 0;          // when server bytes went into the ring, 0: all read
     DwPacer pacer;
 };
@@ -138,14 +146,14 @@ bool pushTx(Conn& c, int* err, bool* blocked)
     emu::Becker& b = g_machine.becker;
     *blocked = false;
     for (;;) {
-        if (c.txOff == c.txLen) {
-            c.txLen = b.txPop(s_txBuf, kBufSize);
-            c.txOff = 0;
-            if (!c.txLen) return true;
+        if (s_txOff == s_txLen) {
+            s_txLen = b.txPop(s_txBuf, kBufSize);
+            s_txOff = 0;
+            if (!s_txLen) return true;
         }
-        const int n = send(c.s, s_txBuf + c.txOff, c.txLen - c.txOff, MSG_DONTWAIT);
+        const int n = send(c.s, s_txBuf + s_txOff, s_txLen - s_txOff, MSG_DONTWAIT);
         if (n > 0) {
-            c.txOff += size_t(n);
+            s_txOff += size_t(n);
             s_toServer.fetch_add(uint32_t(n), std::memory_order_relaxed);
             c.pacer.sent(now());
         } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
@@ -186,14 +194,15 @@ bool pullRx(Conn& c, int* err, size_t* space)
     return true;
 }
 
-// A CoCo reset, on the same connection: both rings flushed, the unsent rest of the old
-// request dropped, the old reply drained until it has been quiet DwResync::kQuietMs. The
-// port reads as link down until the end (resetRequested, then the link down here).
+// A CoCo reset, on the same connection: rx flushed, the old request (the unsent rest of it,
+// and the ring's bytes from before the reset) dropped, the old reply drained until it has
+// been quiet DwResync::kQuietMs. Until the end the port shows nothing waiting; what the CoCo
+// writes meanwhile is kept and sent after.
 bool resync(Conn& c, int* err)
 {
     emu::Becker& b = g_machine.becker;
-    b.setLinkUp(false);
-    c.txLen = c.txOff = 0;
+    b.setLinkUp(false);         // the rx flush; tx's pre-reset bytes go at clearReset
+    s_txLen = s_txOff = 0;      // and so does the unsent rest of the old request
     c.rxAt = 0;
     DwResync r;
     r.start(now());
@@ -243,7 +252,7 @@ End runLink(int s, int* err)
         // Idle: a tick's sleep and a look at the tx ring, no lwIP but the liveness recv. Bytes
         // the CoCo has not read yet don't count: with the menu open it may not read them for
         // minutes.
-        if (!c.pacer.active(t) && !b.txPending() && c.txOff == c.txLen) {
+        if (!c.pacer.active(t) && !b.txPending() && s_txOff == s_txLen) {
             if (c.pacer.livenessDue(t)) {
                 size_t space;
                 if (!pullRx(c, err, &space)) return End::Error;
@@ -309,7 +318,11 @@ void dwTask(void*)
             s_link.failed(err, now());
             continue;
         }
-        // A reset before the link came up needs nothing more: the rings start empty.
+        // A reset while the link was down needs no drain: drop the old request, keep what the
+        // CoCo wrote since. Otherwise what is queued is the request the CoCo waits on: the
+        // ring's bytes, and the chunk taken from it before the drop, whole.
+        if (b.resetRequested()) s_txLen = 0;
+        s_txOff = 0;
         b.clearReset();
         b.setLinkUp(true);
         {

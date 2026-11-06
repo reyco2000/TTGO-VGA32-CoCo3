@@ -8,9 +8,14 @@
 //   $FF42 read   data: the next byte from the server
 //   $FF42 write  data: a byte to the server ($FF41 writes are ignored)
 //
-// MAME with no socket: every read is $5A and writes are dropped. Here that is the link
-// being down (no server connected), or a CoCo reset core 0 has not dealt with yet. A data read with nothing waiting is MAME's underrun:
-// $5A too.
+// Unlike MAME with no socket ($5A from both registers, writes dropped), the port here is
+// always there and only the server may be absent, so it behaves as real Becker hardware
+// and TTGO-VGA32-COCO's port do: status is 2 when a byte is waiting and 0 otherwise, link up
+// or down; a data read with nothing waiting gives 0 (counted as an underrun); writes go into
+// the tx ring whether a server is connected or not (dropped and counted only when it is
+// full) and are sent once it is. So with the server down the standard HDB-DOS waits in
+// DWRead, as on the real thing, and carries on when the server comes; the timeout HDB-DOS
+// gives its own I/O error after 2 s.
 //
 // The machine (core 1) and the DriveWire client (core 0, src/platform/dw_client.cpp) meet
 // in two single-producer single-consumer rings, free-running indices with acquire/release:
@@ -18,8 +23,10 @@
 //   tx  CoCo -> server   producer core 1, consumer core 0
 // Nothing here waits. An index is only moved by its own side, so a flush of the other side's
 // ring is a request: link down records rx's head in a mark and bumps a sequence in state_,
-// and core 1 skips its tail to that mark at its next access with the link up. Bytes the
-// server sends on a new connection, past the mark, are kept.
+// and core 1 skips its tail to that mark at its next access. Bytes the server sends on a new
+// connection, past the mark, are kept. A CoCo reset records tx's head in txResetMark_, and
+// core 0 (clearReset) skips its tail to it: the old request goes, what the CoCo writes after
+// the reset is kept.
 //
 // The sizes: DriveWire is request/response, the CoCo asks and then waits, so neither ring
 // holds more than one exchange. The longest reply is a 256-byte sector (OP_READEX) and the
@@ -37,7 +44,7 @@ namespace emu {
 class Becker {
 public:
     static constexpr uint32_t kRxSize = 2048, kTxSize = 512;
-    static constexpr uint8_t kNoSocket = 0x5A;      // MAME: what reads give with no socket / underrun
+    static constexpr uint8_t kEmpty = 0x00;         // a data read with nothing waiting
     static_assert((kRxSize & (kRxSize - 1)) == 0 && (kTxSize & (kTxSize - 1)) == 0, "powers of two");
 
     // --- core 1 (the machine) --------------------------------------------------------
@@ -46,9 +53,10 @@ public:
     uint8_t readData();
     void writeData(uint8_t v);
     // A CoCo reset (soft or hard): what the CoCo had not read is dropped, and core 0 is
-    // asked to close the connection and reconnect (a reply still on its way belongs to the
-    // old session) and to drop what the CoCo wrote before the reset. Until core 0 has
-    // cleared the request the port reads as link down ($5A, writes dropped).
+    // asked to drop what the CoCo wrote before the reset and the rest of the old reply (it
+    // keeps the connection: dw_client.cpp). Until core 0 has cleared the request, reads see
+    // nothing waiting (status 0, data 0), so a straggling byte of the old reply is never
+    // read; writes are kept, as the new session's.
     void coreReset();
 
     // --- core 0 (the client) ---------------------------------------------------------
@@ -59,14 +67,14 @@ public:
     size_t rxPush(const uint8_t* buf, size_t n);
     size_t rxSpace() const;
     size_t rxPending() const;   // what the CoCo has not read yet (a flush not yet done counts)
-    // Down flushes both rings (rx through the mark, tx at once) and makes the port read as
-    // MAME's no socket. Up starts from empty rings.
+    // Down flushes rx (through the mark: a half-delivered reply is useless) and keeps tx: what
+    // the CoCo wrote is the request it waits on, sent when the link is up again.
     void setLinkUp(bool up);
     bool linkUp() const { return state_.load(std::memory_order_acquire) & 1u; }
-    // A coreReset since the last clearReset. The client then drops the connection (if any),
-    // goes down, and calls clearReset before it is up again.
+    // A coreReset since the last clearReset. The client flushes rx (link down), drains the old
+    // reply and calls clearReset, which drops the tx bytes from before the reset.
     bool resetRequested() const { return resetReq_.load(std::memory_order_acquire); }
-    void clearReset() { resetReq_.store(false, std::memory_order_release); }
+    void clearReset();
 
     // Counters, from core 1, for any core to read.
     uint32_t bytesToCoco() const { return toCoco_.load(std::memory_order_relaxed); }
@@ -75,8 +83,9 @@ public:
     uint32_t underruns() const { return underruns_.load(std::memory_order_relaxed); }  // data read, nothing there
 
 private:
-    // Core 1: true with the link up, after any flush asked for since its last look.
-    bool upAndFlushed();
+    // Core 1: false while a reset waits for core 0; else true, after any rx flush asked for
+    // since its last look.
+    bool rxUsable();
     static void bump(std::atomic<uint32_t>& c) { c.store(c.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
 
     uint8_t rx_[kRxSize] = {};
@@ -88,6 +97,7 @@ private:
     std::atomic<uint32_t> rxMark_{0};
     uint32_t seen_ = 0;                 // core 1: the state_ it last flushed for
     std::atomic<bool> resetReq_{false};
+    std::atomic<uint32_t> txResetMark_{0};  // written by core 1 before resetReq_
     std::atomic<uint32_t> toCoco_{0}, fromCoco_{0}, txDropped_{0}, underruns_{0};
 };
 

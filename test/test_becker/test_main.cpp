@@ -1,7 +1,8 @@
 // license:BSD-3-Clause
 // copyright-holders:reyco
-// The Becker port's registers against MAME's beckerport_device (coco_dwsock.cpp), and its
-// two rings: order, wrap, full, flushes, and both sides on two threads.
+// The Becker port's registers (MAME's beckerport_device, coco_dwsock.cpp, but with the server
+// absent as real hardware and TTGO-VGA32-COCO: nothing waiting, writes kept), and its two
+// rings: order, wrap, full, flushes, and both sides on two threads.
 #include <unity.h>
 #include <atomic>
 #include <cstring>
@@ -16,26 +17,56 @@ static std::unique_ptr<Becker> g_b;
 void setUp() { g_b.reset(new Becker); }
 void tearDown() { g_b.reset(); }
 
-// No socket in MAME: $5A from both registers, writes dropped.
-void test_link_down_reads_5a_and_drops_writes()
+// No server yet: nothing waiting (status 0, data 0, not MAME's $5A), and what the CoCo
+// writes waits in the ring and is there for the client once it connects.
+void test_link_down_reads_empty_and_keeps_writes()
 {
     Becker& b = *g_b;
     TEST_ASSERT_FALSE(b.linkUp());
-    TEST_ASSERT_EQUAL_HEX8(0x5A, b.readStatus());
-    TEST_ASSERT_EQUAL_HEX8(0x5A, b.readData());
-    b.writeData(0x11);
-    TEST_ASSERT_FALSE(b.txPending());
-    TEST_ASSERT_EQUAL_UINT(0, b.bytesFromCoco());
-    TEST_ASSERT_EQUAL_UINT(0, b.underruns());     // not an underrun: no socket
+    TEST_ASSERT_EQUAL_HEX8(0x00, b.readStatus());
+    TEST_ASSERT_EQUAL_HEX8(0x00, b.readData());
+    TEST_ASSERT_EQUAL_UINT(1, b.underruns());
+    const uint8_t req[] = {0xD2, 0x00, 0x00, 0x03, 0xAA};
+    for (uint8_t v : req) b.writeData(v);
+    TEST_ASSERT_TRUE(b.txPending());
+    TEST_ASSERT_EQUAL_UINT(5, b.bytesFromCoco());
+    TEST_ASSERT_EQUAL_HEX8(0x00, b.readStatus());   // the CoCo waits...
+    b.setLinkUp(true);                              // ...the server comes...
+    uint8_t out[8];
+    TEST_ASSERT_EQUAL_UINT(5, b.txPop(out, sizeof out));
+    TEST_ASSERT_EQUAL_MEMORY(req, out, 5);
+    const uint8_t reply[] = {0x42};
+    b.rxPush(reply, 1);                             // ...and it carries on
+    TEST_ASSERT_EQUAL_HEX8(0x02, b.readStatus());
+    TEST_ASSERT_EQUAL_HEX8(0x42, b.readData());
 }
 
-// Status 2 with bytes pending else 0; data pops in order; underrun gives $5A, counted.
-void test_status_and_data_as_mame()
+// A drop keeps the request the CoCo waits on; a full ring still drops and counts.
+void test_drop_keeps_queued_writes_and_full_still_drops()
+{
+    Becker& b = *g_b;
+    b.setLinkUp(true);
+    b.writeData(0x01);
+    b.setLinkUp(false);
+    b.writeData(0x02);
+    b.setLinkUp(true);
+    uint8_t out[Becker::kTxSize + 4];
+    TEST_ASSERT_EQUAL_UINT(2, b.txPop(out, sizeof out));
+    TEST_ASSERT_EQUAL_HEX8(0x01, out[0]);
+    TEST_ASSERT_EQUAL_HEX8(0x02, out[1]);
+    b.setLinkUp(false);
+    for (uint32_t i = 0; i < Becker::kTxSize + 3; i++) b.writeData(uint8_t(i));
+    TEST_ASSERT_EQUAL_UINT(3, b.txDropped());
+    TEST_ASSERT_EQUAL_UINT(Becker::kTxSize, b.txPop(out, sizeof out));
+}
+
+// Status 2 with bytes pending else 0 (MAME); data pops in order; underrun gives 0, counted.
+void test_status_and_data()
 {
     Becker& b = *g_b;
     b.setLinkUp(true);
     TEST_ASSERT_EQUAL_HEX8(0x00, b.readStatus());
-    TEST_ASSERT_EQUAL_HEX8(0x5A, b.readData());
+    TEST_ASSERT_EQUAL_HEX8(0x00, b.readData());
     TEST_ASSERT_EQUAL_UINT(1, b.underruns());
     const uint8_t in[] = {0x00, 0xFF, 0x5A, 0x02};
     TEST_ASSERT_EQUAL_UINT(4, b.rxPush(in, 4));
@@ -103,7 +134,7 @@ void test_rings_wrap_in_order()
 }
 
 // Down: what the old connection sent is gone, even though core 1 only looks later; a new
-// connection's bytes, pushed before core 1 looked, are kept. tx goes at once.
+// connection's bytes, pushed before core 1 looked, are kept. tx is kept.
 void test_link_down_flushes_both_rings()
 {
     Becker& b = *g_b;
@@ -113,10 +144,13 @@ void test_link_down_flushes_both_rings()
     TEST_ASSERT_EQUAL_HEX8(1, b.readData());
     b.writeData(0x77);
     b.setLinkUp(false);
-    TEST_ASSERT_FALSE(b.txPending());
-    TEST_ASSERT_EQUAL_HEX8(0x5A, b.readStatus());
-    TEST_ASSERT_EQUAL_HEX8(0x5A, b.readData());
+    TEST_ASSERT_TRUE(b.txPending());
+    TEST_ASSERT_EQUAL_HEX8(0x00, b.readStatus());   // the old reply's rest is gone
+    TEST_ASSERT_EQUAL_HEX8(0x00, b.readData());
     b.setLinkUp(true);
+    uint8_t got;
+    TEST_ASSERT_EQUAL_UINT(1, b.txPop(&got, 1));
+    TEST_ASSERT_EQUAL_HEX8(0x77, got);
     const uint8_t fresh[] = {0x90, 0x91};
     b.rxPush(fresh, 2);
     TEST_ASSERT_EQUAL_HEX8(0x02, b.readStatus());
@@ -144,7 +178,7 @@ void test_core_reset_flags_and_drops_rx()
     b.rxPush(in, 3);
     b.coreReset();
     TEST_ASSERT_TRUE(b.resetRequested());
-    TEST_ASSERT_EQUAL_HEX8(0x5A, b.readStatus());
+    TEST_ASSERT_EQUAL_HEX8(0x00, b.readStatus());
     TEST_ASSERT_EQUAL_UINT(0, b.rxPending());
     b.clearReset();
     TEST_ASSERT_FALSE(b.resetRequested());
@@ -152,24 +186,27 @@ void test_core_reset_flags_and_drops_rx()
 }
 
 // Review M1: between a CoCo reset and core 0 acting on it, the old session's bytes still
-// landing are not read, and writes don't go to the old connection.
-void test_reset_reads_as_down_until_core0_acts()
+// landing are not read. The old request is dropped; what the CoCo writes after the reset is
+// kept (fix round 3).
+void test_reset_shows_nothing_until_core0_acts()
 {
     Becker& b = *g_b;
     b.setLinkUp(true);
     const uint8_t old[] = {0x11, 0x22, 0x33};
     b.rxPush(old, 1);
+    b.writeData(0xD2);                          // the old request, not yet taken by core 0
     b.coreReset();
     b.rxPush(old + 1, 2);                       // still coming in on the old socket
-    TEST_ASSERT_EQUAL_HEX8(0x5A, b.readStatus());
-    TEST_ASSERT_EQUAL_HEX8(0x5A, b.readData());
-    b.writeData(0x44);
-    TEST_ASSERT_FALSE(b.txPending());
-    TEST_ASSERT_EQUAL_UINT(0, b.underruns());
-    // Core 0: close, down, clear, new connection, up.
+    TEST_ASSERT_EQUAL_HEX8(0x00, b.readStatus());
+    TEST_ASSERT_EQUAL_HEX8(0x00, b.readData());
+    b.writeData(0x44);                          // the new session's first byte
+    // Core 0's resync: down (rx flush), drain, clearReset (the old request goes), up.
     b.setLinkUp(false);
     b.clearReset();
     b.setLinkUp(true);
+    uint8_t got[4];
+    TEST_ASSERT_EQUAL_UINT(1, b.txPop(got, sizeof got));
+    TEST_ASSERT_EQUAL_HEX8(0x44, got[0]);
     TEST_ASSERT_EQUAL_HEX8(0x00, b.readStatus());
     const uint8_t fresh[] = {0x90};
     b.rxPush(fresh, 1);
@@ -221,14 +258,15 @@ void test_spsc_two_threads()
 int main(int, char**)
 {
     UNITY_BEGIN();
-    RUN_TEST(test_link_down_reads_5a_and_drops_writes);
-    RUN_TEST(test_status_and_data_as_mame);
+    RUN_TEST(test_link_down_reads_empty_and_keeps_writes);
+    RUN_TEST(test_drop_keeps_queued_writes_and_full_still_drops);
+    RUN_TEST(test_status_and_data);
     RUN_TEST(test_tx_order_and_full_drop);
     RUN_TEST(test_rx_takes_only_what_fits);
     RUN_TEST(test_rings_wrap_in_order);
     RUN_TEST(test_link_down_flushes_both_rings);
     RUN_TEST(test_core_reset_flags_and_drops_rx);
-    RUN_TEST(test_reset_reads_as_down_until_core0_acts);
+    RUN_TEST(test_reset_shows_nothing_until_core0_acts);
     RUN_TEST(test_spsc_two_threads);
     return UNITY_END();
 }
