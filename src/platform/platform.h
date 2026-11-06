@@ -144,13 +144,14 @@ void diskPrintStats();          // one line to Serial per call
 // --- ram_alloc.cpp ----------------------------------------------------------
 // Where the memory goes is the Network setting read at boot (networkConfigLoad), fixed until
 // the next boot: a hard reset does not reallocate.
-//   network off: blocks 0x38-0x3F (the 512K screen gshell uses) and the ROM buffers in
-//                internal RAM, the other blocks in PSRAM. The VGA interrupt reads the
-//                displayed screen, and from PSRAM that costs it ~500 cycles a line.
-//   network on:  everything in PSRAM, to leave internal RAM for WiFi (~67.5 KB).
-// ROM, cartridge and ROM-write scratch (56 KB) in one heap block, attached to the machine.
+//   network off: blocks 0x38-0x3F (the 512K screen gshell uses) in internal RAM, the
+//                other blocks in PSRAM. The VGA interrupt reads the displayed screen, and
+//                from PSRAM that costs it ~500 cycles a line.
+//   network on:  all blocks in PSRAM, to leave internal RAM for WiFi (~67.5 KB).
+// ROM, cartridge and ROM-write scratch (56 KB) in one PSRAM heap block in both layouts (Task
+// 43a fix: WiFi's static DRAM left no room for them internal), attached to the machine.
 // Call before allocateCocoRam() and loadRoms(); false if the block is not available.
-bool allocateRomBuffers(emu::Coco3&, bool network);
+bool allocateRomBuffers(emu::Coco3&);
 // All kMaxBlockCount (2 MB), whatever size is in use, placed as above.
 // All or nothing: on failure nothing stays allocated or attached and *failedBlock names the block.
 bool allocateCocoRam(emu::Coco3&, bool network, int* failedBlock = nullptr);

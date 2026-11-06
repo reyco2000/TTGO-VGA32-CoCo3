@@ -2571,10 +2571,23 @@ void test_wifi_link_states_and_texts()
 
     WifiLink f;
     f.startFailed();
-    TEST_ASSERT_EQUAL_STRING("Failed", wifiText(f).c_str());
+    TEST_ASSERT_EQUAL_STRING("Not started", wifiText(f).c_str());
     TEST_ASSERT_FALSE(f.retrying());
     f.disconnected(2, 0);                       // no retry for a driver that never started
     TEST_ASSERT_FALSE(f.retryDue(100000));
+    TEST_ASSERT_EQUAL_STRING("Not started", wifiText(f).c_str());
+
+    // esp_wifi_connect itself failing (reason 0) is retried, and says so.
+    WifiLink r;
+    r.connecting();
+    r.disconnected(0, 0);
+    TEST_ASSERT_TRUE(r.retrying());
+    TEST_ASSERT_EQUAL_STRING("Failed (retry)", wifiText(r).c_str());
+    // Every text fits the row's value (kMenuNameCols), the longest IP included.
+    const uint8_t wide[4] = {255, 255, 255, 255};
+    r.gotIp(wide, 1);
+    TEST_ASSERT_TRUE(wifiText(r).size() <= size_t(kMenuNameCols));
+    TEST_ASSERT_TRUE(strlen("Bad network.cfg") <= size_t(kMenuNameCols));
 }
 
 // Every failure waits twice as long as the one before, up to 30 s; an IP starts over at 1 s.

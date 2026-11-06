@@ -10,7 +10,9 @@
 //   Connected    an IP from DHCP
 //   Failed       disconnected with a reason code, and a retry due at a time: 1 s after
 //                the first failure, then 2, 4, 8, 16 and 30 s from then on. An IP sets
-//                the delay back to 1 s. Reason 0 with no retry: WiFi could not start.
+//                the delay back to 1 s. Reason 0 with no retry: WiFi could not start
+//                ("Not started"); reason 0 with a retry: esp_wifi_connect itself failed
+//                ("Failed (retry)").
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -97,7 +99,8 @@ public:
         snprintf(out, n, "%u.%u.%u.%u", ip_[0], ip_[1], ip_[2], ip_[3]);
         return true;
     }
-    // The menu's line: Off, No SSID, Bad network.cfg, Connecting, the IP, Failed (201), Failed.
+    // The menu's line: Off, No SSID, Bad network.cfg, Connecting, the IP, Failed (201),
+    // Failed (retry), Not started.
     void text(char* out, size_t n) const
     {
         switch (state_) {
@@ -107,7 +110,7 @@ public:
         case WifiState::Connected:  ip(out, n); break;
         default:
             if (reason_) snprintf(out, n, "Failed (%u)", reason_);
-            else snprintf(out, n, "Failed");
+            else snprintf(out, n, retry_ ? "Failed (retry)" : "Not started");
             break;
         }
     }

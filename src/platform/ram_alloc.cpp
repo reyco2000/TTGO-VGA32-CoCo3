@@ -14,11 +14,12 @@ constexpr uint32_t kPsram = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
 } // namespace
 
 // The ROM, cartridge and ROM-write scratch (56 KB, emu::RomBuffers) as one heap block: not
-// static, so the static DRAM segment keeps room for WiFi (Task 40). Not malloc()/new: anything
-// of 4096 bytes or more goes to PSRAM, and with the network off the ROM stays internal.
-bool allocateRomBuffers(Coco3& m, bool network)
+// static, so the static DRAM segment keeps room for WiFi (Task 40). In PSRAM in both layouts
+// (Task 43a fix): linking WiFi takes 20.6 KB of static DRAM, and with the network off the 56 KB
+// no longer fit internal. The board showed no cost to core 1 from it (docs/perf.md).
+bool allocateRomBuffers(Coco3& m)
 {
-    void* p = heap_caps_malloc(sizeof(RomBuffers), network ? kPsram : kInternal);
+    void* p = heap_caps_malloc(sizeof(RomBuffers), kPsram);
     if (!p) return false;
     m.attachRomBuffers(static_cast<RomBuffers*>(p));
     return true;

@@ -494,13 +494,14 @@ So the Setup row Network, saved in `/coco/network.cfg` and read at boot before a
 picks one of two layouts (`ram_alloc.cpp`, docs/gime.md "Memory placement"):
 
 - Off (default; also with no card, no file or a bad one): blocks `$38-$3F` and the ROM buffers
-  (56 KB) internal, as at 860463d.
+  (56 KB) internal, as at 860463d. Since the Task 43a fix the ROM buffers are in PSRAM in both
+  layouts (next section).
 - On: all 256 blocks and the ROM buffers in PSRAM, about 120 KB more internal RAM than Off,
   for WiFi; gshell's graphics then flicker as measured above.
 
 Serial says which at boot: `memory layout: network off, internal free=... largest=... dma
 free=... psram free=...`. A change from the menu is saved at once and applies at the next
-boot; a hard reset keeps the layout. Task 42 starts no WiFi.
+boot; a hard reset keeps the layout. WiFi: next section.
 
 ## WiFi (Task 43a)
 
@@ -519,9 +520,8 @@ Costs measured by the probes (progress.md, 2026-11-05): internal heap, netif 9.4
 `esp_wifi_init` 56.1 KB, start 2.1 KB (about 67.5 KB). Linking WiFi also costs static DRAM,
 in both layouts: about 20.6 KB (`.dram0.data` +6.9 KB, `.dram0.bss` +13.7 KB: libnet80211
 7.5 KB, libpp 3.8 KB, lwIP 3.1 KB, libphy 2.2 KB, coexist 1.8 KB, wpa_supplicant 1.4 KB).
-Not yet measured on the board: Network Off had about 8.6 KB of internal heap left at "input
-up" (Task 42, VGA_STATS), less than that static growth, so Off with WiFi linked has to be
-checked before it is relied on.
+Network Off had about 8.6 KB of internal heap left at "input up" (Task 42, VGA_STATS), less
+than that static growth, so the ROM buffers moved to PSRAM (below).
 
 | Build (Task 43a) | `.iram0.text` | IRAM free | `.dram0.data` | `.dram0.bss` | static DRAM left |
 |---|---|---|---|---|---|
@@ -532,6 +532,23 @@ Serial at boot: `wifi: heap before / after esp_wifi_init / after esp_wifi_start`
 8-bit free, low-water, largest), the cores of the `wifi`, `tiT` and `sys_evt` tasks, then
 `wifi: connected to "...", ip ...`, and once, 10 s after the first IP, `wifi: heap 10 s after
 connecting`. The SSID is printed, the password never.
+
+### ROM in PSRAM (Task 43a fix)
+
+The ROM, cartridge and ROM-write scratch (56 KB, `RomBuffers`) are in PSRAM in both layouts;
+Network Off keeps only blocks `$38-$3F` internal. Measured on the board (controller's probe,
+exactly this change on 6610c77, VGA_STATS, Network Off):
+
+| | ROM internal (earlier builds) | ROM in PSRAM |
+|---|---|---|
+| internal 8-bit free at "input up" | 8652 (440177f, no WiFi linked) | 45480 (WiFi linked) |
+| BASIC fast loop, emu us/frame | 9481-9630 | mean 9426 (9005-9478) |
+| HSCREEN 2 maxCallback / overruns | | 21169 / 0 |
+| NitrOS-9 text overruns | | 0 |
+| gshell graphics secondDone median | 28330 (440177f) | 28292 |
+| audio underruns | 0 | 0 |
+
+No measurable cost: the ROM's hot bytes stay in the PSRAM cache. Network Off is measured.
 
 ## IRAM for WiFi (Task 41)
 

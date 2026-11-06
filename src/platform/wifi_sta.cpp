@@ -68,8 +68,11 @@ void printTaskCore(const char* name)
     else Serial.printf("wifi: task '%s' not found\n", name);
 }
 
-// Every step in order; false at the first that fails. The driver is then left as it is,
-// half up and unused: nothing calls it again, and the boot goes on.
+// Every step in order; false at the first that fails. Past esp_wifi_init the driver is
+// deinitialised again (still before the VGA), so its ~56 KB go back to the heap; netif and
+// the event loop stay, unused. Nothing calls the driver again, and the boot goes on.
+bool startDriver(const NetWifi& cfg);
+
 bool start(const NetWifi& cfg)
 {
     printHeap("before");
@@ -100,6 +103,15 @@ bool start(const NetWifi& cfg)
     init.wifi_task_core_id = 0;
     if (!ok(esp_wifi_init(&init), "esp_wifi_init")) return false;
     printHeap("after esp_wifi_init");
+    if (startDriver(cfg)) return true;
+    ok(esp_wifi_deinit(), "esp_wifi_deinit");
+    printHeap("after esp_wifi_deinit");
+    return false;
+}
+
+// After esp_wifi_init: configure, start. False at the first step that fails.
+bool startDriver(const NetWifi& cfg)
+{
     if (!ok(esp_wifi_set_storage(WIFI_STORAGE_RAM), "esp_wifi_set_storage") ||
         !ok(esp_wifi_set_mode(WIFI_MODE_STA), "esp_wifi_set_mode"))
         return false;
@@ -114,7 +126,10 @@ bool start(const NetWifi& cfg)
     memset(&wc, 0, sizeof wc);      // the driver has its copy
     if (!ok(set, "esp_wifi_set_config")) return false;
 
-    if (!ok(esp_wifi_start(), "esp_wifi_start")) return false;
+    if (!ok(esp_wifi_start(), "esp_wifi_start")) {
+        esp_wifi_stop();    // whatever it got as far as, before the deinit
+        return false;
+    }
     // Latency for DriveWire: TTGO-VGA32-COCO does setSleep(false).
     ok(esp_wifi_set_ps(WIFI_PS_NONE), "esp_wifi_set_ps");
     printHeap("after esp_wifi_start");

@@ -63,8 +63,10 @@ With `network=on` the board joins that network at boot (WPA2, or an open network
 `Failed (reason)`; it retries on its own. The SSID is up to 32 bytes, the password 8 to 63.
 A value is everything after the first `=`, with spaces at both ends trimmed, so a password
 can hold `=` but cannot start or end with a space. The menu changes only the `network=`
-line; edit the SSID and password on a PC for now. The password is never printed on the
-serial port or shown on the screen.
+line; edit the SSID and password on a PC for now. If only a cut-short `network.cfg.tmp` is on
+the card (a save interrupted by a power cut), a save from the menu fails rather than lose
+its lines: fix the file on a PC. The password is never printed on the serial port or shown
+on the screen.
 
 You supply the ROMs. The GIME character font is built in. The F3 menu can browse the
 whole card, so images can sit in any folder.
@@ -90,7 +92,8 @@ hard-resets the CoCo with it. Setup > Key Mapper shows the CoCo 3 keyboard: Ente
 kept in `/coco/keyboard.cfg` on the card. Setup > Network (Off/On) is kept in
 `/coco/network.cfg` and picks the memory layout at the next boot (`On (restart)` means saved,
 not yet in use; restart the board to apply it). With Network On the WiFi row under it shows
-the station's state (`Off`, `No SSID`, `Connecting`, the IP, `Failed (201)`). Reset asks Soft reset,
+the station's state (`Off`, `No SSID`, `Connecting`, the IP, `Failed (201)` with the reason
+code, `Failed (retry)`, or `Not started` if WiFi could not be brought up). Reset asks Soft reset,
 Hard reset or Cancel. Mounts and the other settings are not saved across power cycles.
 
 ## Building
@@ -120,7 +123,8 @@ disk and stack counters every second.
 - **Memory:**
   - the hot code is in IRAM;
   - the CoCo RAM is in PSRAM, except, with Network Off (the default), the 64K the power-on
-    map uses, which is internal with the ROM so the VGA interrupt reads the screen fast;
+    map uses, which is internal so the VGA interrupt reads the screen fast (the ROM is in
+    PSRAM in both layouts);
     Network On puts all of it in PSRAM to leave the internal RAM for WiFi. The setting is
     read at boot.
 

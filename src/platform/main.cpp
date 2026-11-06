@@ -133,8 +133,8 @@ void sysTask(void*)
     WifiCfg wifiCfg;
     const bool network = networkConfigLoad(&wifi, &wifiCfg);
     const char* const mode = network ? "network on" : "network off";
-    if (!allocateRomBuffers(g_machine, network)) {
-        snprintf(msg, sizeof msg, "Out of memory: ROM buffers (56K %s, %s)", network ? "PSRAM" : "internal", mode);
+    if (!allocateRomBuffers(g_machine)) {
+        snprintf(msg, sizeof msg, "Out of memory: ROM buffers (56K PSRAM, %s)", mode);
         fatalHalt(msg);
     }
     printHeap("after ROM buffers");
@@ -177,9 +177,6 @@ void sysTask(void*)
     Serial.println("GIME_TRACE on: pc=instruction start, SAM on bit change, F=state at frame start");
 #endif
 
-    // emuTask may never yield when behind, so core 1's idle task may starve. The
-    // Arduino sdkconfig does not subscribe it, which reads as INVALID_ARG here;
-    // ESP_OK would mean a different sdkconfig and is just as good.
     // WiFi here: past the memory and the ROMs, before emuTask and vgaBegin, as starting it
     // may write flash (PHY calibration), and with the cache off the VGA interrupt would
     // read PSRAM (docs/gime.md). It never halts: a failure leaves WiFi off.
@@ -187,6 +184,9 @@ void sysTask(void*)
     for (volatile char* p = wifi.password; p < wifi.password + sizeof wifi.password; p++) *p = 0;
     printHeap("after wifi");
 
+    // emuTask may never yield when behind, so core 1's idle task may starve. The
+    // Arduino sdkconfig does not subscribe it, which reads as INVALID_ARG here;
+    // ESP_OK would mean a different sdkconfig and is just as good.
     const esp_err_t wdt = esp_task_wdt_delete(xTaskGetIdleTaskHandleForCPU(kEmuCore));
     Serial.printf("core 1 idle watchdog: %s\n", esp_err_to_name(wdt));
 
