@@ -49,8 +49,8 @@ public:
         connects_++;
         set(DwState::Connected);
     }
-    // A CoCo reset dropped the connection on purpose: straight back to Connecting, no backoff.
-    void resetDrop() { set(DwState::Connecting); }
+    // dwShutdown closed the connection for a restart: Off from here.
+    void shutDown() { set(DwState::Off); }
     // A failure (err 0: no address for the name): the next try in delayMs.
     void failed(int err, uint32_t nowMs)
     {
@@ -99,4 +99,73 @@ private:
     uint16_t port_ = kDwDefaultPort;
     int err_ = 0;
     uint32_t retryAt_ = 0, delayMs_ = kFirstRetryMs, lastDelayMs_ = 0, connects_ = 0, changes_ = 0;
+};
+
+// How the client waits while connected (dw_client.cpp). Idle: no lwIP call but a recv every
+// kLivenessMs (a closed or failed socket, or bytes the server sent on its own), and a 1-tick
+// sleep that only looks at the tx ring. Active: select() on the socket with a 1 ms timeout,
+// so a reply goes into the ring as it lands. Active from a send until the reply's first byte
+// (at most kAwaitMaxMs: past that the liveness recv picks a late reply up), and then until
+// kQuietMs pass with no byte either way. A send or bytes in either ring also make it active
+// (the caller checks the rings).
+class DwPacer {
+public:
+    static constexpr uint32_t kQuietMs = 20, kAwaitMaxMs = 1000, kLivenessMs = 500;
+
+    void start(uint32_t nowMs)
+    {
+        awaiting_ = false;
+        lastAt_ = nowMs - kQuietMs;     // idle
+        checkAt_ = nowMs;
+    }
+    void sent(uint32_t nowMs)
+    {
+        awaiting_ = true;
+        sentAt_ = lastAt_ = nowMs;
+    }
+    void received(uint32_t nowMs)
+    {
+        awaiting_ = false;
+        lastAt_ = checkAt_ = nowMs;
+    }
+    bool active(uint32_t nowMs) const
+    {
+        if (awaiting_ && nowMs - sentAt_ < kAwaitMaxMs) return true;
+        return nowMs - lastAt_ < kQuietMs;
+    }
+    bool awaiting(uint32_t nowMs) const { return awaiting_ && nowMs - sentAt_ < kAwaitMaxMs; }
+    // While idle: true every kLivenessMs (the caller then does one recv).
+    bool livenessDue(uint32_t nowMs)
+    {
+        if (nowMs - checkAt_ < kLivenessMs) return false;
+        checkAt_ = nowMs;
+        return true;
+    }
+
+private:
+    bool awaiting_ = false;
+    uint32_t sentAt_ = 0, lastAt_ = 0, checkAt_ = 0;
+};
+
+// After a CoCo reset the connection is kept and what the server still sends for the old
+// request is thrown away: until kQuietMs pass with no byte, or kMaxMs in all.
+class DwResync {
+public:
+    static constexpr uint32_t kQuietMs = 50, kMaxMs = 500;
+
+    void start(uint32_t nowMs)
+    {
+        startAt_ = lastAt_ = nowMs;
+        discarded_ = 0;
+    }
+    void got(uint32_t n, uint32_t nowMs)
+    {
+        discarded_ += n;
+        lastAt_ = nowMs;
+    }
+    bool done(uint32_t nowMs) const { return nowMs - lastAt_ >= kQuietMs || nowMs - startAt_ >= kMaxMs; }
+    uint32_t discarded() const { return discarded_; }
+
+private:
+    uint32_t startAt_ = 0, lastAt_ = 0, discarded_ = 0;
 };

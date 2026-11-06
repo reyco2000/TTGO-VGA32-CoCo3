@@ -107,7 +107,15 @@ drives (`.dsk` through the WD1793) are not usable from BASIC; set `drivewire=off
 back. If the HDB-DOS file is missing or not 8 KB, the boot says so on the serial port and
 loads `disk11.rom` as usual. The boot's `ROMs loaded:` line names the cartridge ROM used.
 With the port on and no server reachable, `$FF41`/`$FF42` read `$5A` (as MAME with no
-socket). A CoCo reset closes the connection and opens a new one. The WiFi screen's panel
+socket). A CoCo reset keeps the connection: what the server still sends for the old
+request is thrown away, and HDB-DOS's next command carries on. The connection is opened
+again only if it fails or the server closes it.
+
+**Single-connection servers** (pyDriveWire, FujiNet-PC) serve one connection at a time and
+ignore a new one while they think the old one is still open. A power cycle or a crash of the
+board sends no FIN, so the server keeps waiting on the dead connection and the board's new
+one times out (`Failed (116)`): **restart the server after a power cycle of the board.** A
+restart from the menu closes the connection properly first. The WiFi screen's panel
 has a `DriveWire` line: `Off`, `No host`, `Bad network.cfg`, `Waiting for WiFi`,
 `Connecting host:port`, `Connected host:port`, or `Failed (errno)` (`Failed (DNS)` when the
 name does not resolve), with retries after 1, 2, 4, 8, 16, then every 30 s. There is no menu

@@ -239,8 +239,8 @@ void wifiForgetDriver();
 // dwBegin: once, from sysTask, after wifiBegin and before emuTask. With the port enabled
 // (network, and cfg Ok) it starts the task, which waits for WiFi, connects to dw.host:port
 // over TCP, moves bytes between the socket and the machine's rings, and reconnects with a
-// backoff of 1..30 s; else it only records why it is off. A CoCo reset closes the connection
-// and opens a new one at once. dwTick: sysTask, once a second: logs the changes (and in
+// backoff of 1..30 s; else it only records why it is off. A CoCo reset keeps the connection
+// (the rings are flushed and the old reply drained); it is opened again only when it fails. dwTick: sysTask, once a second: logs the changes (and in
 // VGA_STATS builds the counters every second). The rest from any task on core 0.
 void dwBegin(bool network, DwCfg cfg, const NetDw& dw);
 void dwTick();
@@ -252,8 +252,13 @@ struct DwStats {
     uint32_t cocoRead, cocoWrote;           // bytes through $FF42 since boot (Becker counters)
     uint32_t txDropped, underruns;          // Becker: a full tx ring, a data read with nothing there
     uint32_t connects, maxReplyMs;          // connections made; longest server bytes -> all read by the CoCo
+    uint32_t resyncs, resyncDiscarded;      // CoCo resets on the connection; old-reply bytes thrown away
 };
 void dwStats(DwStats* out);
+// Before a deliberate restart (Task 44b's Save & Restart): the connection is closed with a
+// FIN, and the task then stays stopped. Waits up to timeoutMs; false if it did not finish.
+// A power cycle sends no FIN: single-connection servers then need a restart (README).
+bool dwShutdown(uint32_t timeoutMs);
 // What network.cfg had at boot for Setup's DriveWire screen (Task 44b): host ("" if none),
 // port and the ROM variant (dw_rom=timeout).
 const NetDw& dwConfig();

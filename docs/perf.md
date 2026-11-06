@@ -579,10 +579,34 @@ The Becker port (`src/emu/becker.h`, MAME `coco_dwsock.cpp`) is two SPSC rings i
 the port on costs core 1 one flash call and two atomic loads (link state, the other side's
 index); nothing runs per instruction or per line. `dw_client.cpp` is a task on core 0
 (priority 1, 3 KB stack): DNS/connect (3 s timeout, `TCP_NODELAY`), then a loop that sends what
-the CoCo wrote, reads only what the rx ring can take (the rest waits in lwIP: TCP flow
-control) and waits in `select()` for the socket with a 1 ms timeout. So a reply goes into the
-ring as soon as lwIP has it, and a request leaves within about 1 ms of the CoCo writing it.
-Core 1 sends no notification: polling keeps FreeRTOS calls and new IRAM code off it.
+the CoCo wrote and reads only what the rx ring can take (the rest waits in lwIP: TCP flow
+control). Core 1 sends no notification, so no FreeRTOS call and no new IRAM code is on it.
+
+**Pacing (fix round 2).** The first build waited in `select()` with a 1 ms timeout for as long
+as the link was up: on the board (0d46156, VGA_STATS, pyDriveWire, idle at the BASIC prompt)
+that put core 0 at 87.5 % load against 33.7 % with WiFi alone, as each lwIP call takes its
+locks. Now (`DwPacer`, dw_logic.h, host-tested):
+- *Active*, from a send until the reply's first byte (1 s at most), and then until 20 ms pass
+  with no byte either way: `select()` on the socket with a 1 ms timeout, so a reply goes into
+  the ring as it lands and the reply latency is as before.
+- *Idle*, the rest of the time: `vTaskDelay(1)` and a look at the tx ring (two atomic loads, no
+  lwIP), and one `recv(MSG_DONTWAIT)` every 500 ms to see the socket is still there (a close
+  or an error, or bytes the server sent on its own). The first byte the CoCo writes is picked
+  up within one tick.
+Software that polls the server all the time (NitrOS-9's virtual channels) keeps it active, as
+it should. The controller measures the idle and active core-0 load on the board.
+
+**CoCo reset (fix round 2).** The connection is kept. The first build closed and reconnected,
+and pyDriveWire (listening with backlog 0, one connection at a time, as FujiNet-PC) stayed on
+the old connection and ignored the new SYNs: every reconnect failed with 116 (ETIMEDOUT) until
+the server was restarted. Now the port reads as link down from the reset until core 0 has
+flushed both rings, dropped the unsent rest of the old request and drained the old reply
+until 50 ms pass with no byte (500 ms at most, `DwResync`). DriveWire has its own opcodes to
+resync a server (OP_RESET, OP_INIT); whether HDB-DOS sends one when it starts is for the board
+to show. A reset in the middle of a request leaves the server waiting for the rest of it, so
+the next command's first bytes may complete it: expect one failed command after such a
+reset (HDB-DOS retries). A deliberate close
+(WiFi lost, `dwShutdown` for a restart) sends a FIN and waits up to 200 ms for the server's.
 
 **Latency.** Core 1 runs a frame of CoCo time in a burst (about 9.4 ms of the 16.7 ms period at
 0.89 MHz, above) and then sleeps. The CoCo sees a reply only while it runs, so a request and
@@ -598,13 +622,14 @@ Serial: `ROMs loaded: coco3.rom, cartridge hdbdw3bc3.rom, Becker port on`, the p
 HDB-DOS files, then `dw: Waiting for WiFi`, `dw: Connecting host:port`, `dw: Connected
 host:port`, `dw: Failed (errno), retry in N s`, each with a counters line (`to server`, `from
 server`, `coco read/wrote`, `txDropped`, `underruns`, `connects`, `maxReplyMs`, `slow` for
-replies over 400 ms); with VGA_STATS the counters line comes every second, with the task's
+replies over 400 ms, `resets` and `discarded` for CoCo resets on the connection and the
+old-reply bytes thrown away); with VGA_STATS the counters line comes every second, with the task's
 `stackFree`.
 
 | Build (Task 44) | `.iram0.text` | IRAM free | `.dram0.data` | `.dram0.bss` | static DRAM left |
 |---|---|---|---|---|---|
-| plain | 127691 | 2352 | 26772 | 55600 | 42200 |
-| VGA_STATS | 128231 | 1812 | 26884 | 57744 | 39944 |
+| plain | 127691 | 2352 | 26772 | 55608 | 42192 |
+| VGA_STATS | 128231 | 1812 | 26884 | 57752 | 39936 |
 
 IRAM +144: `readScs`/`writeScs` +43 and +33 (the enabled check and the call) and `strstr`
 (lwIP's DNS; str* stay in IRAM). `atoi`, linked by lwIP sockets' `netif_find`, is moved to

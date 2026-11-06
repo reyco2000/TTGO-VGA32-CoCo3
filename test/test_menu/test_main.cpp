@@ -2662,8 +2662,10 @@ void test_dw_link_states_and_texts()
     TEST_ASSERT_EQUAL_STRING("Failed (113)", dwText(l).c_str());
     l.failed(0, 0);
     TEST_ASSERT_EQUAL_STRING("Failed (DNS)", dwText(l).c_str());
-    l.resetDrop();
-    TEST_ASSERT_TRUE(l.state() == DwState::Connecting);
+    l.shutDown();
+    TEST_ASSERT_EQUAL_STRING("Off", dwText(l).c_str());
+    l.configure(true, DwCfg::Ok, "10.0.0.2", 65504);
+    l.connected();
     l.waitWifi();
     TEST_ASSERT_TRUE(l.state() == DwState::WaitWifi);
     const uint32_t c = l.changes();
@@ -3176,6 +3178,70 @@ void test_wifi_panel_repaints_alone_and_shows_a_note()
     TEST_ASSERT_TRUE(WIFI_LIST_Y + int(WifiRow::Count) * SVW_ROW_H <= STATUS_Y - 1);
 }
 
+// Board finding on 0d46156: a select() every ms while idle cost core 0 ~50 points. Idle is
+// no lwIP but a liveness recv every 500 ms; active from a send until the reply, then 20 ms.
+void test_dw_pacer_idle_and_active()
+{
+    DwPacer p;
+    const uint32_t t0 = 0xFFFFFF00u;        // wraps on the way
+    p.start(t0);
+    TEST_ASSERT_FALSE(p.active(t0));
+    TEST_ASSERT_FALSE(p.awaiting(t0));
+    TEST_ASSERT_FALSE(p.livenessDue(t0 + 499));
+    TEST_ASSERT_TRUE(p.livenessDue(t0 + 500));
+    TEST_ASSERT_FALSE(p.livenessDue(t0 + 501));
+    TEST_ASSERT_TRUE(p.livenessDue(t0 + 1000));
+    // A request: active and awaiting until the reply's first byte, however slow (to 1 s).
+    uint32_t t = t0 + 2000;
+    p.sent(t);
+    TEST_ASSERT_TRUE(p.awaiting(t + 300));
+    TEST_ASSERT_TRUE(p.active(t + DwPacer::kAwaitMaxMs - 1));
+    p.received(t + 300);
+    TEST_ASSERT_FALSE(p.awaiting(t + 300));
+    TEST_ASSERT_TRUE(p.active(t + 300 + DwPacer::kQuietMs - 1));
+    // More of the reply keeps it going; quiet for 20 ms ends it.
+    p.received(t + 310);
+    TEST_ASSERT_TRUE(p.active(t + 329));
+    TEST_ASSERT_FALSE(p.active(t + 330));
+    // A received byte also restarts the liveness wait.
+    TEST_ASSERT_FALSE(p.livenessDue(t + 310 + 499));
+    // A request with no reply (OP_RESET, say): active for kAwaitMaxMs, then idle.
+    t += 5000;
+    p.sent(t);
+    TEST_ASSERT_TRUE(p.active(t + DwPacer::kAwaitMaxMs - 1));
+    TEST_ASSERT_FALSE(p.active(t + DwPacer::kAwaitMaxMs));
+    TEST_ASSERT_FALSE(p.awaiting(t + DwPacer::kAwaitMaxMs));
+    // start() is idle again.
+    p.sent(t);
+    p.start(t + 1);
+    TEST_ASSERT_FALSE(p.active(t + 1));
+}
+
+// A CoCo reset keeps the connection: the old reply is drained until 50 ms of quiet, 500 ms at most.
+void test_dw_resync_quiet_period()
+{
+    DwResync r;
+    const uint32_t t0 = 0xFFFFFFF0u;
+    r.start(t0);
+    TEST_ASSERT_FALSE(r.done(t0 + 49));
+    TEST_ASSERT_TRUE(r.done(t0 + 50));
+    r.start(t0);
+    for (uint32_t t = t0; t != t0 + 400; t += 10) {
+        r.got(100, t);
+        TEST_ASSERT_FALSE(r.done(t + 49));
+    }
+    TEST_ASSERT_EQUAL_UINT(4000, r.discarded());
+    TEST_ASSERT_TRUE(r.done(t0 + 390 + 50));
+    // A server that never stops: given up at 500 ms.
+    r.start(t0);
+    for (uint32_t t = t0; t != t0 + 499; t++) {
+        r.got(1, t);
+        TEST_ASSERT_FALSE(r.done(t));
+    }
+    r.got(1, t0 + 499);
+    TEST_ASSERT_TRUE(r.done(t0 + 500));
+}
+
 void test_wifi_panel_shows_the_drivewire_line()
 {
     MenuModel m;
@@ -3649,6 +3715,8 @@ int main(int, char**)
     RUN_TEST(test_network_cfg_saves_keep_the_drivewire_keys);
     RUN_TEST(test_dw_link_states_and_texts);
     RUN_TEST(test_dw_link_backoff);
+    RUN_TEST(test_dw_pacer_idle_and_active);
+    RUN_TEST(test_dw_resync_quiet_period);
     RUN_TEST(test_wifi_link_states_and_texts);
     RUN_TEST(test_wifi_link_backoff);
     RUN_TEST(test_wifi_link_heap_report_once_10_s_after_the_first_ip);

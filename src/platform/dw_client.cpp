@@ -4,12 +4,20 @@
 // (pyDriveWire, DW4, lwwire, FujiNet-PC) over TCP, after TTGO-VGA32-COCO's dw_client.cpp.
 // Plain lwIP sockets on a task of its own, core 0, low priority.
 //
-// The wake: this task polls. While connected it waits in select() for the socket to be
-// readable (so a reply goes into the ring as soon as it lands) with a 1 ms timeout, and
-// each pass takes what the CoCo wrote. Core 1 does nothing for it beyond the ring push: no
-// FreeRTOS call, no per-line check, nothing more in IRAM. The cost of polling is a wake a
-// millisecond on core 0 while connected; the latency it adds (<= 1 ms) is small next to the
-// frame pacing: core 1 runs a frame of CoCo time in a burst, then sleeps (docs/perf.md).
+// The wake (docs/perf.md "DriveWire"): core 1 does nothing for it beyond the ring push: no
+// FreeRTOS call, no per-line check, nothing more in IRAM. While a reply is awaited or bytes
+// are moving, the task waits in select() on the socket with a 1 ms timeout, so a reply goes
+// into the ring as soon as it lands. Otherwise (DwPacer, dw_logic.h) it sleeps a tick at a
+// time and only looks at the tx ring, with one recv every 500 ms to see the socket is still
+// there: a select() every ms cost core 0 about 50 points of load (board, 0d46156).
+//
+// A CoCo reset keeps the connection: pyDriveWire and FujiNet-PC serve one connection at a
+// time and ignore a new one while the old is open, so a reconnect locked the board out until
+// the server was restarted. The rings are flushed (the port reads as link down meanwhile,
+// emu/becker.h), the bytes the server still sends for the old request are drained until
+// 50 ms pass quietly (DwResync), and the next DriveWire command resyncs the server.
+// Deliberate closes are graceful (closeGraceful: FIN, then a short wait); dwShutdown is the
+// one for a restart.
 //
 // Nothing here prints from the task: it updates the state under s_lock and dwTick
 // (sysTask, once a second) logs.
@@ -29,6 +37,8 @@ constexpr uint32_t kStack = 3072;
 constexpr UBaseType_t kPriority = 1;
 constexpr int kConnectTimeoutMs = 3000;
 constexpr int kPollUs = 1000;
+constexpr uint32_t kWifiCheckMs = 100;
+constexpr uint32_t kCloseWaitMs = 200;     // closeGraceful: the server's FIN, at most
 constexpr uint32_t kSlowReplyMs = 400;
 constexpr int kErrClosed = ECONNRESET;      // the server closed the connection
 
@@ -37,6 +47,8 @@ SemaphoreHandle_t s_lock;
 NetDw s_cfg;
 bool s_enabled;
 TaskHandle_t s_task;
+std::atomic<bool> s_shutdownReq{false}, s_shutdownDone{false};
+std::atomic<uint32_t> s_resyncs{0}, s_resyncDiscarded{0};
 std::atomic<uint32_t> s_toServer{0}, s_fromServer{0}, s_maxReplyMs{0}, s_slowReplies{0};
 // The socket buffers, off the stack and taken from the heap only when DriveWire is on, so
 // Network Off and DriveWire off don't pay for them in static DRAM.
@@ -97,72 +109,164 @@ int openSocket(int* err)
     return s;
 }
 
-enum class End : uint8_t { Reset, Wifi, Error };
+// FIN to the server, wait (briefly) for its own, then close: a server with one slot frees it.
+void closeGraceful(int s)
+{
+    shutdown(s, SHUT_WR);
+    const uint32_t t0 = now();
+    while (now() - t0 < kCloseWaitMs) {
+        const int n = recv(s, s_rxBuf, kBufSize, MSG_DONTWAIT);
+        if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) break;
+        if (n < 0) vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    close(s);
+}
 
-// Moves bytes until a CoCo reset, WiFi going away or a socket error (*err).
+enum class End : uint8_t { Wifi, Error, Shutdown };
+
+// One connection's state: what of the CoCo's bytes is not yet sent, and the reply timing.
+struct Conn {
+    int s;
+    size_t txLen = 0, txOff = 0;
+    uint32_t rxAt = 0;          // when server bytes went into the ring, 0: all read
+    DwPacer pacer;
+};
+
+// Sends what the CoCo wrote. *blocked: the socket took less than all of it. False on an error.
+bool pushTx(Conn& c, int* err, bool* blocked)
+{
+    emu::Becker& b = g_machine.becker;
+    *blocked = false;
+    for (;;) {
+        if (c.txOff == c.txLen) {
+            c.txLen = b.txPop(s_txBuf, kBufSize);
+            c.txOff = 0;
+            if (!c.txLen) return true;
+        }
+        const int n = send(c.s, s_txBuf + c.txOff, c.txLen - c.txOff, MSG_DONTWAIT);
+        if (n > 0) {
+            c.txOff += size_t(n);
+            s_toServer.fetch_add(uint32_t(n), std::memory_order_relaxed);
+            c.pacer.sent(now());
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            *blocked = true;
+            return true;
+        } else {
+            *err = n < 0 ? errno : kErrClosed;
+            return false;
+        }
+    }
+}
+
+// Server -> CoCo: only what the ring takes, the rest stays in the socket (TCP flow control).
+// *space: what is left in the ring. False on an error or a close.
+bool pullRx(Conn& c, int* err, size_t* space)
+{
+    emu::Becker& b = g_machine.becker;
+    // Only this task shrinks rxSpace (core 1 only grows it), so a push of at most space
+    // takes all of it: rxPush's count needs no check.
+    *space = b.rxSpace();
+    while (*space) {
+        if (b.resetRequested()) return true;    // nothing more of the old session
+        const int n = recv(c.s, s_rxBuf, *space < kBufSize ? *space : kBufSize, MSG_DONTWAIT);
+        if (n > 0) {
+            b.rxPush(s_rxBuf, size_t(n));
+            s_fromServer.fetch_add(uint32_t(n), std::memory_order_relaxed);
+            const uint32_t t = now();
+            if (!c.rxAt) c.rxAt = t | 1;
+            c.pacer.received(t);
+            *space -= size_t(n);
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            return true;
+        } else {
+            *err = n < 0 ? errno : kErrClosed;
+            return false;
+        }
+    }
+    return true;
+}
+
+// A CoCo reset, on the same connection: both rings flushed, the unsent rest of the old
+// request dropped, the old reply drained until it has been quiet DwResync::kQuietMs. The
+// port reads as link down until the end (resetRequested, then the link down here).
+bool resync(Conn& c, int* err)
+{
+    emu::Becker& b = g_machine.becker;
+    b.setLinkUp(false);
+    c.txLen = c.txOff = 0;
+    c.rxAt = 0;
+    DwResync r;
+    r.start(now());
+    while (!r.done(now())) {
+        const int n = recv(c.s, s_rxBuf, kBufSize, MSG_DONTWAIT);
+        if (n > 0) {
+            r.got(uint32_t(n), now());
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            vTaskDelay(1);
+        } else {
+            *err = n < 0 ? errno : kErrClosed;
+            b.clearReset();
+            return false;
+        }
+    }
+    s_resyncs.fetch_add(1, std::memory_order_relaxed);
+    s_resyncDiscarded.fetch_add(r.discarded(), std::memory_order_relaxed);
+    b.clearReset();
+    b.setLinkUp(true);
+    c.pacer.start(now());
+    return true;
+}
+
+// Moves bytes until WiFi goes away, a socket error (*err) or dwShutdown.
 End runLink(int s, int* err)
 {
     emu::Becker& b = g_machine.becker;
-    size_t txLen = 0, txOff = 0;
-    uint32_t rxAt = 0;          // when server bytes went into the ring, 0: all read
-    for (uint32_t pass = 0;; pass++) {
-        if (b.resetRequested()) return End::Reset;
-        if ((pass & 63) == 0 && !wifiUp()) return End::Wifi;
-
-        if (rxAt && b.rxPending() == 0) {
-            const uint32_t dt = now() - rxAt;
+    Conn c;
+    c.s = s;
+    c.pacer.start(now());
+    uint32_t wifiAt = now();
+    for (;;) {
+        if (s_shutdownReq.load(std::memory_order_acquire)) return End::Shutdown;
+        if (b.resetRequested() && !resync(c, err)) return End::Error;
+        uint32_t t = now();
+        if (t - wifiAt >= kWifiCheckMs) {
+            wifiAt = t;
+            if (!wifiUp()) return End::Wifi;
+        }
+        if (c.rxAt && b.rxPending() == 0) {
+            const uint32_t dt = t - c.rxAt;
             if (dt > s_maxReplyMs.load(std::memory_order_relaxed)) s_maxReplyMs.store(dt, std::memory_order_relaxed);
             if (dt > kSlowReplyMs) s_slowReplies.fetch_add(1, std::memory_order_relaxed);
-            rxAt = 0;
+            c.rxAt = 0;
         }
 
-        // CoCo -> server.
-        bool txBlocked = false;
-        for (;;) {
-            if (txOff == txLen) {
-                txLen = b.txPop(s_txBuf, kBufSize);
-                txOff = 0;
-                if (!txLen) break;
+        // Idle: a tick's sleep and a look at the tx ring, no lwIP but the liveness recv. Bytes
+        // the CoCo has not read yet don't count: with the menu open it may not read them for
+        // minutes.
+        if (!c.pacer.active(t) && !b.txPending() && c.txOff == c.txLen) {
+            if (c.pacer.livenessDue(t)) {
+                size_t space;
+                if (!pullRx(c, err, &space)) return End::Error;
             }
-            const int n = send(s, s_txBuf + txOff, txLen - txOff, MSG_DONTWAIT);
-            if (n > 0) {
-                txOff += size_t(n);
-                s_toServer.fetch_add(uint32_t(n), std::memory_order_relaxed);
-            } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                txBlocked = true;
-                break;
-            } else {
-                *err = n < 0 ? errno : kErrClosed;
-                return End::Error;
-            }
+            vTaskDelay(1);
+            continue;
         }
 
-        // Server -> CoCo: only what the ring takes, the rest stays in the socket (TCP
-        // flow control).
-        // Only this task shrinks rxSpace (core 1 only grows it), so a push of at most space
-        // takes all of it: rxPush's count needs no check.
-        size_t space = b.rxSpace();
-        while (space) {
-            if (b.resetRequested()) return End::Reset;      // nothing more of the old session
-            const int n = recv(s, s_rxBuf, space < kBufSize ? space : kBufSize, MSG_DONTWAIT);
-            if (n > 0) {
-                b.rxPush(s_rxBuf, size_t(n));
-                s_fromServer.fetch_add(uint32_t(n), std::memory_order_relaxed);
-                if (!rxAt) rxAt = now() | 1;
-                space -= size_t(n);
-            } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                break;
-            } else {
-                *err = n < 0 ? errno : kErrClosed;
-                return End::Error;
-            }
+        bool blocked;
+        if (!pushTx(c, err, &blocked)) return End::Error;
+        size_t space;
+        if (!pullRx(c, err, &space)) return End::Error;
+        // Waiting on the socket only while a reply is due or bytes are moving; else a tick.
+        t = now();
+        if (!blocked && !c.pacer.awaiting(t) && (!space || !c.pacer.active(t))) {
+            vTaskDelay(1);
+            continue;
         }
-
         fd_set rd, wr;
         FD_ZERO(&rd);
         FD_ZERO(&wr);
         if (space) FD_SET(s, &rd);
-        if (txBlocked) FD_SET(s, &wr);
+        if (blocked) FD_SET(s, &wr);
         timeval tv{0, kPollUs};
         if (select(s + 1, &rd, &wr, nullptr, &tv) < 0) {
             *err = errno;
@@ -175,6 +279,11 @@ void dwTask(void*)
 {
     emu::Becker& b = g_machine.becker;
     for (;;) {
+        if (s_shutdownReq.load(std::memory_order_acquire)) {
+            s_shutdownDone.store(true, std::memory_order_release);
+            vTaskDelay(portMAX_DELAY);  // the board is about to restart
+            continue;
+        }
         if (!wifiUp()) {
             {
                 Lock lock;
@@ -200,7 +309,7 @@ void dwTask(void*)
             s_link.failed(err, now());
             continue;
         }
-        // A reset before the link came up needs no new connection: the rings are empty.
+        // A reset before the link came up needs nothing more: the rings start empty.
         b.clearReset();
         b.setLinkUp(true);
         {
@@ -208,17 +317,13 @@ void dwTask(void*)
             s_link.connected();
         }
         const End end = runLink(s, &err);
-        close(s);               // a FIN: a server with one slot frees it
         b.setLinkUp(false);
+        if (end == End::Error) close(s);    // it failed: nothing to say goodbye to
+        else closeGraceful(s);
         Lock lock;
-        if (end == End::Reset) {
-            b.clearReset();
-            s_link.resetDrop(); // and at once again
-        } else if (end == End::Wifi) {
-            s_link.waitWifi();
-        } else {
-            s_link.failed(err, now());
-        }
+        if (end == End::Shutdown) s_link.shutDown();
+        else if (end == End::Wifi) s_link.waitWifi();
+        else s_link.failed(err, now());
     }
 }
 
@@ -250,6 +355,18 @@ void dwBegin(bool network, DwCfg cfg, const NetDw& dw)
     }
 }
 
+bool dwShutdown(uint32_t timeoutMs)
+{
+    if (!s_task) return true;
+    s_shutdownReq.store(true, std::memory_order_release);
+    const uint32_t t0 = now();
+    while (!s_shutdownDone.load(std::memory_order_acquire)) {
+        if (now() - t0 >= timeoutMs) return false;
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    return true;
+}
+
 bool dwEnabled() { return s_enabled; }
 const NetDw& dwConfig() { return s_cfg; }
 
@@ -275,6 +392,8 @@ void dwStats(DwStats* out)
     out->txDropped = b.txDropped();
     out->underruns = b.underruns();
     out->maxReplyMs = s_maxReplyMs.load(std::memory_order_relaxed);
+    out->resyncs = s_resyncs.load(std::memory_order_relaxed);
+    out->resyncDiscarded = s_resyncDiscarded.load(std::memory_order_relaxed);
     Lock lock;
     out->connects = s_link.connects();
 }
@@ -306,10 +425,11 @@ void dwTick()
     DwStats d;
     dwStats(&d);
     Serial.printf("dw: to server=%u from server=%u coco read=%u wrote=%u txDropped=%u underruns=%u connects=%u "
-                  "maxReplyMs=%u slow=%u",
+                  "maxReplyMs=%u slow=%u resets=%u discarded=%u",
                   unsigned(d.toServer), unsigned(d.fromServer), unsigned(d.cocoRead), unsigned(d.cocoWrote),
                   unsigned(d.txDropped), unsigned(d.underruns), unsigned(d.connects), unsigned(d.maxReplyMs),
-                  unsigned(s_slowReplies.load(std::memory_order_relaxed)));
+                  unsigned(s_slowReplies.load(std::memory_order_relaxed)), unsigned(d.resyncs),
+                  unsigned(d.resyncDiscarded));
 #ifdef VGA_STATS
     // Only here: uxTaskGetStackHighWaterMark is IRAM code the plain build otherwise doesn't link.
     Serial.printf(" stackFree=%u", s_task ? unsigned(uxTaskGetStackHighWaterMark(s_task)) : 0u);
