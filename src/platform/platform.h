@@ -47,6 +47,9 @@ bool pauseHeld(PauseOwner who);
 void emuMachineNow(uint32_t* blocks, bool* hd6309);
 // Core 1 only (a debugRunOnCore1 function): the CPU cycles run since boot, at the last frame's end.
 uint64_t emuCpuCycles();
+// Any core: a reset asked for (menuRequestReset) is not yet done. Once false, emuMachineNow
+// and the machine (a hard reset's clear aside, which runs after a resume) have it.
+bool emuResetPending();
 
 // --- task_pin.cpp -----------------------------------------------------------
 // Prints the tasks asked for with no core (FabGL's are), which it put on core 0.
@@ -298,8 +301,9 @@ void debugStatusText(char* out, size_t n);  // "Off", "On (no WiFi)" or "http://
 // emuTask, between frames and in the pause loop: runs a request waiting for core 1.
 void debugCore1Service();
 // Core 0, a server handler: fn(ctx) on core 1 at its next frame boundary or pause tick (so it
-// also runs with the machine paused or the menu open). False if it did not run within
-// timeoutMs; it never returns while fn may still run.
+// also runs with the machine paused or the menu open). False only if core 1 had not taken it
+// within timeoutMs, and then it never runs; once taken it is waited for. Never returns while fn
+// may still run.
 bool debugRunOnCore1(DbgSlot::Fn fn, void* ctx, uint32_t timeoutMs);
 
 // --- rom_loader.cpp ---------------------------------------------------------

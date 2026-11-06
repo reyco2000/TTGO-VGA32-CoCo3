@@ -26,7 +26,7 @@ using namespace emu;
 
 namespace {
 
-constexpr uint32_t kStack = 4096;               // srv_stack_free in /api/status (VGA_STATS) reports the margin
+constexpr uint32_t kStack = 4096;               // srv_stack_free in /api/status reports the margin
 constexpr UBaseType_t kPriority = 0;            // below dwTask's 1
 constexpr BaseType_t kCore = 0;
 constexpr uint16_t kMaxSockets = 2;
@@ -172,6 +172,19 @@ void apiResume()
     waitPaused(false, kPauseWaitMs);
 }
 
+// A reset asked for here, done: emuTask takes it at its next frame or pause tick, so a request
+// after this reply sees the machine reset, paused or not. False if it was not taken in time.
+bool requestReset(int kind)
+{
+    menuRequestReset(g_resetRequest, kind);
+    const uint32_t t0 = millis();
+    while (emuResetPending()) {
+        if (millis() - t0 >= kCore1TimeoutMs) return false;
+        vTaskDelay(1);
+    }
+    return true;
+}
+
 // --- machine ----------------------------------------------------------------------------
 
 const char* cpuName(bool hd6309) { return hd6309 ? "6309" : "6809"; }
@@ -208,11 +221,8 @@ esp_err_t hStatus(httpd_req_t* req)
     char fps[16];
     snprintf(fps, sizeof fps, "%.1f", paused || p.frameUs == 0 ? 0.0 : 1e6 / double(p.frameUs));
     j.key("fps").raw(fps);
-#ifdef VGA_STATS
-    // Bytes, the lowest since start. Stats builds only: FreeRTOS is in IRAM, and only
-    // taskPrintStats links this call there already.
+    // Bytes, the lowest since start. FreeRTOS is in IRAM: this call costs 39 B there (accepted).
     j.key("srv_stack_free").u(uxTaskGetStackHighWaterMark(nullptr));
-#endif
     // menuActive is inputTask's bool: a read from here is at worst a moment stale.
     j.key("osd_state").u(menuActive() ? 1 : 0);
     j.close('}');
@@ -440,8 +450,8 @@ esp_err_t hReset(httpd_req_t* req)
     DbgArgs a;
     if (!readArgs(req, &a)) return ESP_OK;
     const bool hard = a.flag("hard");
-    // At emuTask's next frame: with the machine paused, once it resumes.
-    menuRequestReset(g_resetRequest, hard ? kResetHard : kResetSoft);
+    // In place, paused or not (emuTask's pause loop takes it too), as TTGO's.
+    if (!requestReset(hard ? kResetHard : kResetSoft)) return sendTimeout(req);
     char b[48];
     DbgJson j(b, sizeof b);
     j.open('{').key("reset").b(true).key("hard").b(hard).close('}');
@@ -477,14 +487,17 @@ esp_err_t hPostMachine(httpd_req_t* req)
     if (c == DbgArg::Bad || (cpu != 6809 && cpu != 6309)) return sendErr(req, HTTPD_400, "cpu must be 6809 or 6309");
     const DbgArg r = a.u32("ram", &ram);
     if (r == DbgArg::Bad || (ram != 512 && ram != 2048)) return sendErr(req, HTTPD_400, "ram must be 512 or 2048");
-    const bool want6309 = cpu == 6309;
-    const uint32_t wantBlocks = ram == 2048 ? kMaxBlockCount : kBlockCount;
-    // Stored even when the machine runs them already: that drops a change asked for and not
-    // yet applied. The reset's release publishes both (menuRequestReset).
-    g_ramBlocks.store(wantBlocks, std::memory_order_relaxed);
-    g_cpuModel.store(want6309 ? CpuModel::HD6309 : CpuModel::MC6809, std::memory_order_relaxed);
+    bool want6309 = cpu == 6309;
+    uint32_t wantBlocks = ram == 2048 ? kMaxBlockCount : kBlockCount;
+    // Only what was given is stored, so a change the menu asked for and not yet applied stays.
+    // The reset's release publishes it (menuRequestReset).
+    if (c == DbgArg::Ok) g_cpuModel.store(want6309 ? CpuModel::HD6309 : CpuModel::MC6809, std::memory_order_relaxed);
+    if (r == DbgArg::Ok) g_ramBlocks.store(wantBlocks, std::memory_order_relaxed);
     const bool change = wantBlocks != blocks || want6309 != hd6309;
-    if (change) menuRequestReset(g_resetRequest, kResetHard);
+    if (change) {
+        if (!requestReset(kResetHard)) return sendTimeout(req);
+        emuMachineNow(&wantBlocks, &want6309);  // what the hard reset gave, a pending menu change included
+    }
     char b[160];
     DbgJson j(b, sizeof b);
     j.open('{');
@@ -498,10 +511,11 @@ esp_err_t hNvram(httpd_req_t* req)
 {
     Work& w = *s_work;
     const int n = sdConfigRead("network.cfg", w.body, kNetCfgMax, nullptr);
-    if (n < 0) return sendErr(req, HTTPD_500, "cannot read network.cfg");
     DbgJson j(w.out, kOutMax);
-    dbgCfgJson(n > 0 ? w.body : nullptr, j);
-    for (volatile char* p = w.body; p < w.body + (n > 0 ? n : 0); p++) *p = 0;    // the password was there
+    if (n >= 0) dbgCfgJson(n > 0 ? w.body : nullptr, j);
+    // The password was there, whole or in part (a failed read may have filled some): every path.
+    for (volatile char* p = w.body; p < w.body + kNetCfgMax + 1; p++) *p = 0;
+    if (n < 0) return sendErr(req, HTTPD_500, "cannot read network.cfg");
     return sendOut(req, j);
 }
 
@@ -592,6 +606,8 @@ void stop(const char* why)
     httpd_stop(s_server);           // waits for the request in flight; its slot call has ended
     s_server = nullptr;
     s_running.store(false, std::memory_order_relaxed);
+    // Request bodies (a POST of anything) and the last nvram read passed through it.
+    for (volatile uint8_t* p = reinterpret_cast<uint8_t*>(s_work); p < reinterpret_cast<uint8_t*>(s_work + 1); p++) *p = 0;
     heap_caps_free(s_work);
     s_work = nullptr;
     s_url[0] = 0;
@@ -664,17 +680,15 @@ bool debugRunOnCore1(DbgSlot::Fn fn, void* ctx, uint32_t timeoutMs)
 {
     if (!s_slot.submit(fn, ctx)) return false;
     const uint32_t t0 = millis();
-    bool ran = true;
     while (!s_slot.done()) {
         if (millis() - t0 >= timeoutMs) {
-            if (s_slot.cancel()) return false;      // withdrawn before core 1 took it
-            // Taken: fn runs now and is bounded; wait for it, but it still counts as late.
+            if (s_slot.cancel()) return false;      // withdrawn before core 1 took it: it never ran
+            // Taken: fn runs now and is bounded; once done it has run, and that is a success.
             while (!s_slot.done()) vTaskDelay(1);
-            ran = false;
             break;
         }
         vTaskDelay(1);
     }
     s_slot.release();
-    return ran;
+    return true;
 }

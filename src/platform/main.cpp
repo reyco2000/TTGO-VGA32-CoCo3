@@ -23,6 +23,7 @@ std::atomic<uint8_t> s_pauseMask{0};
 std::atomic<uint32_t> s_runBlocks{kBlockCount};
 std::atomic<bool> s_run6309{false};
 uint64_t s_cpuCycles;
+std::atomic<bool> s_resetBusy{false};   // serviceReset between taking a request and finishing it
 } // namespace
 
 void pauseHold(PauseOwner who, bool on)
@@ -59,6 +60,9 @@ void emuMachineNow(uint32_t* blocks, bool* hd6309)
 }
 
 uint64_t emuCpuCycles() { return s_cpuCycles; }
+
+// seq_cst both: busy is set before the exchange that takes a request, cleared once it is done.
+bool emuResetPending() { return g_resetRequest.load() != kResetNone || s_resetBusy.load(); }
 
 namespace {
 
@@ -306,6 +310,28 @@ void sysTask(void*)
     }
 }
 
+// Core 1, emuTask only, between frames or in the pause loop: a reset asked for with
+// menuRequestReset. Here and not on the core that asked: nothing else may touch the machine.
+void serviceReset()
+{
+    if (g_resetRequest.load(std::memory_order_relaxed) == kResetNone) return;
+    s_resetBusy.store(true);
+    const int request = g_resetRequest.exchange(kResetNone);
+    // A new RAM size or CPU only comes with a hard reset, which clears the RAM in
+    // this task's slack, paced (ClearPacer), with the CPU held: one 2 MB memset here
+    // starved the VGA interrupt of PSRAM (Task 27). 2 MB takes about 0.6 s.
+    g_machine.setRamBlocks(g_ramBlocks.load(std::memory_order_relaxed));
+    g_machine.setCpuModel(g_cpuModel.load(std::memory_order_relaxed));
+    const int64_t r0 = esp_timer_get_time();
+    g_machine.reset(request == kResetHard, Coco3::ClearMode::Spread);
+    s_resetUs.store(uint32_t(esp_timer_get_time() - r0), std::memory_order_relaxed);
+    s_reset6309.store(g_machine.cpu.model() == CpuModel::HD6309, std::memory_order_relaxed);
+    s_resetBlocks.store(g_machine.mem.blockCount(), std::memory_order_release);
+    s_runBlocks.store(g_machine.mem.blockCount(), std::memory_order_relaxed);
+    s_run6309.store(g_machine.cpu.model() == CpuModel::HD6309, std::memory_order_relaxed);
+    s_resetBusy.store(false);
+}
+
 } // namespace
 
 // Core 1. Never touches Serial, the card or anything else that can block.
@@ -323,6 +349,10 @@ void emuTask(void*)
             do {
                 g_paused.store(true);
                 while (g_pauseRequest.load(std::memory_order_acquire)) {
+                    // A reset asked for while paused happens now, as TTGO's in place: the
+                    // machine stays paused (g_paused untouched), and a hard reset's clear
+                    // goes on after the resume, with the CPU held, as on the running path.
+                    serviceReset();
                     diskCore1Service();
                     debugCore1Service();
                     vTaskDelay(1);
@@ -332,22 +362,7 @@ void emuTask(void*)
             t0 = start = esp_timer_get_time();
             n = 0;
         }
-        // Here and not on the core that asked: nothing else may touch the machine.
-        if (g_resetRequest.load(std::memory_order_relaxed) != kResetNone) {
-            const int request = g_resetRequest.exchange(kResetNone, std::memory_order_acquire);
-            // A new RAM size or CPU only comes with a hard reset, which clears the RAM in
-            // this task's slack, paced (ClearPacer), with the CPU held: one 2 MB memset here
-            // starved the VGA interrupt of PSRAM (Task 27). 2 MB takes about 0.6 s.
-            g_machine.setRamBlocks(g_ramBlocks.load(std::memory_order_relaxed));
-            g_machine.setCpuModel(g_cpuModel.load(std::memory_order_relaxed));
-            const int64_t r0 = esp_timer_get_time();
-            g_machine.reset(request == kResetHard, Coco3::ClearMode::Spread);
-            s_resetUs.store(uint32_t(esp_timer_get_time() - r0), std::memory_order_relaxed);
-            s_reset6309.store(g_machine.cpu.model() == CpuModel::HD6309, std::memory_order_relaxed);
-            s_resetBlocks.store(g_machine.mem.blockCount(), std::memory_order_release);
-            s_runBlocks.store(g_machine.mem.blockCount(), std::memory_order_relaxed);
-            s_run6309.store(g_machine.cpu.model() == CpuModel::HD6309, std::memory_order_relaxed);
-        }
+        serviceReset();
         diskCore1Service();
         debugCore1Service();
 
