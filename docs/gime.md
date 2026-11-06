@@ -240,12 +240,12 @@ Everything the callback touches had to be made fast and safe to use from an inte
 ### Memory placement
 
 All 2 MB is allocated at boot, 256 blocks of 8K (`ram_alloc.cpp`), whatever size is in use.
-Blocks `$38-$3F` (the 64K the power-on map uses) go in internal RAM; the other 248 go in
-PSRAM. Both the CPU and the callback reach any block through the same 256-entry pointer
+All 256 blocks come from PSRAM (Task 39; the 64K the power-on map uses, blocks `$38-$3F`,
+used to be internal RAM, which WiFi needs). Both the CPU and the callback reach any block through the same 256-entry pointer
 table, masking the block number with `Memory::blockMask()`: `$3F` at 512K (the power-on size,
 MAME's default), `$FF` at 2 MB. That mask is MAME's `memory_pointer()`, the address mod the
 RAM size: at 512K the MMU's bits 7-6 and `$FF9B` fold away. At 2 MB the MMU uses all 8 bits
-(it still reads back 6, as in MAME), ROM shows wherever the block's low 6 bits are `$3C-$3F`,
+(MMU registers read back all 8 bits above 512K since Task 38, as in VCC and XRoar), ROM shows wherever the block's low 6 bits are `$3C-$3F`,
 and `$FF9B` bits 1-0 pick the 512K bank the video reads (`LineState::bank`, ORed into the
 address per line as `record_scanline_res()` does; bits 3-2 and 5-4 are past 2 MB and wrap
 away). The F3 menu's Memory row changes the size with a hard reset, applied on core 1, which

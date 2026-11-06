@@ -137,9 +137,8 @@ void diskPrintStats();          // one line to Serial per call
 #endif
 
 // --- ram_alloc.cpp ----------------------------------------------------------
-// All kMaxBlockCount (2 MB), whatever size is in use: blocks 0x38-0x3F from internal
-// RAM, the others from PSRAM. All or nothing: on
-// failure nothing stays allocated or attached and *failedBlock names the block.
+// All kMaxBlockCount (2 MB), whatever size is in use, all from PSRAM (Task 39).
+// All or nothing: on failure nothing stays allocated or attached and *failedBlock names the block.
 bool allocateCocoRam(emu::Coco3&, int* failedBlock = nullptr);
 
 // --- rom_loader.cpp ---------------------------------------------------------

@@ -99,7 +99,7 @@ disk and stack counters every second.
   - the menu.
 - **Memory:**
   - the hot code is in IRAM;
-  - the top 64K of CoCo RAM is in internal RAM, the rest in PSRAM.
+  - all CoCo RAM is in PSRAM, which leaves the internal RAM for WiFi and the rest.
 
 | Folder | |
 |---|---|

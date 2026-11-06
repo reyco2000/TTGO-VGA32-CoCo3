@@ -455,6 +455,18 @@ FATFS takes about 512 more for a long name as it is built with `CONFIG_FATFS_LFN
 
 IRAM: `.iram0.text` 122071, margin 9001; it was 9081.
 
+## All RAM in PSRAM (Task 39)
+
+Blocks `$38-$3F` (64K) moved from internal RAM to PSRAM, so all CoCo RAM is in PSRAM and 64K
+of internal RAM is free for WiFi. Measured on the board with a scratch build identical to this
+change, before the commit:
+
+- BASIC prompt, 0.89 MHz, 25 s: emu 5160 us/frame (5164 after), idle 69% both, VGA maxCallback about 9.55k both, late/overrun 0. DMA-capable free RAM after input-up 8660 before, 74324 after (+65.7 KB).
+- BASIC fast loop (`10 POKE65497,0` / `20 A=A+1:GOTO20`): emu mean 9630 us/frame before, 9600 after; idle 41-44% both; underruns 0.
+- NitrOS-9 text/gshell desktop: VGA maxCallback 14.9k before, 15-16k after, late 1 each. gshell graphics (after only): 28-29.9k with overruns, the known, accepted figure.
+
+No measurable cost.
+
 ## Host throughput (Task 11)
 
 These are HOST figures only. They say nothing about ESP32 speed; the on-device
