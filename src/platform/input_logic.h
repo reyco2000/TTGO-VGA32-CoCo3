@@ -253,6 +253,24 @@ private:
     uint16_t id_[4] = {};
 };
 
+// Where a key press goes while the menu is open (input_ps2.cpp handleKey). In order:
+//   Drop  a repeat of a key the Key Mapper took raw (RawHold), or any other repeat on its
+//         raw screens: those take a key once a press;
+//   Text  the WiFi screen's name and password entry: every press and repeat, so a held
+//         character types again as on any keyboard, but F3 (menuOwn and f3) still closes;
+//   Raw   the Key Mapper's Capture and Test screens, the first press only, but for the
+//         menu's own keys (Esc, Delete, F3: menuOwn);
+//   Menu  the rest, as a MenuKey.
+// The text route never marks RawHold: the Key Mapper's rule is only for its own keys.
+enum class MenuRoute : uint8_t { Drop, Menu, Raw, Text };
+inline MenuRoute menuRoute(bool first, bool rawHeld, bool wantsText, bool wantsRaw, bool menuOwn, bool f3)
+{
+    if (!first && rawHeld) return MenuRoute::Drop;
+    if (wantsText) return f3 ? MenuRoute::Menu : MenuRoute::Text;
+    if (wantsRaw && !menuOwn) return first ? MenuRoute::Raw : MenuRoute::Drop;
+    return MenuRoute::Menu;
+}
+
 class KeyFeed {
 public:
     explicit KeyFeed(KeyMapper& mapper) : mapper_(mapper) {}

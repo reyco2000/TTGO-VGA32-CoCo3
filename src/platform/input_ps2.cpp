@@ -127,6 +127,8 @@ MenuKey toMenuKey(const fabgl::VirtualKeyItem& item)
     case VK_T:           return MenuKey::KeyT;
     case VK_c:
     case VK_C:           return MenuKey::KeyC;
+    case VK_r:
+    case VK_R:           return MenuKey::KeyR;
     case VK_F3:          return MenuKey::F3;
     case VK_F11:         return MenuKey::F11;
     case VK_F12:         return item.CTRL ? MenuKey::CtrlF12 : MenuKey::F12;
@@ -172,19 +174,32 @@ void handleKey(KeyFeed& feed, const fabgl::VirtualKeyItem& item)
     if (menuActive()) {
         const bool first = feed.down(id, PcKey::None, item.SHIFT);
         const MenuKey mk = toMenuKey(item);
-        if (!first && s_rawHold.holds(id)) {
-            // A repeat of a key the Key Mapper took raw: it goes nowhere.
-        } else if (menuWantsRawKey() && mk != MenuKey::Esc && mk != MenuKey::Del && mk != MenuKey::F3) {
+        const bool own = mk == MenuKey::Esc || mk == MenuKey::Del || mk == MenuKey::F3;
+        switch (menuRoute(first, s_rawHold.holds(id), menuWantsText(), menuWantsRawKey(), own, mk == MenuKey::F3)) {
+        case MenuRoute::Drop:
+            break;      // a repeat on the Key Mapper's raw screens
+        case MenuRoute::Text: {
+            // The WiFi name or password: the layout's ASCII (Task 35's language), repeats too.
+            using namespace fabgl;
+            const TextKey tk = item.vk == VK_ESCAPE ? TextKey::Esc
+                               : item.vk == VK_RETURN || item.vk == VK_KP_ENTER ? TextKey::Enter
+                               : item.vk == VK_BACKSPACE ? TextKey::Backspace
+                                                         : TextKey::Char;
+            menuTextKey(tk, item.ASCII, first);
+            break;
+        }
+        case MenuRoute::Raw: {
             // The Key Mapper's Capture and Test screens: the key as it is, once per press.
             // F3 still closes, Esc goes back and Delete clears, through the menu's own keys.
-            if (first) {
-                s_rawHold.press(id);
-                char desc[24];
-                describeKey(toPcKey(item.vk), s_keyMode.load(std::memory_order_relaxed), desc, sizeof desc);
-                menuRawKey(id, uint16_t(item.vk), inputBindable(uint16_t(item.vk)), vkShortName(uint16_t(item.vk)), desc);
-            }
-        } else {
+            s_rawHold.press(id);
+            char desc[24];
+            describeKey(toPcKey(item.vk), s_keyMode.load(std::memory_order_relaxed), desc, sizeof desc);
+            menuRawKey(id, uint16_t(item.vk), inputBindable(uint16_t(item.vk)), vkShortName(uint16_t(item.vk)), desc);
+            break;
+        }
+        case MenuRoute::Menu:
             menuKey(mk, first);
+            break;
         }
         if (!menuActive()) feed.releaseHeld();
         return;

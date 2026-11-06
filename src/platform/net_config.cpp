@@ -11,8 +11,16 @@
 
 namespace {
 
-// Written once by load, before inputTask starts; after that the saved one only by inputTask.
+// Written once by load, before inputTask starts; after that the saved ones only by inputTask.
 bool s_running = false, s_saved = false;
+char s_savedSsid[kWifiSsidMax + 1];     // the file's ssid=, "" for none or a bad one
+
+// Zeroes, then frees: the buffers held the password.
+void wipeFree(char* p, size_t n)
+{
+    for (volatile char* q = p; p && q < p + n; q++) *q = 0;
+    free(p);
+}
 
 } // namespace
 
@@ -37,6 +45,7 @@ bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg)
     else {
         s_running = s_saved = netCfgParse(buf);
         *cfg = netCfgWifi(buf, wifi);
+        if (*cfg == WifiCfg::Ok) strcpy(s_savedSsid, wifi->ssid);
         // The SSID may be shown; the password only as set or not.
         switch (*cfg) {
         case WifiCfg::Ok:
@@ -56,9 +65,7 @@ bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg)
             break;
         }
     }
-    // The password was in it.
-    for (volatile char* p = buf; p < buf + kNetCfgMax + 1; p++) *p = 0;
-    free(buf);
+    wipeFree(buf, kNetCfgMax + 1);      // the password was in it
     return s_running;
 }
 
@@ -75,15 +82,54 @@ bool networkConfigSave(bool on)
         ok = n >= 0 && netCfgSerialize(on, n > 0 ? old : nullptr, out, kNetCfgMax + kNetCfgSlack) &&
              sdConfigWrite("network.cfg", out);
     }
-    // Both held the password.
-    for (volatile char* p = old; p && p < old + kNetCfgMax + 1; p++) *p = 0;
-    for (volatile char* p = out; p && p < out + kNetCfgMax + kNetCfgSlack; p++) *p = 0;
-    free(old);
-    free(out);
+    wipeFree(old, kNetCfgMax + 1);      // both held the password
+    wipeFree(out, kNetCfgMax + kNetCfgSlack);
     if (ok) s_saved = on;
     Serial.printf("network.cfg: network %s for the next boot%s\n", on ? "on" : "off", ok ? "" : ": save FAILED");
     return ok;
 }
+
+bool networkConfigSaveWifi(const char* ssid, const char* pass, char* why, size_t whyLen)
+{
+    const bool set = ssid && ssid[0];
+    snprintf(why, whyLen, "%s", "");
+    char* const old = static_cast<char*>(malloc(kNetCfgMax + 1));
+    char* const out = static_cast<char*>(malloc(kNetCfgMax + kNetCfgWifiSlack));
+    bool ok = false;
+    if (!old || !out) {
+        snprintf(why, whyLen, "no memory");
+    } else {
+        // As networkConfigSave: a file that can't be read is left alone, not replaced.
+        const int n = sdConfigRead("network.cfg", old, kNetCfgMax, nullptr);
+        if (n < 0) snprintf(why, whyLen, "cannot read network.cfg");
+        else if (!netCfgSerializeWifi(ssid, pass, n > 0 ? old : nullptr, out, kNetCfgMax + kNetCfgWifiSlack))
+            snprintf(why, whyLen, set && !netCfgValueKeeps(ssid) ? "spaces at the name's ends"
+                                                                 : "network.cfg too big");
+        else if (!sdConfigWrite("network.cfg", out)) snprintf(why, whyLen, "cannot write the card");
+        else ok = true;
+    }
+    wipeFree(old, kNetCfgMax + 1);
+    wipeFree(out, kNetCfgMax + kNetCfgWifiSlack);
+    if (ok) snprintf(s_savedSsid, sizeof s_savedSsid, "%s", set ? ssid : "");
+    // The SSID may be shown; the password never.
+    if (!set) Serial.printf("network.cfg: wifi forgotten%s%s\n", ok ? "" : ": save FAILED, ", why);
+    else Serial.printf("network.cfg: wifi ssid \"%s\", %s%s%s\n", ssid, pass && pass[0] ? "password set" : "open network",
+                       ok ? "" : ": save FAILED, ", why);
+    return ok;
+}
+
+WifiCfg networkConfigReadWifi(NetWifi* wifi)
+{
+    WifiCfg cfg = netCfgWifi(nullptr, wifi);
+    char* const buf = static_cast<char*>(malloc(kNetCfgMax + 1));
+    if (!buf) return cfg;
+    const int n = sdConfigRead("network.cfg", buf, kNetCfgMax, nullptr);
+    if (n > 0) cfg = netCfgWifi(buf, wifi);
+    wipeFree(buf, kNetCfgMax + 1);
+    return cfg;
+}
+
+const char* networkSavedSsid() { return s_savedSsid; }
 
 bool networkRunning() { return s_running; }
 bool networkSaved() { return s_saved; }

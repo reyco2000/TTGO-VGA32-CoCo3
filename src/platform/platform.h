@@ -94,6 +94,11 @@ void menuKey(MenuKey key, bool first);
 // a press, not for a repeat): see MenuModel::rawKey. describe is what the key types.
 bool menuWantsRawKey();
 void menuRawKey(uint16_t id, uint16_t vk, bool bindable, const char* name, const char* describe);
+// The WiFi screen's name and password entry wants every key but F3 as text (menuRoute in
+// input_logic.h): ascii is what the keyboard's layout makes of it (FabGL), first false for
+// a typematic repeat. See MenuModel::textKey.
+bool menuWantsText();
+void menuTextKey(TextKey key, uint8_t ascii, bool first);
 bool menuActive();
 // Now and then while the menu is open (inputTask's loop calls it every pass): repaints the
 // Setup screen's WiFi row when the state has changed. Cheap when shut or too soon.
@@ -176,6 +181,15 @@ bool sdConfigWrite(const char* name, const char* text);
 // kNetCfgMax, say) is a failure too, not replaced. Blocks that task on the card.
 bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg);
 bool networkConfigSave(bool on);
+// The WiFi screen's save: ssid= and password= replaced (ssid null or "": both removed, for
+// Forget), every other line kept. False on any failure, with why a short reason for the
+// screen ("cannot write the card"); the file is then as it was. Logs the SSID, never the
+// password. From inputTask, blocking it on the card.
+bool networkConfigSaveWifi(const char* ssid, const char* pass, char* why, size_t whyLen);
+// The file's ssid= and password= now (netCfgWifi; None if it can't be read). inputTask.
+WifiCfg networkConfigReadWifi(NetWifi* wifi);
+// The SSID the file has, as of the boot's load and the saves since ("" for none).
+const char* networkSavedSsid();
 bool networkRunning();          // the layout this boot has
 bool networkSaved();            // what the next boot will read
 
@@ -192,6 +206,25 @@ void wifiTick();
 WifiState wifiState();
 bool wifiIp(char* out, size_t n);           // "a.b.c.d" while Connected, else false and ""
 void wifiStatusText(char* out, size_t n);   // the menu's WiFi row: WifiLink::text
+void wifiPanel(WifiPanel* out);             // the WiFi screen's status panel
+// The WiFi screen, from inputTask. With Network On the driver is started at boot even with
+// no SSID in network.cfg, so these work; wifiDriverUp is false with Network Off or when the
+// start failed, and then the rest do nothing (false, -1). Nothing here writes flash or
+// inits the driver again: storage is RAM, the driver is never stopped.
+bool wifiDriverUp();
+// A scan in the background (esp_wifi_scan_start, not blocking). A connection being tried
+// is stopped first (Stopped: the scan fails while connecting); a connected one stays.
+bool wifiScanStart();
+bool wifiScanDone();                        // the scan has ended: take its results
+// The results into out, strongest first, one per SSID (wifiNetAdd), at most max; the
+// driver's list and the records buffer are freed. -1 on a failure. Logs the heap.
+int wifiScanTake(WifiNet* out, int max);
+void wifiScanCancel();                      // stops a scan and frees what it found
+// Connects to w (copied into the driver's config; the caller wipes w), from any state:
+// a connection there is left first. False if esp_wifi_set_config failed.
+bool wifiConnectTo(const NetWifi& w);
+// Leaves the network and stays off it (Stopped) until wifiConnectTo or the next boot.
+void wifiDisconnect();
 
 // --- rom_loader.cpp ---------------------------------------------------------
 constexpr const char* kSdMountPath = "/sdcard";     // FAT volume, for stdio paths

@@ -62,11 +62,11 @@ With `network=on` the board joins that network at boot (WPA2, or an open network
 `password=` line or an empty one) and Setup > WiFi shows `Connecting`, the IP address, or
 `Failed (reason)`; it retries on its own. The SSID is up to 32 bytes, the password 8 to 63.
 A value is everything after the first `=`, with spaces at both ends trimmed, so a password
-can hold `=` but cannot start or end with a space. The menu changes only the `network=`
-line; edit the SSID and password on a PC for now. If only a cut-short `network.cfg.tmp` is on
+can hold `=` but cannot start or end with a space. The Network row changes only the
+`network=` line, the WiFi screen only `ssid=` and `password=`; other lines are kept. If only a cut-short `network.cfg.tmp` is on
 the card (a save interrupted by a power cut), a save from the menu fails rather than lose
 its lines: fix the file on a PC. The password is never printed on the serial port or shown
-on the screen.
+on the screen (except as you type it on the WiFi screen).
 
 You supply the ROMs. The GIME character font is built in. The F3 menu can browse the
 whole card, so images can sit in any folder.
@@ -93,7 +93,13 @@ kept in `/coco/keyboard.cfg` on the card. Setup > Network (Off/On) is kept in
 `/coco/network.cfg` and picks the memory layout at the next boot (`On (restart)` means saved,
 not yet in use; restart the board to apply it). With Network On the WiFi row under it shows
 the station's state (`Off`, `No SSID`, `Connecting`, the IP, `Failed (201)` with the reason
-code, `Failed (retry)`, or `Not started` if WiFi could not be brought up). Reset asks Soft reset,
+code, `Failed (retry)`, `Disconnected`, or `Not started` if WiFi could not be brought up).
+Enter on it opens the WiFi screen: a status panel (state, SSID, IP) and Config WiFi (scan, pick
+a network, type its password; `Other network...` asks for the name first; R rescans), Connect
+(the saved network), Stop / Disconnect (until Connect or the next boot) and Forget Credentials
+(asks first). A picked network is saved to `network.cfg`; if that fails it is joined anyway
+for this boot and the panel says `Not saved: <reason>`. With Network Off the screen only says
+`Set Network On and restart`. Typing uses the keyboard language. Reset asks Soft reset,
 Hard reset or Cancel. Mounts and the other settings are not saved across power cycles.
 
 ## Building

@@ -533,6 +533,24 @@ Serial at boot: `wifi: heap before / after esp_wifi_init / after esp_wifi_start`
 `wifi: connected to "...", ip ...`, and once, 10 s after the first IP, `wifi: heap 10 s after
 connecting`. The SSID is printed, the password never.
 
+### The WiFi screen (Task 43b)
+
+With Network On the driver is now started even with no `ssid=` (state `No SSID`, no connect),
+so the menu can scan; the cost is the same ~67.5 KB as with one. `esp_wifi_start` is followed
+by a wait for `WIFI_EVENT_STA_START` (at most 5 s, else stop, deinit, WiFi off), so the PHY
+calibration a first boot writes to flash is done before the VGA starts (`wifi: STA_START after
+N ms`). After that only `esp_wifi_set_config` (RAM), `esp_wifi_connect`, `esp_wifi_disconnect`
+and the scan calls are used (docs/gime.md). The scan is `esp_wifi_scan_start` non-blocking,
+polled every 250 ms by the menu (`WIFI_EVENT_SCAN_DONE`); its records (at most 32 of 80 bytes,
+2.5 KB) and the menu's list (24 x 35 bytes) are in PSRAM and freed after. The driver's own
+list of found APs is internal heap until it is taken: `wifi: heap before scan` and `wifi: heap
+scan done` (free, low-water, largest) give that peak on the board.
+
+| Build (Task 43b) | `.iram0.text` | IRAM free | `.dram0.data` | `.dram0.bss` | static DRAM left |
+|---|---|---|---|---|---|
+| plain | 127511 | 2532 | 26612 | 51608 | 46352 |
+| VGA_STATS | 128027 | 2016 | 26724 | 53744 | 44104 |
+
 ### ROM in PSRAM (Task 43a fix)
 
 The ROM, cartridge and ROM-write scratch (56 KB, `RomBuffers`) are in PSRAM in both layouts;

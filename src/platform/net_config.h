@@ -15,7 +15,8 @@
 // an =, but not a leading or trailing blank. For each key the last line counts. A value too
 // long, or a password of 1 to 7 bytes, makes the WiFi part not configured (netCfgWifi says
 // which). Any other line is not this file's business: it is skipped on reading and kept on
-// writing. The menu only writes network=: the ssid= and password= lines are kept as they are.
+// writing. The Network row writes network= only, keeping the ssid= and password= lines; the
+// WiFi screen writes ssid= and password= only (netCfgSerializeWifi), keeping the rest.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -164,4 +165,58 @@ inline WifiCfg netCfgWifi(const char* text, NetWifi* out)
     memcpy(out->ssid, ssid, ssidLen);
     if (pass) memcpy(out->password, pass, passLen);
     return WifiCfg::Ok;
+}
+
+// What netCfgSerializeWifi can add to the old text: "ssid=" and "password=" lines at their
+// longest, and a final newline.
+constexpr size_t kNetCfgWifiSlack = 128;
+
+// A value the file can hold as it is: no blank at either end (they are trimmed on reading).
+inline bool netCfgValueKeeps(const char* v)
+{
+    const size_t n = strlen(v);
+    return n == 0 || (!netcfg_detail::blank(v[0]) && !netcfg_detail::blank(v[n - 1]));
+}
+
+// The file to write into out (size n, NUL included) for the WiFi screen: every line of old
+// (null for none) but its ssid= and password= lines, each ending in LF, then "ssid=<ssid>"
+// and, unless pass is empty (an open network), "password=<pass>". ssid null or "": only the
+// removal (Forget). False if out is too small, or for values netCfgWifi would not take back
+// as they are (SSID over 32 bytes, a password of 1 to 7 or over 63, a blank at either end,
+// a line end): then out is not a whole file. kNetCfgMax + kNetCfgWifiSlack always holds an
+// old of up to kNetCfgMax.
+inline bool netCfgSerializeWifi(const char* ssid, const char* pass, const char* old, char* out, size_t n)
+{
+    using namespace netcfg_detail;
+    const bool set = ssid && ssid[0];
+    if (!pass) pass = "";
+    if (set) {
+        const size_t s = strlen(ssid), p = strlen(pass);
+        if (s > kWifiSsidMax || p > kWifiPassMax || (p > 0 && p < kWifiPassMin)) return false;
+        if (!netCfgValueKeeps(ssid) || !netCfgValueKeeps(pass)) return false;
+        if (strchr(ssid, '\n') || strchr(ssid, '\r') || strchr(pass, '\n') || strchr(pass, '\r')) return false;
+    }
+    size_t off = 0;
+    while (old && *old) {
+        const char* next;
+        const size_t len = lineAt(old, &next);
+        const char* v;
+        size_t vlen;
+        if (!keyLine(old, len, "ssid", &v, &vlen) && !keyLine(old, len, "password", &v, &vlen)) {
+            if (off + len + 1 >= n) return false;
+            memcpy(out + off, old, len);
+            off += len;
+            out[off++] = '\n';
+        }
+        old = next;
+    }
+    if (set) {
+        const int w = pass[0] ? snprintf(out + off, n - off, "ssid=%s\npassword=%s\n", ssid, pass)
+                              : snprintf(out + off, n - off, "ssid=%s\n", ssid);
+        if (w < 0 || size_t(w) >= n - off) return false;
+        off += size_t(w);
+    }
+    if (off >= n) return false;
+    out[off] = 0;
+    return true;
 }

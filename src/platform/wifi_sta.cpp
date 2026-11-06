@@ -7,11 +7,29 @@
 // wifiBegin runs once on sysTask, before emuTask and vgaBegin: esp_wifi_init and
 // esp_wifi_start may write flash (PHY calibration data), which turns the flash cache off,
 // and the VGA interrupt reading PSRAM with the cache off crashed the board (docs/gime.md).
-// After that nothing here writes flash: storage is RAM and NVS is off.
+//
+// esp_wifi_start returns before the WiFi task has enabled the PHY. On a board with no
+// calibration in NVS yet, that enable calibrates and stores the result in flash: if it
+// happens after vgaBegin the VGA interrupt crashes ("Cache disabled but cached memory
+// region accessed", seen on the first Network On boot of 316f6fb). So start waits for
+// WIFI_EVENT_STA_START (the PHY is up then) for up to kStartWaitMs before it returns to
+// sysTask; on a timeout WiFi is stopped and deinitialised, still before the VGA, and the
+// boot goes on with WiFi off. esp_wifi_connect comes only after STA_START.
+//
+// THE RULE after vgaBegin (the menu's WiFi screen, wifiTick): never esp_wifi_stop,
+// esp_wifi_start, esp_wifi_init, esp_wifi_deinit or esp_wifi_set_mode, and never turn
+// power save on. Each can disable and re-enable the PHY, which may calibrate it again and
+// write flash. What is allowed: esp_wifi_set_config (storage RAM: no flash) and
+// esp_wifi_connect to connect; esp_wifi_disconnect, with the retries turned off
+// (WifiLink::stop), to disconnect; esp_wifi_scan_start/stop and the scan list calls.
+//
+// With Network On the driver is started even with no SSID in network.cfg, so the menu's
+// WiFi screen can scan and connect (Task 43b).
 //
 // Everything is on core 0: the WiFi task (cfg.wifi_task_core_id), lwIP's (sdkconfig), the
-// default event loop's (task_pin.cpp's --wrap), sysTask. The event handlers only update
-// the state under a mutex; sysTask's wifiTick does the logging and the reconnects.
+// default event loop's (task_pin.cpp's --wrap), sysTask, inputTask (the menu). The event
+// handlers only update the state under a mutex; sysTask's wifiTick does the logging and
+// the reconnects.
 #include <Arduino.h>
 #include <cstring>
 #include "esp_event.h"
@@ -25,7 +43,17 @@ namespace {
 
 WifiLink s_link;
 SemaphoreHandle_t s_lock;
-char s_ssid[kWifiSsidMax + 1];      // for the log; the password is never kept here
+// Under s_lock: the SSID the driver has (for the log and the menu; the password is never
+// kept here), and a scan's end.
+char s_ssid[kWifiSsidMax + 1];
+bool s_scanDone;
+bool s_driver;                      // started at boot; written before inputTask exists
+// The most scan records taken from the driver (~80 bytes each, PSRAM): it lists them
+// strongest first, so the weakest are the ones lost past this.
+constexpr uint16_t kScanRecordsMax = 32;
+// WIFI_EVENT_STA_START: given once by the handler, taken by startDriver.
+SemaphoreHandle_t s_staStart;
+constexpr uint32_t kStartWaitMs = 5000;
 
 // Network Off, or wifiBegin not reached: no lock yet, and nothing changes the link.
 struct Lock {
@@ -37,8 +65,12 @@ void onEvent(void*, esp_event_base_t base, int32_t id, void* data)
 {
     const uint32_t now = millis();
     Lock lock;
-    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        if (s_staStart) xSemaphoreGive(s_staStart);
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         s_link.disconnected(static_cast<wifi_event_sta_disconnected_t*>(data)->reason, now);
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
+        s_scanDone = true;
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         // addr is in network order: its bytes in memory are a.b.c.d.
         const auto* e = static_cast<ip_event_got_ip_t*>(data);
@@ -84,8 +116,17 @@ bool start(const NetWifi& cfg)
         Serial.println("wifi: esp_netif_create_default_wifi_sta failed, WiFi off");
         return false;
     }
-    if (!ok(esp_event_handler_instance_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, onEvent, nullptr, nullptr),
+    s_staStart = xSemaphoreCreateBinary();
+    if (!s_staStart) {
+        Serial.println("wifi: no memory for the start semaphore, WiFi off");
+        return false;
+    }
+    if (!ok(esp_event_handler_instance_register(WIFI_EVENT, WIFI_EVENT_STA_START, onEvent, nullptr, nullptr),
+            "register STA_START") ||
+        !ok(esp_event_handler_instance_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, onEvent, nullptr, nullptr),
             "register WIFI_EVENT") ||
+        !ok(esp_event_handler_instance_register(WIFI_EVENT, WIFI_EVENT_SCAN_DONE, onEvent, nullptr, nullptr),
+            "register SCAN_DONE") ||
         !ok(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, onEvent, nullptr, nullptr),
             "register IP_EVENT"))
         return false;
@@ -109,27 +150,43 @@ bool start(const NetWifi& cfg)
     return false;
 }
 
-// After esp_wifi_init: configure, start. False at the first step that fails.
+// The station's config for w, given to the driver (storage RAM: no flash write).
+esp_err_t setConfig(const NetWifi& w)
+{
+    wifi_config_t wc = {};
+    memcpy(wc.sta.ssid, w.ssid, strlen(w.ssid));                    // 32 bytes, no NUL needed
+    memcpy(wc.sta.password, w.password, strlen(w.password));
+    // Arduino's WiFi.begin takes WPA2 at the least, as TTGO-VGA32-COCO does through it.
+    wc.sta.threshold.authmode = w.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    wc.sta.pmf_cfg.capable = true;
+    const esp_err_t set = esp_wifi_set_config(WIFI_IF_STA, &wc);
+    for (volatile uint8_t* p = reinterpret_cast<uint8_t*>(&wc); p < reinterpret_cast<uint8_t*>(&wc) + sizeof wc; p++)
+        *p = 0;     // the driver has its copy
+    return set;
+}
+
+// After esp_wifi_init: configure, start. False at the first step that fails. cfg's SSID
+// empty: started with no network to join (the menu can scan and pick one).
 bool startDriver(const NetWifi& cfg)
 {
     if (!ok(esp_wifi_set_storage(WIFI_STORAGE_RAM), "esp_wifi_set_storage") ||
         !ok(esp_wifi_set_mode(WIFI_MODE_STA), "esp_wifi_set_mode"))
         return false;
-
-    wifi_config_t wc = {};
-    memcpy(wc.sta.ssid, cfg.ssid, strlen(cfg.ssid));                // 32 bytes, no NUL needed
-    memcpy(wc.sta.password, cfg.password, strlen(cfg.password));
-    // Arduino's WiFi.begin takes WPA2 at the least, as TTGO-VGA32-COCO does through it.
-    wc.sta.threshold.authmode = cfg.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
-    wc.sta.pmf_cfg.capable = true;
-    const esp_err_t set = esp_wifi_set_config(WIFI_IF_STA, &wc);
-    memset(&wc, 0, sizeof wc);      // the driver has its copy
-    if (!ok(set, "esp_wifi_set_config")) return false;
+    if (cfg.ssid[0] && !ok(setConfig(cfg), "esp_wifi_set_config")) return false;
 
     if (!ok(esp_wifi_start(), "esp_wifi_start")) {
         esp_wifi_stop();    // whatever it got as far as, before the deinit
         return false;
     }
+    // The PHY is enabled (and on a first boot calibrated, into flash) by the WiFi task
+    // after esp_wifi_start returns: wait for it here, before the VGA starts.
+    const uint32_t t0 = millis();
+    if (xSemaphoreTake(s_staStart, pdMS_TO_TICKS(kStartWaitMs)) != pdTRUE) {
+        Serial.printf("wifi: no STA_START in %u ms, WiFi off\n", unsigned(kStartWaitMs));
+        esp_wifi_stop();
+        return false;
+    }
+    Serial.printf("wifi: STA_START after %u ms\n", unsigned(millis() - t0));
     // Latency for DriveWire: TTGO-VGA32-COCO does setSleep(false).
     ok(esp_wifi_set_ps(WIFI_PS_NONE), "esp_wifi_set_ps");
     printHeap("after esp_wifi_start");
@@ -147,24 +204,32 @@ void wifiBegin(bool network, WifiCfg cfg, const NetWifi& wifi)
         s_link.off();
         return;
     }
-    if (cfg != WifiCfg::Ok) {
-        s_link.noConfig(cfg != WifiCfg::None);
-        Serial.println(cfg == WifiCfg::None ? "wifi: no ssid in network.cfg, WiFi off" : "wifi: bad network.cfg, WiFi off");
-        return;
-    }
     s_lock = xSemaphoreCreateMutex();
     if (!s_lock) {
         s_link.startFailed();
         Serial.println("wifi: no memory for its lock, WiFi off");
         return;
     }
-    strcpy(s_ssid, wifi.ssid);
-    if (!start(wifi)) {
+    // No network to join: the driver is started all the same, for the menu's scan.
+    static const NetWifi kNone = {};
+    if (!start(cfg == WifiCfg::Ok ? wifi : kNone)) {
         Lock lock;
         s_link.startFailed();
         return;
     }
-    Serial.printf("wifi: connecting to \"%s\"\n", s_ssid);
+    s_driver = true;
+    if (cfg != WifiCfg::Ok) {
+        Lock lock;
+        s_link.noConfig(cfg != WifiCfg::None);
+        Serial.println(cfg == WifiCfg::None ? "wifi: no ssid in network.cfg, not connecting"
+                                            : "wifi: bad network.cfg, not connecting");
+        return;
+    }
+    {
+        Lock lock;
+        strcpy(s_ssid, wifi.ssid);
+    }
+    Serial.printf("wifi: connecting to \"%s\"\n", wifi.ssid);
     {
         Lock lock;
         s_link.connecting();
@@ -183,12 +248,14 @@ void wifiTick()
     const uint32_t now = millis();
     bool retry, report, changed;
     WifiLink link;
+    char ssid[kWifiSsidMax + 1];
     {
         Lock lock;
         retry = s_link.retryDue(now);
         if (retry) s_link.connecting();
         report = s_link.heapReportDue(now);
         link = s_link;
+        strcpy(ssid, s_ssid);
     }
     changed = link.changes() != s_logged;
     s_logged = link.changes();
@@ -197,7 +264,7 @@ void wifiTick()
         switch (link.state()) {
         case WifiState::Connected:
             link.ip(ip, sizeof ip);
-            Serial.printf("wifi: connected to \"%s\", ip %s\n", s_ssid, ip);
+            Serial.printf("wifi: connected to \"%s\", ip %s\n", ssid, ip);
             break;
         case WifiState::Failed:
             if (link.retrying())
@@ -205,7 +272,10 @@ void wifiTick()
                               unsigned(link.lastRetryDelayMs() / 1000));
             break;
         case WifiState::Connecting:
-            if (retry) Serial.printf("wifi: reconnecting to \"%s\"\n", s_ssid);
+            if (retry) Serial.printf("wifi: reconnecting to \"%s\"\n", ssid);
+            break;
+        case WifiState::Stopped:
+            Serial.println("wifi: stopped, no retries");
             break;
         default:
             break;
@@ -238,4 +308,134 @@ void wifiStatusText(char* out, size_t n)
 {
     Lock lock;
     s_link.text(out, n);
+}
+
+void wifiPanel(WifiPanel* out)
+{
+    Lock lock;
+    s_link.stateText(out->state, sizeof out->state);
+    strcpy(out->ssid, s_ssid);
+    s_link.ip(out->ip, sizeof out->ip);
+}
+
+bool wifiDriverUp() { return s_driver; }
+
+bool wifiScanStart()
+{
+    if (!s_driver) return false;
+    bool leave = false;
+    {
+        Lock lock;
+        s_scanDone = false;
+        // A connection being tried makes the scan fail (ESP_ERR_WIFI_STATE): stopped, as
+        // TTGO-VGA32-COCO does; the user is about to pick a network anyway.
+        const WifiState st = s_link.state();
+        if (st == WifiState::Connecting || (st == WifiState::Failed && s_link.retrying())) {
+            s_link.stop();
+            leave = true;
+        }
+    }
+    if (leave) esp_wifi_disconnect();
+    printHeap("before scan");
+    esp_err_t e = ESP_FAIL;
+    // The driver may still be leaving: up to half a second of tries.
+    for (int i = 0; i < 10; i++) {
+        e = esp_wifi_scan_start(nullptr, false);
+        if (e != ESP_ERR_WIFI_STATE) break;
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    if (e != ESP_OK) {
+        Serial.printf("wifi: esp_wifi_scan_start: %s\n", esp_err_to_name(e));
+        return false;
+    }
+    Serial.println("wifi: scanning");
+    return true;
+}
+
+bool wifiScanDone()
+{
+    Lock lock;
+    return s_scanDone;
+}
+
+int wifiScanTake(WifiNet* out, int max)
+{
+    if (!s_driver) return -1;
+    {
+        Lock lock;
+        s_scanDone = false;
+    }
+    uint16_t found = 0;
+    if (esp_wifi_scan_get_ap_num(&found) != ESP_OK) {
+        esp_wifi_clear_ap_list();
+        return -1;
+    }
+    uint16_t n = found < kScanRecordsMax ? found : kScanRecordsMax;
+    auto* rec = static_cast<wifi_ap_record_t*>(
+        n ? heap_caps_malloc(n * sizeof(wifi_ap_record_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : nullptr);
+    if (n && !rec) {
+        Serial.println("wifi: no memory for the scan records");
+        esp_wifi_clear_ap_list();
+        return -1;
+    }
+    // Low-water now: the driver's own list was at its largest while it scanned.
+    printHeap("scan done");
+    // This frees the driver's list; the clear frees what was past the n taken.
+    const esp_err_t e = n ? esp_wifi_scan_get_ap_records(&n, rec) : ESP_OK;
+    esp_wifi_clear_ap_list();
+    int count = 0;
+    if (e == ESP_OK)
+        for (uint16_t i = 0; i < n; i++)
+            wifiNetAdd(out, count, max, rec[i].ssid, sizeof rec[i].ssid, rec[i].rssi, rec[i].authmode != WIFI_AUTH_OPEN);
+    heap_caps_free(rec);
+    if (e != ESP_OK) {
+        Serial.printf("wifi: esp_wifi_scan_get_ap_records: %s\n", esp_err_to_name(e));
+        return -1;
+    }
+    Serial.printf("wifi: scan found %u, listed %d\n", unsigned(found), count);
+    return count;
+}
+
+void wifiScanCancel()
+{
+    if (!s_driver) return;
+    esp_wifi_scan_stop();
+    esp_wifi_clear_ap_list();
+    Lock lock;
+    s_scanDone = false;
+}
+
+bool wifiConnectTo(const NetWifi& w)
+{
+    if (!s_driver) return false;
+    {
+        Lock lock;
+        s_link.stop();      // a connection there now: its leave event is not a failure
+    }
+    esp_wifi_disconnect();
+    if (!ok(setConfig(w), "esp_wifi_set_config")) return false;     // Stopped
+    {
+        Lock lock;
+        strcpy(s_ssid, w.ssid);
+        s_link.userConnect();
+    }
+    Serial.printf("wifi: connecting to \"%s\" (menu)\n", w.ssid);
+    const esp_err_t e = esp_wifi_connect();
+    if (e != ESP_OK) {
+        Serial.printf("wifi: esp_wifi_connect: %s\n", esp_err_to_name(e));
+        Lock lock;
+        s_link.disconnected(0, millis());
+    }
+    return true;
+}
+
+void wifiDisconnect()
+{
+    if (!s_driver) return;
+    {
+        Lock lock;
+        s_link.stop();
+    }
+    esp_wifi_disconnect();
+    Serial.println("wifi: disconnected from the menu");
 }

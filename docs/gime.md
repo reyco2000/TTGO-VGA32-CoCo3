@@ -239,6 +239,14 @@ Everything the callback touches had to be made fast and safe to use from an inte
   emuTask and `vgaBegin`, with NVS off and RAM storage: `esp_wifi_init`/`esp_wifi_start` may
   write PHY calibration data to flash, and a WiFi probe started after the VGA crashed with
   "Cache disabled but cached memory region accessed" (Task 43a, docs/perf.md).
+  `esp_wifi_start` returns before the WiFi task enables the PHY, and on a board with no
+  calibration in NVS yet that enable stores one in flash: the first Network On boot of 316f6fb
+  crashed that way in the VGA interrupt. So the start waits for `WIFI_EVENT_STA_START` (5 s at
+  most, else WiFi off) before emuTask and `vgaBegin`. After `vgaBegin` nothing calls
+  `esp_wifi_stop`/`start`/`init`/`deinit`/`set_mode` or turns power save on, since each can
+  re-enable the PHY and recalibrate it into flash: the menu's WiFi screen (Task 43b) only uses
+  `esp_wifi_set_config` (RAM storage), `esp_wifi_connect`, `esp_wifi_disconnect` and the scan
+  calls (src/platform/wifi_sta.cpp).
 
 ### Memory placement
 

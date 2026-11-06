@@ -16,6 +16,7 @@
 #include "platform/input_logic.h"
 #include "platform/menu_draw.h"
 #include "platform/version.h"
+#include "platform/wifi_logic.h"
 
 constexpr int kMenuCols = 40;                   // status line and folder line, in characters
 constexpr int kMenuNameCols = 36;
@@ -210,15 +211,22 @@ bool menuBlankName(Exists exists, char name[16])
 }
 
 enum class MenuKey : uint8_t { None, Up, Down, PageUp, PageDown, Home, End, Left, Right, Enter, Esc, F3, F11, F12, CtrlF12,
-                           Del, KeyT, KeyC };   // for the Key Mapper
+                           Del, KeyT, KeyC,     // for the Key Mapper
+                           KeyR };              // Rescan, on the WiFi network list
 
 // What a key leaves for the caller to do. settings() already shows the new state.
 // Memory and Cpu, from Yes in their picker's confirmation: give the machine
 // settings().ram2M's size and settings().cpu6309's CPU with one hard reset (the other
 // of the two is what the machine already has).
+// The WiFi screen's: WifiScan (free the old list, start a scan; its end goes to
+// wifiScanResult or wifiScanFailed), WifiScanCancel, WifiCloseNets (free the list: back on
+// the actions), WifiConnectNew (free the list, takePick, save and connect), WifiConnectSaved
+// (network.cfg's), WifiDisconnect and WifiForget (Yes in its popup).
 enum class MenuAct : uint8_t { None, Close, ListDisks, ReadFolder, CloseList, Mount, Eject, NewBlank, Joystick, Keyboard, Monitor,
                                Artifact, Memory, Cpu, Perf, SoftReset, HardReset,
-                               Language, KeymapChanged, Network };
+                               Language, KeymapChanged, Network,
+                               WifiScan, WifiScanCancel, WifiCloseNets, WifiConnectNew, WifiConnectSaved,
+                               WifiDisconnect, WifiForget };
 
 struct MenuSettings {
     bool joyLeft = false, positional = false, composite = false, perfOn = false;
@@ -231,7 +239,14 @@ struct MenuSettings {
 
 // The screens, as the supervisor of TTGO-VGA32-COCO has them: a grid of tiles, icon
 // lists in the wide green frame, the file list, About; and popups over a screen.
-enum class MenuScreen : uint8_t { Main, Disks, Browser, Machine, Setup, About, KeyMapper };
+enum class MenuScreen : uint8_t { Main, Disks, Browser, Machine, Setup, About, KeyMapper, Wifi };
+// The WiFi screen (sv_wifi.cpp): the actions under the status panel, the scan, the network
+// list, and the name and password entry over that list.
+enum class WifiView : uint8_t { Main, Scanning, Nets, Ssid, Password };
+enum class WifiRow : uint8_t { Config, Connect, Disconnect, Forget, Count };
+// A key of the text entry, as the platform resolves it (sv_wifi_on_text_key): Char comes
+// with its ASCII from the keyboard's layout.
+enum class TextKey : uint8_t { Char, Backspace, Enter, Esc };
 // The Key Mapper's three states, and the popups over its list.
 enum class KmState : uint8_t { List, Capture, Test };
 enum class KmPopup : uint8_t { None, Choose, ConfirmMap, ConfirmClear };
@@ -240,7 +255,7 @@ enum class MenuPopup : uint8_t { None, Memory, Cpu, Reset };
 enum class MenuTile : uint8_t { Disks, Machine, Setup, Reset, About, Resume, Count };
 enum class DisksRow : uint8_t { Drive0, Drive1, Hard0, Hard1, Eject, NewBlank, Count };
 enum class MachineRow : uint8_t { Memory, Cpu, Monitor, Artifact, Count };
-// Wifi is read-only: the station's state this boot (wifi_logic.h), never a key's doing.
+// Wifi shows the station's state (wifi_logic.h); Enter opens the WiFi screen.
 enum class SetupRow : uint8_t { Joystick, KeyboardMode, Language, KeyMapper, Perf, Network, Wifi, Count };
 static_assert(int(SetupRow::Count) <= menudraw::SVW_LIST_ROWS, "the Setup list must fit");
 
@@ -252,7 +267,9 @@ public:
         if (k == MenuKey::None || (!first && !nav)) return MenuAct::None;
         status_[0] = 0;
         switch (k) {
-        case MenuKey::F3:      return MenuAct::Close;
+        case MenuKey::F3:
+            wipeText();         // a password half typed does not stay in RAM
+            return MenuAct::Close;
         case MenuKey::F12:     return MenuAct::SoftReset;
         case MenuKey::CtrlF12: return MenuAct::HardReset;
         case MenuKey::F11:
@@ -263,6 +280,7 @@ public:
             break;
         }
         if (screen_ == MenuScreen::KeyMapper) return keymapKey(k);
+        if (screen_ == MenuScreen::Wifi) return wifiKey(k);
         if (popup_ != MenuPopup::None) return popupKey(k);
         switch (screen_) {
         case MenuScreen::Main:    return mainKey(k);
@@ -282,6 +300,9 @@ public:
         status_[0] = 0;
         kmState_ = KmState::List;
         kmPop_ = KmPopup::None;
+        wfView_ = WifiView::Main;
+        wfForget_ = false;
+        wipeText();
         full_ = true;
     }
     // The next render paints the whole screen.
@@ -426,6 +447,129 @@ public:
         return true;
     }
 
+    // --- the WiFi screen (sv_wifi.cpp) ---------------------------------------------
+    // Name and password entry: every key but F3 comes through textKey, repeats too (first
+    // false), so a held character types again. Enter and Esc act on a first press only.
+    bool wantsText() const
+    {
+        return screen_ == MenuScreen::Wifi && netRunning_ && (wfView_ == WifiView::Ssid || wfView_ == WifiView::Password);
+    }
+    MenuAct textKey(TextKey k, uint8_t ascii, bool first)
+    {
+        if (!wantsText()) return MenuAct::None;
+        const bool pass = wfView_ == WifiView::Password;
+        const size_t len = strlen(wfText_);
+        switch (k) {
+        case TextKey::Esc:
+            // Back one step: the password to the typed name, otherwise the list.
+            if (!first) return MenuAct::None;
+            wipeText();
+            if (pass && wfTyped_) {
+                memcpy(wfText_, wfSsid_, sizeof wfSsid_);
+                wfMsg_ = 0;
+                wifiSetView(WifiView::Ssid);
+            } else {
+                wifiSetView(WifiView::Nets);
+            }
+            return MenuAct::None;
+        case TextKey::Enter:
+            if (!first) return MenuAct::None;
+            if (!pass) {
+                if (len == 0) return MenuAct::None;
+                if (!netCfgValueKeeps(wfText_)) return textMsg(kMsgSpaces);
+                memcpy(wfSsid_, wfText_, sizeof wfSsid_);
+                beginText(WifiView::Password);
+                return MenuAct::None;
+            }
+            // A typed-in network may be open (empty password); a secured one needs 8 or more.
+            if ((len == 0 && !wfTyped_) || (len > 0 && len < kWifiPassMin)) return textMsg(kMsgShort);
+            if (!netCfgValueKeeps(wfText_)) return textMsg(kMsgSpaces);
+            wifiSetView(WifiView::Main);
+            return MenuAct::WifiConnectNew;     // the text stays until takePick
+        case TextKey::Backspace:
+            if (len > 0) wfText_[len - 1] = 0;
+            wfFieldDirty_ = true;
+            return MenuAct::None;
+        default:
+            if (ascii >= 0x20 && ascii < 0x7F && len < (pass ? kWifiPassMax : kWifiSsidMax)) {
+                wfText_[len] = char(ascii);
+                wfText_[len + 1] = 0;
+                wfFieldDirty_ = true;
+            }
+            return MenuAct::None;
+        }
+    }
+    // After WifiConnectNew: the network picked and its password ("" for an open one), into
+    // *out; the screen's copy of the password is wiped.
+    void takePick(NetWifi* out)
+    {
+        memset(out, 0, sizeof *out);
+        memcpy(out->ssid, wfSsid_, sizeof out->ssid);
+        memcpy(out->password, wfText_, sizeof out->password);
+        out->ssid[kWifiSsidMax] = out->password[kWifiPassMax] = 0;
+        wipeText();
+    }
+    // The scan asked for by WifiScan is running: the caller polls it.
+    bool wifiScanning() const { return screen_ == MenuScreen::Wifi && wfView_ == WifiView::Scanning; }
+    // Its end: nets (count of them, strongest first, kWifiNetsMax at most) is shown until
+    // the caller takes it back with takeNets. False, and nothing kept, if the screen is no
+    // longer waiting for it.
+    bool wifiScanResult(WifiNet* nets, int count)
+    {
+        if (!wifiScanning()) return false;
+        nets_ = nets;
+        netCount_ = nets ? count : 0;
+        netSel_ = netTop_ = 0;
+        wifiSetView(WifiView::Nets);
+        return true;
+    }
+    // The scan could not start or end: back on the actions, why on the status line.
+    void wifiScanFailed(const char* why)
+    {
+        if (screen_ == MenuScreen::Wifi) wifiSetView(WifiView::Main);
+        setStatus(why);
+    }
+    // The list's block for the caller to free (null if none); the screen forgets it.
+    void* takeNets()
+    {
+        void* p = nets_;
+        nets_ = nullptr;
+        netCount_ = netSel_ = netTop_ = 0;
+        return p;
+    }
+    // The status panel's lines. True if they changed (the panel repaints at the next render).
+    bool setWifiPanel(const WifiPanel& p)
+    {
+        if (panel_ == p) return false;
+        panel_ = p;
+        wfPanelDirty_ = true;
+        return true;
+    }
+    // The SSID network.cfg has (networkSavedSsid), for the Connect row's value.
+    void setWifiSaved(const char* ssid)
+    {
+        if (strncmp(wfSaved_, ssid, kWifiSsidMax) == 0) return;
+        snprintf(wfSaved_, sizeof wfSaved_, "%s", ssid);
+        wfRowsDirty_ = true;
+    }
+    // The panel's fourth line ("Not saved: <reason>"), "" for none.
+    void setWifiNote(const char* note)
+    {
+        if (strncmp(wfNote_, note, sizeof wfNote_ - 1) == 0) return;
+        snprintf(wfNote_, sizeof wfNote_, "%s", note);
+        wfPanelDirty_ = true;
+    }
+    // Where the user is, for the tests.
+    WifiView wifiView() const { return wfView_; }
+    int wifiRow() const { return wfRow_; }
+    bool wifiForgetAsked() const { return wfForget_; }
+    int wifiPopupCursor() const { return wfPopSel_; }
+    int netCursor() const { return netSel_; }
+    int netTop() const { return netTop_; }
+    int netCount() const { return netCount_; }
+    const char* wifiText() const { return wfText_; }
+    const char* wifiPickSsid() const { return wfSsid_; }
+
     void setPerfOn(bool on)
     {
         settings_.perfOn = on;
@@ -493,6 +637,10 @@ public:
     {
         if (screen_ == MenuScreen::KeyMapper) {
             renderKeymap(c);
+            return;
+        }
+        if (screen_ == MenuScreen::Wifi) {
+            renderWifi(c);
             return;
         }
         if (full_) {
@@ -668,6 +816,7 @@ private:
             if (settings_.network != netRunning_) setStatus("Applies after restart");
             return MenuAct::Network;
         case SetupRow::Wifi:
+            if (enter) openWifi();
             return MenuAct::None;
         default:
             settings_.perfOn = !settings_.perfOn;
@@ -1124,6 +1273,402 @@ private:
         c.setTextDatum(TL_DATUM);
     }
 
+    // --- the WiFi screen: sv_wifi.cpp -------------------------------------------------
+
+    static constexpr uint8_t kMsgShort = 1, kMsgSpaces = 2;
+
+    void wipeText()
+    {
+        for (volatile char* p = wfText_; p < wfText_ + sizeof wfText_; p++) *p = 0;
+    }
+    // Everything on the WiFi screen is painted again.
+    void wfInvalidate()
+    {
+        wfDrawn_ = -1;
+        wfPopDrawn_ = -1;
+        netDrawn_ = -1;
+        wfTextDrawn_ = false;
+    }
+    void wifiSetView(WifiView v)
+    {
+        wfView_ = v;
+        wfInvalidate();
+    }
+    void openWifi()
+    {
+        screen_ = MenuScreen::Wifi;
+        wfView_ = WifiView::Main;
+        wfRow_ = 0;
+        wfForget_ = false;
+        wfInvalidate();
+        full_ = true;
+    }
+    void wifiBack()
+    {
+        goScreen(MenuScreen::Setup);
+        row_ = int(SetupRow::Wifi);
+    }
+    void beginText(WifiView v)
+    {
+        wipeText();
+        wfMsg_ = 0;
+        wifiSetView(v);
+    }
+    // The entry's message line changes: the popup is painted again.
+    MenuAct textMsg(uint8_t m)
+    {
+        if (wfMsg_ != m) {
+            wfMsg_ = m;
+            wfTextDrawn_ = false;
+        }
+        return MenuAct::None;
+    }
+
+    MenuAct wifiKey(MenuKey k)
+    {
+        if (!netRunning_) {             // no WiFi this boot: one line, and Esc
+            if (k == MenuKey::Esc) wifiBack();
+            return MenuAct::None;
+        }
+        switch (wfView_) {
+        case WifiView::Main:
+            return wifiMainKey(k);
+        case WifiView::Scanning:
+            if (k != MenuKey::Esc) return MenuAct::None;
+            wifiSetView(WifiView::Main);
+            return MenuAct::WifiScanCancel;
+        case WifiView::Nets:
+            return wifiNetsKey(k);
+        default:
+            return MenuAct::None;       // the entry takes its keys through textKey
+        }
+    }
+
+    MenuAct wifiMainKey(MenuKey k)
+    {
+        if (wfForget_) {
+            // Forget confirmation: No / Yes, No first.
+            switch (k) {
+            case MenuKey::Up:   wfPopSel_ = 0; return MenuAct::None;
+            case MenuKey::Down: wfPopSel_ = 1; return MenuAct::None;
+            case MenuKey::Esc:
+            case MenuKey::Enter: {
+                const bool yes = k == MenuKey::Enter && wfPopSel_ == 1;
+                wfForget_ = false;
+                wfInvalidate();         // the screen underneath, whole
+                return yes ? MenuAct::WifiForget : MenuAct::None;
+            }
+            default: return MenuAct::None;
+            }
+        }
+        switch (k) {
+        case MenuKey::Up:
+            if (wfRow_ > 0) wfRow_--;
+            return MenuAct::None;
+        case MenuKey::Down:
+            if (wfRow_ < int(WifiRow::Count) - 1) wfRow_++;
+            return MenuAct::None;
+        case MenuKey::Esc:
+            wifiBack();
+            return MenuAct::None;
+        case MenuKey::Enter:
+            break;
+        default:
+            return MenuAct::None;
+        }
+        switch (WifiRow(wfRow_)) {
+        case WifiRow::Config:
+            wifiSetView(WifiView::Scanning);
+            return MenuAct::WifiScan;
+        case WifiRow::Connect:    return MenuAct::WifiConnectSaved;
+        case WifiRow::Disconnect: return MenuAct::WifiDisconnect;
+        default:
+            // Can't be undone: asked first, No preselected.
+            wfForget_ = true;
+            wfPopSel_ = 0;
+            wfPopDrawn_ = -1;
+            return MenuAct::None;
+        }
+    }
+
+    // nets_on_key: the networks, then "Other network...".
+    MenuAct wifiNetsKey(MenuKey k)
+    {
+        const int rows = netCount_ + 1;
+        switch (k) {
+        case MenuKey::Up:
+            if (netSel_ > 0) netSel_--;
+            break;
+        case MenuKey::Down:
+            if (netSel_ < rows - 1) netSel_++;
+            break;
+        case MenuKey::Enter:
+            return wifiPick();
+        case MenuKey::KeyR:
+            wifiSetView(WifiView::Scanning);
+            return MenuAct::WifiScan;
+        case MenuKey::Esc:
+            wifiSetView(WifiView::Main);
+            return MenuAct::WifiCloseNets;
+        default:
+            break;
+        }
+        if (netSel_ < netTop_) netTop_ = netSel_;
+        if (netSel_ >= netTop_ + menudraw::SVW_LIST_ROWS) netTop_ = netSel_ - menudraw::SVW_LIST_ROWS + 1;
+        return MenuAct::None;
+    }
+
+    // net_select: a secured network asks for its password, an open one connects, "Other
+    // network..." asks for the name first.
+    MenuAct wifiPick()
+    {
+        if (netSel_ >= netCount_) {
+            wfTyped_ = true;
+            wfSsid_[0] = 0;
+            beginText(WifiView::Ssid);
+            return MenuAct::None;
+        }
+        const WifiNet& n = nets_[netSel_];
+        memcpy(wfSsid_, n.ssid, sizeof wfSsid_);
+        wfTyped_ = false;
+        if (n.secure) {
+            beginText(WifiView::Password);
+            return MenuAct::None;
+        }
+        wipeText();
+        wifiSetView(WifiView::Main);
+        return MenuAct::WifiConnectNew;
+    }
+
+    template<class C>
+    void renderWifi(C& c)
+    {
+        using namespace menudraw;
+        if (full_) {
+            full_ = false;
+            wfInvalidate();
+        }
+        if (!netRunning_) {
+            if (wfDrawn_ < 0) {
+                sv_render_wide_frame(c, "WiFi", "ESC Back   F3 Exit");
+                c.setTextFont(2);
+                c.setTextDatum(TC_DATUM);
+                c.setTextColor(SVW_BLACK, SVW_GREEN);
+                c.drawString("Set Network On and restart", SVW_BOX_X + SVW_BOX_W / 2, SVW_BOX_Y + 84);
+                c.setTextDatum(TL_DATUM);
+                wfDrawn_ = 0;
+            }
+            return;
+        }
+        switch (wfView_) {
+        case WifiView::Main:
+            renderWifiMain(c);
+            break;
+        case WifiView::Scanning:
+            if (wfDrawn_ < 0) {
+                sv_render_wide_frame(c, "Config WiFi", "Scanning...   ESC Cancel   F3 Exit");
+                c.setTextFont(2);
+                c.setTextDatum(TC_DATUM);
+                c.setTextColor(SVW_BLACK, SVW_GREEN);
+                c.drawString("Scanning for WiFi networks...", SVW_BOX_X + SVW_BOX_W / 2, SVW_BOX_Y + 84);
+                c.setTextDatum(TL_DATUM);
+                wfDrawn_ = 0;
+            }
+            break;
+        case WifiView::Nets:
+            paintNets(c);
+            break;
+        default:
+            if (!wfTextDrawn_) {
+                netDrawn_ = -1;         // the list underneath, then the popup
+                paintNets(c);
+            }
+            paintTextPopup(c);
+            break;
+        }
+    }
+
+    template<class C>
+    void paintWifiStatus(C& c, bool force)
+    {
+        if (!force && strcmp(wfDrawnStatus_, status_) == 0) return;
+        strcpy(wfDrawnStatus_, status_);
+        menudraw::draw_status(c, status_);
+    }
+
+    // render_main: the whole screen, or what changed (the panel, the rows, the status).
+    template<class C>
+    void renderWifiMain(C& c)
+    {
+        using namespace menudraw;
+        if (wfDrawn_ < 0) {
+            sv_render_wide_frame(c, "WiFi", "Up/Dn   ENTER Select   ESC Back   F3 Exit");
+            paintWifiPanel(c);
+            for (int i = 0; i < int(WifiRow::Count); i++) paintWifiRow(c, i, i == wfRow_);
+            wfPanelDirty_ = wfRowsDirty_ = false;
+            paintWifiStatus(c, true);
+        } else if (!wfForget_) {
+            if (wfPanelDirty_) {
+                paintWifiPanel(c);
+                wfPanelDirty_ = false;
+            }
+            if (wfRowsDirty_) {
+                for (int i = 0; i < int(WifiRow::Count); i++) paintWifiRow(c, i, i == wfRow_);
+                wfRowsDirty_ = false;
+            } else if (wfDrawn_ != wfRow_) {
+                paintWifiRow(c, wfDrawn_, false);
+                paintWifiRow(c, wfRow_, true);
+            }
+            paintWifiStatus(c, false);
+        }
+        wfDrawn_ = wfRow_;
+        if (wfForget_) paintForget(c);
+    }
+
+    // draw_status_panel: big signal bars (accent when connected, grey otherwise), the State,
+    // SSID and IP lines, and a fourth for a note. Never the password.
+    template<class C>
+    void paintWifiPanel(C& c) const
+    {
+        using namespace menudraw;
+        const int x = SVW_LIST_X, y = WIFI_PANEL_Y, w = SVW_LIST_W;
+        const bool up = panel_.ip[0] != 0;
+        c.fillRect(x, y, w, WIFI_PANEL_H, SVW_WHITE);
+        c.drawRect(x, y, w, WIFI_PANEL_H, SVW_DKBLUE);
+        for (int b = 0; b < 4; b++) {           // 64x28 signal bars
+            const int h = 7 + b * 7;
+            c.fillRect(x + 16 + b * 16, y + 8 + 28 - h, 12, h, up ? SVW_DKBLUE : SVW_GRAY);
+        }
+        const char* const labels[3] = {"State", "SSID", "IP"};
+        const char* const values[3] = {panel_.state, panel_.ssid[0] ? panel_.ssid : "-", panel_.ip};
+        c.setTextFont(1);
+        c.setTextDatum(TL_DATUM);
+        for (int i = 0; i < 3; i++) {
+            const int ty = y + 3 + i * 10;
+            c.setTextColor(SVW_BLACK, SVW_WHITE);
+            c.drawString(labels[i], x + 104, ty);
+            c.setTextColor(SVW_DKBLUE, SVW_WHITE);
+            c.drawString(values[i], x + 160, ty);
+        }
+        if (wfNote_[0]) {
+            c.setTextColor(SVW_RED, SVW_WHITE);
+            c.drawString(wfNote_, x + 104, y + 33);
+        }
+    }
+
+    template<class C>
+    void paintWifiRow(C& c, int i, bool hl) const
+    {
+        using namespace menudraw;
+        static const char* const kLabel[] = {"Config WiFi", "Connect (saved)", "Stop / Disconnect", "Forget Credentials"};
+        static const uint8_t kIcon[] = {ROW_ICON_WIFI, ROW_ICON_CHECK, ROW_ICON_STOP, ROW_ICON_CROSS};
+        const char* value = WifiRow(i) == WifiRow::Connect ? (wfSaved_[0] ? wfSaved_ : "none") : nullptr;
+        const int y = WIFI_LIST_Y + i * SVW_ROW_H;
+        sv_render_wide_row(c, y, kLabel[i], value, hl);
+        draw_row_icon(c, kIcon[i], SVW_ICON_X, y + 2, hl ? SVW_DKBLUE : SVW_GREEN, hl ? SVW_WHITE : SVW_BLACK);
+    }
+
+    template<class C>
+    void paintForget(C& c)
+    {
+        using namespace menudraw;
+        const bool all = wfPopDrawn_ < 0;
+        if (!all && wfPopDrawn_ == wfPopSel_) return;
+        const int ry = sv_render_popup(c, "Forget credentials?", "Forget the saved WiFi network?", nullptr, 2, all);
+        static const char* const kLabel[2] = {"No", "Yes"};
+        for (int i = 0; i < 2; i++) {
+            if (!all && i != wfPopSel_ && i != wfPopDrawn_) continue;
+            sv_render_popup_row(c, ry + i * SVP_ROW_H, kLabel[i], nullptr, i == wfPopSel_);
+        }
+        wfPopDrawn_ = wfPopSel_;
+    }
+
+    // render_nets: the whole list after a scroll, else the two rows a move changed.
+    template<class C>
+    void paintNets(C& c)
+    {
+        using namespace menudraw;
+        const int total = netCount_ + 1;
+        if (netDrawn_ < 0 || netDrawnTop_ != netTop_) {
+            if (netDrawn_ < 0) {
+                sv_render_wide_frame(c, "Config WiFi", "Up/Dn   ENTER Select   R Rescan   ESC Back   F3 Exit");
+                if (netCount_ == 0) {
+                    c.setTextFont(1);
+                    c.setTextDatum(TC_DATUM);
+                    c.setTextColor(SVW_DIM, SVW_GREEN);
+                    c.drawString("(no networks found - press R to scan again)", SVW_BOX_X + SVW_BOX_W / 2,
+                                 SVW_LIST_Y + SVW_ROW_H + 8);
+                    c.setTextDatum(TL_DATUM);
+                }
+                paintWifiStatus(c, true);
+            }
+            for (int r = 0; r < SVW_LIST_ROWS && netTop_ + r < total; r++) paintNetRow(c, netTop_ + r, netTop_ + r == netSel_);
+        } else if (netDrawn_ != netSel_) {
+            paintNetRow(c, netDrawn_, false);
+            paintNetRow(c, netSel_, true);
+        }
+        // Thin scrollbar on the right, only when the list is longer than the page.
+        if (total > SVW_LIST_ROWS) {
+            const int x = SVW_LIST_X + SVW_LIST_W - 4, h = SVW_LIST_ROWS * SVW_ROW_H;
+            int len = h * SVW_LIST_ROWS / total;
+            if (len < 8) len = 8;
+            const int pos = (h - len) * netTop_ / (total - SVW_LIST_ROWS);
+            c.fillRect(x, SVW_LIST_Y, 3, h, SVW_GREEN);
+            c.fillRect(x, SVW_LIST_Y + pos, 3, len, SVW_DKBLUE);
+        }
+        netDrawn_ = netSel_;
+        netDrawnTop_ = netTop_;
+        paintWifiStatus(c, false);
+    }
+
+    template<class C>
+    void paintNetRow(C& c, int idx, bool hl) const
+    {
+        using namespace menudraw;
+        const int y = SVW_LIST_Y + (idx - netTop_) * SVW_ROW_H;
+        const uint16_t fg = hl ? SVW_WHITE : SVW_BLACK, bg = hl ? SVW_DKBLUE : SVW_GREEN;
+        if (idx >= netCount_) {
+            sv_render_wide_row(c, y, "Other network...", nullptr, hl);
+            draw_row_icon(c, ROW_ICON_KEYBOARD, SVW_ICON_X, y + 2, bg, fg);
+            return;
+        }
+        const WifiNet& n = nets_[idx];
+        sv_render_wide_row(c, y, n.ssid, n.secure ? nullptr : "open", hl);
+        draw_signal(c, SVW_ICON_X, y + 2, n.rssi, fg);
+        if (n.secure) draw_lock(c, SVW_LIST_X + SVW_LIST_W - 28, y + 2, fg, bg);
+    }
+
+    // render_text_popup: one input field over the list, the text as typed with its tail
+    // kept in view (the last 39 characters and a _ cursor). Only the field after a key.
+    template<class C>
+    void paintTextPopup(C& c)
+    {
+        using namespace menudraw;
+        const bool pass = wfView_ == WifiView::Password;
+        const bool all = !wfTextDrawn_;
+        if (!all && !wfFieldDirty_) return;
+        char msg1[SVP_MSG_COLS + 1];
+        const char* msg2;
+        if (pass) {
+            snprintf(msg1, sizeof msg1, "Network: %.30s", wfSsid_);
+            msg2 = wfMsg_ == kMsgShort ? "A password needs at least 8 characters."
+                   : wfMsg_ == kMsgSpaces ? "No spaces at the start or the end."
+                   : wfTyped_ ? "ENTER connects (empty = open network)."
+                              : "ENTER connects, ESC goes back.";
+        } else {
+            snprintf(msg1, sizeof msg1, "Type the network name (SSID).");
+            msg2 = wfMsg_ == kMsgSpaces ? "No spaces at the start or the end." : "ENTER continues, ESC goes back.";
+        }
+        const int ry = sv_render_popup(c, pass ? "WiFi password" : "Network name", msg1, msg2, 1, all);
+        wfTextDrawn_ = true;
+        wfFieldDirty_ = false;
+        char field[kWifiPassMax + 2];
+        const size_t len = strlen(wfText_), keep = 39;
+        snprintf(field, sizeof field, "%s_", len > keep ? wfText_ + len - keep : wfText_);
+        sv_render_popup_row(c, ry, field, nullptr, true);
+        for (volatile char* p = field; p < field + sizeof field; p++) *p = 0;
+    }
+
     // --- painting -----------------------------------------------------------------
 
     int cursorNow() const
@@ -1440,6 +1985,24 @@ private:
     bool cpu6309Applied_ = false;          // and the same for the CPU
     bool netRunning_ = false;              // the memory layout of this boot: network on
     char wifi_[kMenuNameCols + 1] = "Off"; // the WiFi row's value
+    // The WiFi screen: where the user is, the scan's list (the caller's block), the entry.
+    WifiView wfView_ = WifiView::Main;
+    int wfRow_ = 0, wfPopSel_ = 0;
+    bool wfForget_ = false;
+    WifiNet* nets_ = nullptr;
+    int netCount_ = 0, netSel_ = 0, netTop_ = 0;
+    char wfSsid_[kWifiSsidMax + 1] = {};   // the network picked or typed
+    char wfText_[kWifiPassMax + 1] = {};   // what is being typed: the name or the password
+    bool wfTyped_ = false;                 // the name came from "Other network..."
+    uint8_t wfMsg_ = 0;                    // kMsgShort, kMsgSpaces or none
+    WifiPanel panel_ = {"Off", "", ""};
+    char wfSaved_[kWifiSsidMax + 1] = {};
+    char wfNote_[kMenuCols + 1] = {};
+    // What is on the WiFi screen: the row drawn as selected (-1 = all of it), the popup
+    // row, the list's cursor and top, the entry popup, the status.
+    int wfDrawn_ = -1, wfPopDrawn_ = -1, netDrawn_ = -1, netDrawnTop_ = 0;
+    bool wfTextDrawn_ = false, wfFieldDirty_ = false, wfPanelDirty_ = false, wfRowsDirty_ = false;
+    char wfDrawnStatus_[kMenuCols + 1] = {};
     int listCursor_ = 0, listTop_ = 0;
     unsigned heapK_ = 0, psramK_ = 0;
     const char* buildDate_ = nullptr;

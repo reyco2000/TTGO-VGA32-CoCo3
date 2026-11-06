@@ -65,9 +65,14 @@ void keymapChanged()
 
 void freeList() { heap_caps_free(s_model.list().clear()); }
 
+// The WiFi screen's network list: PSRAM, from a scan's end until the screen is done with it.
+void freeNets() { heap_caps_free(s_model.takeNets()); }
+
 void close()
 {
     freeList();
+    if (s_model.wifiScanning()) wifiScanCancel();
+    freeNets();
     s_model.hideList();
     vgaSetPixelOverlay(s_pixels, false);
     perfOverlaySuspend(false);
@@ -211,7 +216,86 @@ void newBlank(int drive)
     }
 }
 
+// --- the WiFi screen ---------------------------------------------------------------
+
+// The panel and the Setup row's value, as the station has them now. True if either changed.
+bool pollWifiState()
+{
+    char wifi[kMenuNameCols + 1];
+    wifiStatusText(wifi, sizeof wifi);
+    WifiPanel panel;
+    wifiPanel(&panel);
+    const bool row = s_model.setWifi(wifi);
+    return s_model.setWifiPanel(panel) || row;
+}
+
+void wifiScan()
+{
+    freeNets();
+    if (!wifiDriverUp()) s_model.wifiScanFailed("WiFi is not running");
+    else if (!wifiScanStart()) s_model.wifiScanFailed("Cannot scan now");
+}
+
+// The scan has ended: its networks into a PSRAM block the list keeps.
+void wifiScanEnded()
+{
+    auto* nets = static_cast<WifiNet*>(heap_caps_malloc(kWifiNetsMax * sizeof(WifiNet), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    const int n = nets ? wifiScanTake(nets, kWifiNetsMax) : -1;
+    if (!nets) wifiScanCancel();
+    if (n < 0) {
+        heap_caps_free(nets);
+        s_model.wifiScanFailed("Scan failed");
+    } else if (!s_model.wifiScanResult(nets, n)) {
+        heap_caps_free(nets);
+    }
+}
+
+// Saved first, then joined: a save that fails still connects, for this boot only.
+void wifiConnectNew()
+{
+    freeNets();
+    NetWifi w;
+    s_model.takePick(&w);
+    char why[32], note[kMenuCols + 1] = "";
+    if (!networkConfigSaveWifi(w.ssid, w.password, why, sizeof why)) snprintf(note, sizeof note, "Not saved: %s", why);
+    s_model.setWifiNote(note);
+    s_model.setWifiSaved(networkSavedSsid());
+    if (!wifiDriverUp()) s_model.setStatus("WiFi is not running");
+    else if (!wifiConnectTo(w)) s_model.setStatus("Cannot connect: see Serial");
+    for (volatile char* p = reinterpret_cast<char*>(&w); p < reinterpret_cast<char*>(&w) + sizeof w; p++) *p = 0;
+}
+
+void wifiConnectSaved()
+{
+    if (!wifiDriverUp()) {
+        s_model.setStatus("WiFi is not running");
+        return;
+    }
+    NetWifi w;
+    const WifiCfg cfg = networkConfigReadWifi(&w);
+    if (cfg == WifiCfg::Ok) {
+        if (!wifiConnectTo(w)) s_model.setStatus("Cannot connect: see Serial");
+    } else {
+        s_model.setStatus(cfg == WifiCfg::None ? "No saved network" : "Bad network.cfg");
+    }
+    for (volatile char* p = reinterpret_cast<char*>(&w); p < reinterpret_cast<char*>(&w) + sizeof w; p++) *p = 0;
+}
+
+void wifiForget()
+{
+    char why[32], msg[kMenuCols + 1];
+    const bool ok = networkConfigSaveWifi(nullptr, nullptr, why, sizeof why);
+    wifiDisconnect();
+    s_model.setWifiSaved(networkSavedSsid());
+    if (ok) s_model.setWifiNote("");
+    snprintf(msg, sizeof msg, ok ? "WiFi network forgotten" : "Not forgotten: %s", why);
+    s_model.setStatus(msg);
+}
+
 } // namespace
+
+// What a key left to do, and the repaint.
+static void apply(MenuAct act);
 
 bool menuActive() { return s_active; }
 
@@ -239,9 +323,8 @@ void menuOpen()
     s_model.setCpu6309(g_cpuModel.load(std::memory_order_relaxed) == CpuModel::HD6309);
     s_model.setLanguage(uint8_t(inputLanguage()));
     s_model.setNetwork(networkSaved(), networkRunning());
-    char wifi[kMenuNameCols + 1];
-    wifiStatusText(wifi, sizeof wifi);
-    s_model.setWifi(wifi);
+    pollWifiState();
+    s_model.setWifiSaved(networkSavedSsid());
     s_polledAt = millis();
     s_model.setRemap(&inputRemap());
     s_model.setKeyNamer(inputKeyName);
@@ -257,7 +340,19 @@ void menuOpen()
 void menuKey(MenuKey key, bool first)
 {
     if (!s_active) return;
-    const MenuAct act = s_model.key(key, first);
+    apply(s_model.key(key, first));
+}
+
+void menuTextKey(TextKey key, uint8_t ascii, bool first)
+{
+    if (!s_active) return;
+    apply(s_model.textKey(key, ascii, first));
+}
+
+bool menuWantsText() { return s_active && s_model.wantsText(); }
+
+static void apply(MenuAct act)
+{
     const MenuSettings& set = s_model.settings();
     switch (act) {
     case MenuAct::None:
@@ -330,6 +425,31 @@ void menuKey(MenuKey key, bool first)
     case MenuAct::Perf:
         perfToggleOverlay();
         break;
+    case MenuAct::WifiScan:
+        wifiScan();
+        break;
+    case MenuAct::WifiScanCancel:
+        wifiScanCancel();
+        break;
+    case MenuAct::WifiCloseNets:
+        freeNets();
+        break;
+    case MenuAct::WifiConnectNew:
+        wifiConnectNew();
+        pollWifiState();
+        break;
+    case MenuAct::WifiConnectSaved:
+        wifiConnectSaved();
+        pollWifiState();
+        break;
+    case MenuAct::WifiDisconnect:
+        wifiDisconnect();
+        pollWifiState();
+        break;
+    case MenuAct::WifiForget:
+        wifiForget();
+        pollWifiState();
+        break;
     case MenuAct::SoftReset:
         reset(kResetSoft);
         return;
@@ -344,9 +464,13 @@ void menuPoll()
 {
     if (!s_active || millis() - s_polledAt < kPollWifiMs) return;
     s_polledAt = millis();
-    char wifi[kMenuNameCols + 1];
-    wifiStatusText(wifi, sizeof wifi);
-    if (s_model.setWifi(wifi)) show();      // the WiFi row alone, if Setup is on show
+    if (s_model.wifiScanning() && wifiScanDone()) {
+        wifiScanEnded();
+        pollWifiState();
+        show();
+        return;
+    }
+    if (pollWifiState()) show();      // the WiFi row or the panel alone, if on show
 }
 
 bool menuWantsRawKey() { return s_active && s_model.wantsRawKey(); }

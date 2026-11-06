@@ -294,7 +294,7 @@ void draw_tile(C& tft, int idx, const char* label, int icon, bool selected)
 enum RowIcon : uint8_t {
     ROW_ICON_MACHINE, ROW_ICON_KEYBOARD, ROW_ICON_JOYSTICK, ROW_ICON_WIFI, ROW_ICON_CHIP, ROW_ICON_PAGE,
     ROW_ICON_SD, ROW_ICON_CHECK, ROW_ICON_CROSS, ROW_ICON_FOLDER, ROW_ICON_HARDDISK, ROW_ICON_LANGUAGE,
-    ROW_ICON_KEYCAP,
+    ROW_ICON_KEYCAP, ROW_ICON_STOP,
 };
 
 // 32x12 row icons on a 16x12 unit grid (inclusive corners, 2-pixel units).
@@ -315,6 +315,10 @@ void draw_row_icon(C& tft, int icon, int x, int y, uint16_t bg, uint16_t fg)
             tft.drawLine(x + 7 + t, y + 6, x + 12 + t, y + 10, fg);
             tft.drawLine(x + 12 + t, y + 10, x + 23 + t, y + 1, fg);
         }
+        break;
+
+    case ROW_ICON_STOP:         // stop square
+        row_icon_box(tft, x, y, 5, 1, 10, 10, SVW_RED);
         break;
 
     case ROW_ICON_CROSS:        // X
@@ -396,6 +400,36 @@ void draw_row_icon(C& tft, int icon, int x, int y, uint16_t bg, uint16_t fg)
     default:
         break;
     }
+}
+
+// sv_wifi.cpp: the WiFi screen --------------------------------------------------
+// A white status panel under the title, then the action rows. The panel is a line taller
+// than the source's (a fourth for "Not saved: ..."), and there are four actions, not six.
+constexpr int WIFI_PANEL_Y = SVW_BOX_Y + 31;
+constexpr int WIFI_PANEL_H = 44;
+constexpr int WIFI_LIST_Y = WIFI_PANEL_Y + WIFI_PANEL_H + 3;
+
+// 32x12 signal-strength bars: one to four filled, by RSSI.
+template<class C>
+void draw_signal(C& tft, int x, int y, int rssi, uint16_t fg)
+{
+    int bars = (rssi > -55) ? 4 : (rssi > -67) ? 3 : (rssi > -78) ? 2 : 1;
+    for (int b = 0; b < 4; b++) {
+        int h = 3 + b * 3;
+        if (b < bars) tft.fillRect(x + 4 + b * 6, y + 12 - h, 4, h, fg);
+        else tft.fillRect(x + 4 + b * 6, y + 11, 4, 1, fg);
+    }
+}
+
+// A 12x12 padlock: shackle, body, keyhole in the row's colour. For a secured network
+// (the source writes "secured" / "open" there).
+template<class C>
+void draw_lock(C& tft, int x, int y, uint16_t fg, uint16_t bg)
+{
+    tft.drawRect(x + 3, y, 6, 7, fg);
+    tft.drawRect(x + 4, y + 1, 4, 5, fg);
+    tft.fillRect(x + 1, y + 5, 10, 7, fg);
+    tft.fillRect(x + 5, y + 7, 2, 3, bg);
 }
 
 // sv_filebrowser.cpp: the list ------------------------------------------------

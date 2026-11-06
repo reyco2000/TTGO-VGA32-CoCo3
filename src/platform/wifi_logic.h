@@ -13,16 +13,25 @@
 //                the delay back to 1 s. Reason 0 with no retry: WiFi could not start
 //                ("Not started"); reason 0 with a retry: esp_wifi_connect itself failed
 //                ("Failed (retry)").
+//   Stopped      Disconnect in the menu (or a scan that had to stop a connection being
+//                tried): no retries until a connect from the menu, or the next boot
+//
+// Below WifiLink: the scanned networks as the menu lists them (WifiNet, wifiNetAdd) and the
+// WiFi screen's status panel (WifiPanel).
 #pragma once
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include "platform/net_config.h"
 
-enum class WifiState : uint8_t { Off, NoConfig, Connecting, Connected, Failed };
+enum class WifiState : uint8_t { Off, NoConfig, Connecting, Connected, Failed, Stopped };
 
 class WifiLink {
 public:
     static constexpr uint32_t kFirstRetryMs = 1000, kMaxRetryMs = 30000, kHeapReportMs = 10000;
+    // WIFI_REASON_ASSOC_LEAVE: the station itself left, which is what esp_wifi_disconnect gives.
+    static constexpr uint8_t kReasonLeave = 8;
 
     void off() { set(WifiState::Off); }
     void noConfig(bool invalid)
@@ -39,12 +48,30 @@ public:
     }
     // esp_wifi_connect was called (the first time, or a retry).
     void connecting() { set(WifiState::Connecting); }
+    // A connect from the menu: the backoff starts again from 1 s.
+    void userConnect()
+    {
+        delayMs_ = kFirstRetryMs;
+        retry_ = false;
+        set(WifiState::Connecting);
+    }
+    // The caller is about to call esp_wifi_disconnect: no retries from here. If the station
+    // was associated or trying, the driver's own "left" event (kReasonLeave) is still to
+    // come, maybe after a new connect: that one event is not a failure.
+    void stop()
+    {
+        // A stop on a stop keeps the one still to come (Disconnect, then Connect).
+        leavePending_ = leavePending_ || state_ == WifiState::Connecting || state_ == WifiState::Connected;
+        retry_ = false;
+        set(WifiState::Stopped);
+    }
     void gotIp(const uint8_t ip[4], uint32_t nowMs)
     {
-        if (state_ == WifiState::Off || state_ == WifiState::NoConfig) return;
+        if (state_ == WifiState::Off || state_ == WifiState::NoConfig || state_ == WifiState::Stopped) return;
         for (int i = 0; i < 4; i++) ip_[i] = ip[i];
         delayMs_ = kFirstRetryMs;
         retry_ = false;
+        leavePending_ = false;
         if (!everConnected_) {
             everConnected_ = true;
             connectedAt_ = nowMs;
@@ -54,6 +81,10 @@ public:
     // WIFI_EVENT_STA_DISCONNECTED. A second one while a retry waits only updates the reason.
     void disconnected(uint8_t reason, uint32_t nowMs)
     {
+        if (reason == kReasonLeave && leavePending_) {
+            leavePending_ = false;      // the one stop() said was coming
+            return;
+        }
         if (state_ != WifiState::Connecting && state_ != WifiState::Connected && !(state_ == WifiState::Failed && retry_))
             return;
         reason_ = reason;
@@ -67,6 +98,8 @@ public:
         delayMs_ = delayMs_ * 2 > kMaxRetryMs ? kMaxRetryMs : delayMs_ * 2;
         set(WifiState::Failed);
     }
+    // A leave event still to come (for the tests).
+    bool leavePending() const { return leavePending_; }
     // From the poll: true once the retry is due. The caller then calls esp_wifi_connect
     // and connecting().
     bool retryDue(uint32_t nowMs)
@@ -108,11 +141,20 @@ public:
         case WifiState::NoConfig:   snprintf(out, n, invalid_ ? "Bad network.cfg" : "No SSID"); break;
         case WifiState::Connecting: snprintf(out, n, "Connecting"); break;
         case WifiState::Connected:  ip(out, n); break;
+        case WifiState::Stopped:    snprintf(out, n, "Disconnected"); break;
         default:
             if (reason_) snprintf(out, n, "Failed (%u)", reason_);
             else snprintf(out, n, retry_ ? "Failed (retry)" : "Not started");
             break;
         }
+    }
+
+    // The WiFi screen's State line: text(), but "Connected" where that has the IP (the
+    // panel has a line of its own for it).
+    void stateText(char* out, size_t n) const
+    {
+        if (state_ == WifiState::Connected) snprintf(out, n, "Connected");
+        else text(out, n);
     }
 
 private:
@@ -123,8 +165,62 @@ private:
     }
 
     WifiState state_ = WifiState::Off;
-    bool invalid_ = false, retry_ = false, everConnected_ = false, reported_ = false;
+    bool invalid_ = false, retry_ = false, everConnected_ = false, reported_ = false, leavePending_ = false;
     uint8_t reason_ = 0;
     uint8_t ip_[4] = {};
     uint32_t retryAt_ = 0, delayMs_ = kFirstRetryMs, lastDelayMs_ = 0, connectedAt_ = 0, changes_ = 0;
+};
+
+// --- the scanned networks --------------------------------------------------------------
+
+// One network of the Config WiFi list: the SSID, the strongest signal seen for it and
+// whether it asks for a password.
+struct WifiNet {
+    char ssid[kWifiSsidMax + 1];
+    int8_t rssi;
+    bool secure;
+};
+// The list's size, as TTGO-VGA32-COCO's NETS_MAX.
+constexpr int kWifiNetsMax = 24;
+
+// Adds one scan record to list (count of max in use), kept strongest first: an SSID already
+// there keeps the stronger of the two, an empty one (a hidden network) or one over 32 bytes
+// is skipped, and a full list drops its weakest for a stronger one. ssid is the record's
+// field: up to len bytes, or to a NUL before that.
+inline void wifiNetAdd(WifiNet* list, int& count, int max, const uint8_t* ssid, size_t len, int rssi, bool secure)
+{
+    size_t n = 0;
+    while (n < len && ssid[n]) n++;
+    if (n == 0 || n > kWifiSsidMax || max <= 0) return;
+    const int8_t r = int8_t(rssi < -128 ? -128 : rssi > 127 ? 127 : rssi);
+    for (int i = 0; i < count; i++) {
+        if (strncmp(list[i].ssid, reinterpret_cast<const char*>(ssid), n) != 0 || list[i].ssid[n] != 0) continue;
+        if (r <= list[i].rssi) return;
+        for (int k = i; k + 1 < count; k++) list[k] = list[k + 1];      // taken out, put back below
+        count--;
+        break;
+    }
+    int at = count;
+    while (at > 0 && list[at - 1].rssi < r) at--;      // after those as strong
+    if (at >= max) return;
+    if (count == max) count--;                          // the weakest goes
+    for (int k = count; k > at; k--) list[k] = list[k - 1];
+    WifiNet& w = list[at];
+    memset(&w, 0, sizeof w);
+    memcpy(w.ssid, ssid, n);
+    w.rssi = r;
+    w.secure = secure;
+    count++;
+}
+
+// The WiFi screen's status panel: State (WifiLink::stateText), the SSID the station uses
+// ("" for none) and the IP while connected ("" otherwise). Never a password.
+struct WifiPanel {
+    char state[24];
+    char ssid[kWifiSsidMax + 1];
+    char ip[16];
+    bool operator==(const WifiPanel& o) const
+    {
+        return strcmp(state, o.state) == 0 && strcmp(ssid, o.ssid) == 0 && strcmp(ip, o.ip) == 0;
+    }
 };
