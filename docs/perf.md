@@ -572,6 +572,45 @@ exactly this change on 6610c77, VGA_STATS, Network Off):
 
 No measurable cost: the ROM's hot bytes stay in the PSRAM cache. Network Off is measured.
 
+## DriveWire (Task 44)
+
+The Becker port (`src/emu/becker.h`, MAME `coco_dwsock.cpp`) is two SPSC rings in the machine
+(internal RAM): rx 2 KB server -> CoCo, tx 512 B CoCo -> server. A `$FF41`/`$FF42` access with
+the port on costs core 1 one flash call and two atomic loads (link state, the other side's
+index); nothing runs per instruction or per line. `dw_client.cpp` is a task on core 0
+(priority 1, 3 KB stack): DNS/connect (3 s timeout, `TCP_NODELAY`), then a loop that sends what
+the CoCo wrote, reads only what the rx ring can take (the rest waits in lwIP: TCP flow
+control) and waits in `select()` for the socket with a 1 ms timeout. So a reply goes into the
+ring as soon as lwIP has it, and a request leaves within about 1 ms of the CoCo writing it.
+Core 1 sends no notification: polling keeps FreeRTOS calls and new IRAM code off it.
+
+**Latency.** Core 1 runs a frame of CoCo time in a burst (about 9.4 ms of the 16.7 ms period at
+0.89 MHz, above) and then sleeps. The CoCo sees a reply only while it runs, so a request and
+its reply that do not fit in what is left of the burst wait for the next frame: a round trip
+is about one frame at worst, a few ms (the LAN and the 1 ms poll) at best. HDB-DOS reads a
+sector in two exchanges (`OP_READEX` + 256 bytes, then the checksum + 1 byte), so expect one to
+two frames a sector: about **7.5 to 15 KB/s** (expected, not yet measured on the board).
+`dw: ... maxReplyMs=` is the longest time from server bytes into the ring to the CoCo having
+read them all (TTGO's `dw_client_max_reply_ms`); more than one frame means a stall on the
+emulator's side, not the network's.
+
+Serial: `ROMs loaded: coco3.rom, cartridge hdbdw3bc3.rom, Becker port on`, the presence of both
+HDB-DOS files, then `dw: Waiting for WiFi`, `dw: Connecting host:port`, `dw: Connected
+host:port`, `dw: Failed (errno), retry in N s`, each with a counters line (`to server`, `from
+server`, `coco read/wrote`, `txDropped`, `underruns`, `connects`, `maxReplyMs`, `slow` for
+replies over 400 ms); with VGA_STATS the counters line comes every second, with the task's
+`stackFree`.
+
+| Build (Task 44) | `.iram0.text` | IRAM free | `.dram0.data` | `.dram0.bss` | static DRAM left |
+|---|---|---|---|---|---|
+| plain | 127743 | 2300 | 26772 | 56616 | 41184 |
+| VGA_STATS | 128283 | 1760 | 26884 | 58760 | 38928 |
+
+IRAM +196: `readScs`/`writeScs` +43 and +33 (the enabled check and the call), `atoi` (lwIP
+sockets' `netif_find`) and `strstr` (lwIP's DNS), both libc that this build keeps in IRAM.
+Static DRAM about -5.1 KB in both layouts: the rings (2.5 KB), the client's socket buffers
+(1 KB), lwIP's socket and DNS state.
+
 ## IRAM for WiFi (Task 41)
 
 Linking WiFi (`esp_wifi_init`/`esp_wifi_start`) adds about 16.1 KB to `.iram0.text`, almost

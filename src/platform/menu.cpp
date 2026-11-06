@@ -225,6 +225,7 @@ bool pollWifiState()
     wifiStatusText(wifi, sizeof wifi);
     WifiPanel panel;
     wifiPanel(&panel);
+    dwStatusText(panel.dw, sizeof panel.dw);
     const bool row = s_model.setWifi(wifi);
     return s_model.setWifiPanel(panel) || row;
 }

@@ -5,6 +5,7 @@
 #pragma once
 #include <cstdint>
 #include "emu/audio_ring.h"
+#include "emu/becker.h"
 #include "emu/config.h"
 #include "emu/cpu6809.h"
 #include "emu/gime.h"
@@ -56,6 +57,11 @@ public:
     // The two virtual hard disks at $FF80-$FF86 (MAME coco3: always fitted), or null
     // for none, when $FF80-$FF86 float. Before reset().
     void attachVhd(Vhd* v);
+    // The Becker port at $FF41/$FF42 (emu/becker.h, MAME coco.cpp ff40_read/ff40_write):
+    // on, those two take the place of the cartridge's (FDC latch mirror) there; off,
+    // nothing changes. A machine setting, made once before the emulation task starts.
+    void setBeckerEnabled(bool on) { beckerOn_ = on; }
+    bool beckerEnabled() const { return beckerOn_; }
     EMU_HOT void runFrame();
 
     EMU_HOT uint8_t read(uint16_t a) { return a < 0xFE00 ? mem.read(a) : readHigh(a); }
@@ -91,6 +97,8 @@ private:
     EMU_HOT uint8_t readScs(uint16_t a);
     EMU_HOT void writeScs(uint16_t a, uint8_t v);
     EMU_HOT void syncFdcLines();
+    uint8_t beckerRead(unsigned off);   // $FF41/$FF42 with the Becker port on, in flash
+    void beckerWrite(unsigned off, uint8_t v);
     uint8_t readOther(uint16_t a);      // $FF30-$FF3F, $FF60-$FF8F: the VHD or floating
     void writeOther(uint16_t a, uint8_t v);
     int holdLine(int budget);           // a line with the CPU held: clear, VHD
@@ -131,11 +139,17 @@ private:
     uint8_t hold_ = 0;                  // kHold*: the CPU doesn't run while any is set
     uint32_t clearPos_ = 0, clearEnd_ = 0;  // bytes of RAM, the spread clear's progress
     Vhd*    vhd_ = nullptr;
+    bool    beckerOn_ = false;
 #ifdef GIME_TRACE
     uint16_t traceLine_ = 0;            // line of the frame the CPU is running
     void traceWrite(uint16_t a, uint8_t v);
     void traceFrame();
 #endif
+
+public:
+    // Its rings are shared with core 0's DriveWire client. Last, so its 2.5 KB don't push
+    // the other members' offsets past the short load/store forms in the IRAM code.
+    Becker becker;
 };
 
 // The interpreter's IRAM entry points (see the notes in cpu6809.h).

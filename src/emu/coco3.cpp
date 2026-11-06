@@ -102,6 +102,7 @@ void Coco3::reset(bool hard, ClearMode clear)
     fdcNmi_ = fdcHalt_ = false;
     cpu.setHalt(false);
     if (vhd_) vhd_->reset();            // a command in flight lets go of the CPU
+    if (beckerOn_) becker.coreReset();  // a half-done DriveWire exchange is dropped
     hold_ &= uint8_t(~kHoldVhd);
 
     syncIrqLines();
@@ -213,11 +214,13 @@ void Coco3::onPia1Cb2(void* self, bool level)
 
 // $FF40-$FF5F: MAME coco3_m.cpp ff40_read, cococart.cpp scs_read, coco_fdc.cpp
 // scs_read. FF90 bit 2 gates the range. Only 8-11 read as anything but 0.
+// MAME coco.cpp ff40_read: offsets 1-2 to the Becker port when it is on, before the cartridge.
 EMU_HOT uint8_t Coco3::readScs(uint16_t a)
 {
-    if (!fdc || !gime.spareChipSelect()) return 0;
+    if (!gime.spareChipSelect()) return 0;
     const unsigned off = a & 0x1F;
-    if (off < 8 || off > 11) return 0;
+    if (__builtin_expect(beckerOn_, 0) && off - 1u < 2u) return beckerRead(off);
+    if (!fdc || off < 8 || off > 11) return 0;
     const uint8_t v = fdc->read(uint8_t(off - 8));
     fdc->tick(0);
     syncFdcLines();
@@ -225,10 +228,16 @@ EMU_HOT uint8_t Coco3::readScs(uint16_t a)
 }
 
 // coco_fdc.cpp scs_write: 0-7 are all the latch, 8-11 the chip, the rest nothing.
+// ff40_write: the Becker port's two first, as for reads; $FF41 (its status) ignores writes.
 EMU_HOT void Coco3::writeScs(uint16_t a, uint8_t v)
 {
-    if (!fdc || !gime.spareChipSelect()) return;
+    if (!gime.spareChipSelect()) return;
     const unsigned off = a & 0x1F;
+    if (__builtin_expect(beckerOn_, 0) && off - 1u < 2u) {
+        beckerWrite(off, v);
+        return;
+    }
+    if (!fdc) return;
     if (off < 8) fdc->writeLatch(v);
     else if (off < 12) fdc->write(uint8_t(off - 8), v);
     else return;
@@ -310,6 +319,13 @@ void Coco3::traceFrame()
     trace.frame(uint32_t(frameCount + 1), s);
 }
 #endif
+
+// In flash, as Becker's own calls: offset 1 status, 2 data (MAME DWS_STATUS, DWS_DATA).
+uint8_t Coco3::beckerRead(unsigned off) { return off == 1 ? becker.readStatus() : becker.readData(); }
+void Coco3::beckerWrite(unsigned off, uint8_t v)
+{
+    if (off == 2) becker.writeData(v);
+}
 
 // Off the hot path, in flash: only what no chip claims gets here.
 // MAME coco.cpp ff60_read: $FF80-$FF85 (offsets 32-37) to current_vhd(), the rest

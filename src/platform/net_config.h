@@ -9,6 +9,13 @@
 //   network=off     blocks $38-$3F and the ROM buffers in internal RAM (the default), no WiFi
 //   ssid=<name>     the network to join, 1 to 32 bytes
 //   password=<key>  its WPA2 passphrase, 8 to 63 bytes; empty or no line for an open network
+//   drivewire=on    the Becker port and the DriveWire client (default off); used only with
+//                   network=on and a dw_host
+//   dw_host=<host>  the DriveWire server, an IPv4 address or a name, 1 to 63 bytes
+//   dw_port=<n>     its TCP port, 1 to 65535 (default 65504)
+//   dw_rom=standard the HDB-DOS for the Becker port in the cartridge slot on DriveWire boots
+//                   (in place of disk11.rom): standard is /coco/roms/hdbdw3bc3.rom (the
+//                   default), timeout is hdbdw3bc3t.rom, the same with a 2 s DriveWire timeout
 //
 // The key in any case, spaces around it and the = allowed, CRLF or LF. The value is all of
 // the line after the first =, blanks (space, tab) trimmed at both ends: a password may hold
@@ -219,4 +226,86 @@ inline bool netCfgSerializeWifi(const char* ssid, const char* pass, const char* 
     if (off >= n) return false;
     out[off] = 0;
     return true;
+}
+
+// --- DriveWire ---------------------------------------------------------------------------
+
+constexpr size_t kDwHostMax = 63;
+constexpr uint16_t kDwDefaultPort = 65504;
+// HDB-DOS 1.4 for the CoCo 3's Becker port, 8 KB each, in /coco/roms/ (TTGO-VGA32-COCO's
+// names). Timeout: DWRead gives up after 2 s instead of spinning for ever.
+constexpr const char* kDwRomStandard = "hdbdw3bc3.rom";
+constexpr const char* kDwRomTimeout = "hdbdw3bc3t.rom";
+inline const char* dwRomFile(bool timeout) { return timeout ? kDwRomTimeout : kDwRomStandard; }
+
+// Off: drivewire= is not on (missing, off, or another value). NoHost: on, no dw_host= or an
+// empty one. BadHost: over 63 bytes or a character no host name or IPv4 address has.
+// BadPort: dw_port= not a number in 1..65535. Only Ok, with Network On, enables the port.
+enum class DwCfg : uint8_t { Off, Ok, NoHost, BadHost, BadPort };
+
+struct NetDw {
+    char host[kDwHostMax + 1];
+    uint16_t port;
+    bool romTimeout;            // dw_rom=timeout; standard (or no line) is false
+};
+
+namespace netcfg_detail {
+
+inline bool hostChar(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-';
+}
+
+} // namespace netcfg_detail
+
+// The DriveWire keys of text (null or "": no file) into *out. *out always gets the port
+// (the default unless dw_port= is good) and the ROM variant; the host only with Ok. For
+// each key the last line counts; for drivewire= and dw_rom= the last with a known value
+// (on/off, standard/timeout, any case), as for network=.
+inline DwCfg netCfgDw(const char* text, NetDw* out)
+{
+    using namespace netcfg_detail;
+    memset(out, 0, sizeof *out);
+    out->port = kDwDefaultPort;
+    bool on = false;
+    const char *host = nullptr, *port = nullptr;
+    size_t hostLen = 0, portLen = 0;
+    while (text && *text) {
+        const char* next;
+        const size_t len = lineAt(text, &next);
+        const char* v;
+        size_t vlen;
+        if (keyLine(text, len, "drivewire", &v, &vlen)) {
+            if (vlen == 2 && startsNoCase(v, vlen, "on")) on = true;
+            else if (vlen == 3 && startsNoCase(v, vlen, "off")) on = false;
+        } else if (keyLine(text, len, "dw_host", &v, &vlen)) {
+            host = v;
+            hostLen = vlen;
+        } else if (keyLine(text, len, "dw_port", &v, &vlen)) {
+            port = v;
+            portLen = vlen;
+        } else if (keyLine(text, len, "dw_rom", &v, &vlen)) {
+            if (vlen == 8 && startsNoCase(v, vlen, "standard")) out->romTimeout = false;
+            else if (vlen == 7 && startsNoCase(v, vlen, "timeout")) out->romTimeout = true;
+        }
+        text = next;
+    }
+    bool portOk = true;
+    if (port && portLen > 0) {
+        uint32_t p = 0;
+        for (size_t i = 0; i < portLen && portOk; i++) {
+            if (port[i] < '0' || port[i] > '9' || i >= 5) portOk = false;
+            else p = p * 10 + uint32_t(port[i] - '0');
+        }
+        if (portOk && (p == 0 || p > 65535)) portOk = false;
+        if (portOk) out->port = uint16_t(p);
+    }
+    if (!on) return DwCfg::Off;
+    if (!host || hostLen == 0) return DwCfg::NoHost;
+    if (hostLen > kDwHostMax) return DwCfg::BadHost;
+    for (size_t i = 0; i < hostLen; i++)
+        if (!hostChar(host[i])) return DwCfg::BadHost;
+    if (!portOk) return DwCfg::BadPort;
+    memcpy(out->host, host, hostLen);
+    return DwCfg::Ok;
 }

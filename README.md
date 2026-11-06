@@ -18,6 +18,8 @@ rewritten in plain C++ small and fast enough for the ESP32.
   WD1793 (FD-502).
 - **Hard disks:** two virtual hard disks of `.vhd` images (MAME's `coco_vhd`), as used by
   NitrOS-9.
+- **DriveWire:** the Becker port at `$FF41/$FF42` (as MAME, XRoar and VCC have it) and a
+  DriveWire TCP client over WiFi, with HDB-DOS in the cartridge slot.
 - **Sound:** the 6-bit DAC and the 1-bit sound output, on GPIO25.
 - **Input:**
   - a PS/2 keyboard mapped to the CoCo matrix, in English (US), Spanish (Latin America),
@@ -28,7 +30,7 @@ rewritten in plain C++ small and fast enough for the ESP32.
 Software checked on the board: Disk Extended Color BASIC, OS-9 Level 2, NitrOS-9 6309
 Level 2 from a hard disk, and games. See [docs/acceptance.md](docs/acceptance.md).
 
-**Not emulated:** the cassette, serial and Becker ports, cartridge ROM packs, save states,
+**Not emulated:** the cassette and serial ports, cartridge ROM packs, save states,
 real joysticks and the hi-res joystick interface.
 
 ## Hardware
@@ -46,6 +48,8 @@ real joysticks and the hi-res joystick interface.
 ```
 /coco/roms/coco3.rom    Color BASIC 3 / Extended BASIC, 32 KB  (required)
 /coco/roms/disk11.rom   Disk BASIC 1.1, 8 KB                    (for disks)
+/coco/roms/hdbdw3bc3.rom  HDB-DOS 1.4 for the CoCo 3 Becker port, 8 KB  (for DriveWire)
+/coco/roms/hdbdw3bc3t.rom the same with a 2 s DriveWire timeout, 8 KB   (optional)
 /coco/disks/            a good place for .dsk and .vhd images; new blank disks go here
 /coco/network.cfg       the Network setting and the WiFi network (optional)
 ```
@@ -67,6 +71,45 @@ can hold `=` but cannot start or end with a space. The Network row changes only 
 the card (a save interrupted by a power cut), a save from the menu fails rather than lose
 its lines: fix the file on a PC. The password is never printed on the serial port or shown
 on the screen (except as you type it on the WiFi screen).
+
+### DriveWire
+
+The Becker port is the emulator-only DriveWire link: HDB-DOS (or NitrOS-9 built for the
+Becker port) talks through `$FF41`/`$FF42`, and the board passes the bytes over WiFi to a
+**DriveWire server on your LAN**: [pyDriveWire](https://github.com/n6il/pyDriveWire), DW4,
+lwwire or FujiNet-PC, listening on TCP port 65504. The disks are then the server's. Add to
+`network.cfg`:
+
+```
+network=on
+ssid=MyHomeNetwork
+password=my secret passphrase
+drivewire=on
+dw_host=192.168.1.20
+dw_port=65504
+dw_rom=standard
+```
+
+- `drivewire=on|off` (default off). The port is on only when this boot has `network=on`,
+  `drivewire=on` and a `dw_host=`.
+- `dw_host=` the server's IPv4 address or name, up to 63 bytes (letters, digits, `.`, `-`).
+- `dw_port=` 1 to 65535, default 65504.
+- `dw_rom=standard|timeout` (default standard): which HDB-DOS goes in the cartridge slot.
+  `standard` is `/coco/roms/hdbdw3bc3.rom`; `timeout` is `hdbdw3bc3t.rom`, the same HDB-DOS
+  with a 2 s timeout in DWRead. Standard HDB-DOS waits for the server's reply for ever with
+  interrupts masked, so a server that goes away mid-command freezes the CoCo until a reset;
+  the timeout build gives up after 2 s and reports an I/O error instead.
+
+**DriveWire on swaps Disk BASIC for HDB-DOS**: `disk11.rom` is not loaded, so the floppy
+drives (`.dsk` through the WD1793) are not usable from BASIC; set `drivewire=off` to get them
+back. If the HDB-DOS file is missing or not 8 KB, the boot says so on the serial port and
+loads `disk11.rom` as usual. The boot's `ROMs loaded:` line names the cartridge ROM used.
+With the port on and no server reachable, `$FF41`/`$FF42` read `$5A` (as MAME with no
+socket). A CoCo reset closes the connection and opens a new one. The WiFi screen's panel
+has a `DriveWire` line: `Off`, `No host`, `Bad network.cfg`, `Waiting for WiFi`,
+`Connecting host:port`, `Connected host:port`, or `Failed (errno)` (`Failed (DNS)` when the
+name does not resolve), with retries after 1, 2, 4, 8, 16, then every 30 s. There is no menu
+for these keys yet: edit `network.cfg` on a PC.
 
 You supply the ROMs. The GIME character font is built in. The F3 menu can browse the
 whole card, so images can sit in any folder.
@@ -94,7 +137,7 @@ kept in `/coco/keyboard.cfg` on the card. Setup > Network (Off/On) is kept in
 not yet in use; restart the board to apply it). With Network On the WiFi row under it shows
 the station's state (`Off`, `No SSID`, `Connecting`, the IP, `Failed (201)` with the reason
 code, `Failed (retry)`, `Disconnected`, or `Not started` if WiFi could not be brought up).
-Enter on it opens the WiFi screen: a status panel (state, SSID, IP) and Config WiFi (scan, pick
+Enter on it opens the WiFi screen: a status panel (state, SSID, IP, DriveWire) and Config WiFi (scan, pick
 a network, type its password; `Other network...` asks for the name first; R rescans), Connect
 (the saved network), Stop / Disconnect (until Connect or the next boot) and Forget Credentials
 (asks first). A picked network is saved to `network.cfg`; if that fails it is joined anyway

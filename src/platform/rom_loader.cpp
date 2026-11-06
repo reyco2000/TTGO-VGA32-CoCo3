@@ -2,6 +2,7 @@
 // copyright-holders:reyco
 #include <Arduino.h>
 #include <cstdio>
+#include <sys/stat.h>
 #include "esp_heap_caps.h"
 #include "fabgl.h"
 #include "platform/platform.h"
@@ -48,6 +49,18 @@ RomError loadOne(const char* name, size_t size, uint8_t** out)
     return RomError::Ok;
 }
 
+const char* s_cartLoaded = "";       // this boot's cartridge ROM, set once by loadRoms
+
+const char* romErrorText(RomError e)
+{
+    switch (e) {
+    case RomError::Missing: return "missing";
+    case RomError::BadSize: return "not 8192 bytes";
+    case RomError::NoMemory: return "no memory";
+    default: return "error";
+    }
+}
+
 } // namespace
 
 bool sdMount()
@@ -58,10 +71,31 @@ bool sdMount()
     return mounted;
 }
 
-RomError loadRoms(RomSet& roms, const char** failedName, size_t* expected)
+long romFileSize(const char* name)
 {
-    roms = RomSet{nullptr, nullptr};
+    if (!sdMount()) return -1;
+    char path[64];
+    snprintf(path, sizeof path, "%s%s%s", kSdMountPath, kRomDir, name);
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return -1;
+    return long(st.st_size);
+}
+
+bool dwRomPresent(bool timeout) { return romFileSize(dwRomFile(timeout)) == long(kDiskRomSize); }
+
+const char* cartRomLoaded() { return s_cartLoaded; }
+
+RomError loadRoms(RomSet& roms, const char** failedName, size_t* expected, const char* cartRom)
+{
+    roms = RomSet{nullptr, nullptr, ""};
     if (!sdMount()) return RomError::NoCard;
+
+    // The DriveWire boot's HDB-DOS first; anything wrong with it is a line and Disk BASIC.
+    if (cartRom) {
+        const RomError e = loadOne(cartRom, kDiskRomSize, &roms.disk);
+        if (e == RomError::Ok) roms.cartName = cartRom;
+        else Serial.printf("rom: %s%s %s, using disk11.rom (Disk BASIC)\n", kRomDir, cartRom, romErrorText(e));
+    }
 
     static const struct { const char* name; size_t size; } kFiles[] = {
         {"coco3.rom", kCoco3RomSize},
@@ -69,6 +103,7 @@ RomError loadRoms(RomSet& roms, const char** failedName, size_t* expected)
     };
     uint8_t** const slots[] = {&roms.coco3, &roms.disk};
     for (size_t i = 0; i < 2; i++) {
+        if (i == 1 && roms.disk) break;
         const RomError e = loadOne(kFiles[i].name, kFiles[i].size, slots[i]);
         if (e != RomError::Ok) {
             freeRoms(roms);
@@ -76,7 +111,9 @@ RomError loadRoms(RomSet& roms, const char** failedName, size_t* expected)
             *expected = kFiles[i].size;
             return e;
         }
+        if (i == 1) roms.cartName = kFiles[i].name;
     }
+    s_cartLoaded = roms.cartName;
     return RomError::Ok;
 }
 
@@ -84,7 +121,7 @@ void freeRoms(RomSet& roms)
 {
     heap_caps_free(roms.coco3);
     heap_caps_free(roms.disk);
-    roms = RomSet{nullptr, nullptr};
+    roms = RomSet{nullptr, nullptr, ""};
 }
 
 void fatalHalt(const char* msg)

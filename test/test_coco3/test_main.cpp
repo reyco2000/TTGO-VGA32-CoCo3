@@ -52,6 +52,8 @@ void setUp()
     put(0x0000, {0x20, 0xFE});                  // BRA *
     put(0x7FFE, {0x80, 0x00});
     g_m.fdc = nullptr;
+    g_m.setBeckerEnabled(false);
+    g_m.becker.setLinkUp(false);
     g_m.keys.clear();
     g_m.joy.buttons = 0;
     for (int i = 0; i < 4; i++) g_m.joy.axis[i] = 0;
@@ -598,6 +600,146 @@ void test_scs_decode()
         TEST_ASSERT_EQUAL_HEX8(0, g_m.read(a));
     }
     TEST_ASSERT_EQUAL_HEX8(0x12, r.wd.read(1));
+}
+
+// MAME coco.cpp ff40_read/ff40_write: with the Becker port on, $FF41/$FF42 are its own
+// (before the cartridge), the rest of $FF40-$FF5F is the FDC's as before; FF90 bit 2 gates
+// all of it (coco3_m.cpp). Off, $FF41/$FF42 are the DSKREG mirror they were.
+void test_becker_decode_on_and_off()
+{
+    FdcRig r;
+    g_m.write(0xFF90, 0x04);
+    // Off: the latch mirror.
+    g_m.write(0xFF41, 0x09);
+    TEST_ASSERT_EQUAL_HEX8(0x09, r.wd.latch());
+    g_m.write(0xFF42, 0x0A);
+    TEST_ASSERT_EQUAL_HEX8(0x0A, r.wd.latch());
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF41));
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF42));
+
+    g_m.setBeckerEnabled(true);
+    // On, link down: MAME's no socket, $5A, and the latch no longer sees those two.
+    TEST_ASSERT_EQUAL_HEX8(0x5A, g_m.read(0xFF41));
+    TEST_ASSERT_EQUAL_HEX8(0x5A, g_m.read(0xFF42));
+    g_m.write(0xFF41, 0x01);
+    g_m.write(0xFF42, 0x02);
+    TEST_ASSERT_EQUAL_HEX8(0x0A, r.wd.latch());
+    TEST_ASSERT_FALSE(g_m.becker.txPending());
+
+    g_m.becker.setLinkUp(true);
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF41));
+    const uint8_t reply[] = {0xC3, 0x00, 0x7F};
+    TEST_ASSERT_EQUAL_UINT(3, g_m.becker.rxPush(reply, 3));
+    TEST_ASSERT_EQUAL_HEX8(0x02, g_m.read(0xFF41));
+    TEST_ASSERT_EQUAL_HEX8(0xC3, g_m.read(0xFF42));
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF42));
+    TEST_ASSERT_EQUAL_HEX8(0x02, g_m.read(0xFF41));
+    TEST_ASSERT_EQUAL_HEX8(0x7F, g_m.read(0xFF42));
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF41));
+    g_m.write(0xFF42, 0xD2);
+    g_m.write(0xFF41, 0x55);                    // the status register takes no writes
+    uint8_t got[4];
+    TEST_ASSERT_EQUAL_UINT(1, g_m.becker.txPop(got, sizeof got));
+    TEST_ASSERT_EQUAL_HEX8(0xD2, got[0]);
+    TEST_ASSERT_EQUAL_HEX8(0x0A, r.wd.latch());
+
+    // $FF40 and $FF43 still the latch, $FF48-$FF4B still the chip.
+    g_m.write(0xFF40, 0x08);
+    TEST_ASSERT_EQUAL_HEX8(0x08, r.wd.latch());
+    g_m.write(0xFF43, 0x0B);
+    TEST_ASSERT_EQUAL_HEX8(0x0B, r.wd.latch());
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF40));
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF43));
+    g_m.write(0xFF4B, 0x34);
+    TEST_ASSERT_EQUAL_HEX8(0x34, g_m.read(0xFF4B));
+    // No mirrors: $FF61/$FF62 and $FF51/$FF52 are not the port.
+    g_m.becker.rxPush(reply, 1);
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF51));
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF52));
+    TEST_ASSERT_EQUAL_HEX8(0x02, g_m.read(0xFF41));
+
+    // FF90 bit 2 off: nothing at all, the byte stays.
+    g_m.write(0xFF90, 0x00);
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF41));
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF42));
+    g_m.write(0xFF42, 0x99);
+    TEST_ASSERT_FALSE(g_m.becker.txPending());
+    g_m.write(0xFF90, 0x04);
+    TEST_ASSERT_EQUAL_HEX8(0xC3, g_m.read(0xFF42));
+}
+
+// The port needs no cartridge: an empty slot (fdc null) still has it.
+void test_becker_without_a_disk_controller()
+{
+    g_m.setBeckerEnabled(true);
+    g_m.becker.setLinkUp(true);
+    g_m.write(0xFF90, 0x04);
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF41));
+    g_m.write(0xFF42, 0x41);
+    TEST_ASSERT_TRUE(g_m.becker.txPending());
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF48));
+}
+
+// A CoCo reset drops what the CoCo had not read and asks core 0 to start a new session.
+void test_becker_reset_drops_a_half_done_exchange()
+{
+    g_m.setBeckerEnabled(true);
+    g_m.becker.setLinkUp(true);
+    g_m.becker.clearReset();
+    g_m.write(0xFF90, 0x04);
+    const uint8_t reply[] = {1, 2, 3};
+    g_m.becker.rxPush(reply, 3);
+    TEST_ASSERT_EQUAL_HEX8(1, g_m.read(0xFF42));
+    g_m.reset(false);
+    TEST_ASSERT_TRUE(g_m.becker.resetRequested());
+    g_m.write(0xFF90, 0x04);
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF41));
+    TEST_ASSERT_EQUAL_UINT(0, g_m.becker.rxPending());
+    g_m.becker.clearReset();
+    g_m.reset(true);
+    TEST_ASSERT_TRUE(g_m.becker.resetRequested());
+    // Off, a reset leaves the port alone.
+    g_m.becker.clearReset();
+    g_m.setBeckerEnabled(false);
+    g_m.reset(false);
+    TEST_ASSERT_FALSE(g_m.becker.resetRequested());
+}
+
+// A CoCo program in the HDB-DOS DWRead/DWWrite style: send three bytes, wait on the status
+// for each byte of the reply.
+void test_becker_from_a_6809_program()
+{
+    put(0x0000, {
+        0x86, 0x04, 0xB7, 0xFF, 0x90,   // LDA #4, STA $FF90 (SCS on; also the ROM map)
+        0x8E, 0x01, 0x00,               // LDX #$0100
+        0x86, 0xD2, 0xB7, 0xFF, 0x42,   // LDA #$D2, STA $FF42
+        0x86, 0x00, 0xB7, 0xFF, 0x42,   // LDA #0, STA $FF42
+        0x86, 0x05, 0xB7, 0xFF, 0x42,   // LDA #5, STA $FF42
+        0xC6, 0x02,                     // LDB #2
+        0xB6, 0xFF, 0x41,               // loop: LDA $FF41
+        0x85, 0x02,                     // BITA #2
+        0x27, 0xF9,                     // BEQ loop
+        0xB6, 0xFF, 0x42,               // LDA $FF42
+        0xA7, 0x80,                     // STA ,X+
+        0x5A,                           // DECB
+        0x26, 0xF1,                     // BNE loop
+        0x20, 0xFE,                     // BRA *
+    });
+    g_m.setBeckerEnabled(true);
+    g_m.becker.setLinkUp(true);
+    bootTiny();
+    g_m.runFrame();
+    uint8_t got[8];
+    TEST_ASSERT_EQUAL_UINT(3, g_m.becker.txPop(got, sizeof got));
+    TEST_ASSERT_EQUAL_HEX8(0xD2, got[0]);
+    TEST_ASSERT_EQUAL_HEX8(0x00, got[1]);
+    TEST_ASSERT_EQUAL_HEX8(0x05, got[2]);
+    const uint8_t reply[] = {0xAB, 0xCD};
+    g_m.becker.rxPush(reply, 2);
+    g_m.runFrame();
+    TEST_ASSERT_EQUAL_HEX8(0xAB, g_m.read(0x0100));
+    TEST_ASSERT_EQUAL_HEX8(0xCD, g_m.read(0x0101));
+    TEST_ASSERT_EQUAL_UINT(0, g_m.becker.underruns());
 }
 
 // What disk11.rom $D83x does: command, wait for DRQ, then HALT and NMI do the rest.
@@ -1481,6 +1623,10 @@ int main(int, char**)
     RUN_TEST(test_boot_to_ok);
     RUN_TEST(test_boot_type_print);
     RUN_TEST(test_scs_decode);
+    RUN_TEST(test_becker_decode_on_and_off);
+    RUN_TEST(test_becker_without_a_disk_controller);
+    RUN_TEST(test_becker_reset_drops_a_half_done_exchange);
+    RUN_TEST(test_becker_from_a_6809_program);
     RUN_TEST(test_fdc_read_loop_last_byte_stored_nmi_ends_it);
     RUN_TEST(test_fdc_cpu_held_while_port_pending);
     RUN_TEST(test_fdc_nmi_edge_only_once);

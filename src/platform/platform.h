@@ -9,6 +9,7 @@
 #include "emu/coco3.h"
 #include "emu/keymap.h"
 #include "emu/palette.h"
+#include "platform/dw_logic.h"
 #include "platform/input_logic.h"
 #include "platform/menu_logic.h"
 #include "platform/net_config.h"
@@ -179,7 +180,9 @@ bool sdConfigWrite(const char* name, const char* text);
 // caller wipes *wifi once wifiBegin has it. Save from the menu (inputTask): false on any
 // failure, and then the saved value stays as it was; a file there that can't be read (over
 // kNetCfgMax, say) is a failure too, not replaced. Blocks that task on the card.
-bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg);
+// *dw and *dwCfg get the DriveWire keys (netCfgDw; Off without a file) and a line on Serial
+// when drivewire=on.
+bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg, NetDw* dw, DwCfg* dwCfg);
 bool networkConfigSave(bool on);
 // The WiFi screen's save: ssid= and password= replaced (ssid null or "": both removed, for
 // Forget), every other line kept. False on any failure, with why a short reason for the
@@ -231,12 +234,37 @@ void wifiDisconnect();
 // are cleared too.
 void wifiForgetDriver();
 
+// --- dw_client.cpp ----------------------------------------------------------
+// The DriveWire client for the Becker port (emu/becker.h), a low-priority task on core 0.
+// dwBegin: once, from sysTask, after wifiBegin and before emuTask. With the port enabled
+// (network, and cfg Ok) it starts the task, which waits for WiFi, connects to dw.host:port
+// over TCP, moves bytes between the socket and the machine's rings, and reconnects with a
+// backoff of 1..30 s; else it only records why it is off. A CoCo reset closes the connection
+// and opens a new one at once. dwTick: sysTask, once a second: logs the changes (and in
+// VGA_STATS builds the counters every second). The rest from any task on core 0.
+void dwBegin(bool network, DwCfg cfg, const NetDw& dw);
+void dwTick();
+bool dwEnabled();                           // the Becker port is on this boot
+DwState dwState();
+void dwStatusText(char* out, size_t n);     // the WiFi panel's DriveWire line (DwLink::text)
+struct DwStats {
+    uint32_t toServer, fromServer;          // bytes over TCP since boot
+    uint32_t cocoRead, cocoWrote;           // bytes through $FF42 since boot (Becker counters)
+    uint32_t txDropped, underruns;          // Becker: a full tx ring, a data read with nothing there
+    uint32_t connects, maxReplyMs;          // connections made; longest server bytes -> all read by the CoCo
+};
+void dwStats(DwStats* out);
+// What network.cfg had at boot for Setup's DriveWire screen (Task 44b): host ("" if none),
+// port and the ROM variant (dw_rom=timeout).
+const NetDw& dwConfig();
+
 // --- rom_loader.cpp ---------------------------------------------------------
 constexpr const char* kSdMountPath = "/sdcard";     // FAT volume, for stdio paths
 constexpr const char* kRomDir = "/coco/roms/";      // relative to the volume
 constexpr const char* kDiskDir = "/coco/disks/";    // relative to the volume: new blank disks
 
-struct RomSet { uint8_t* coco3; uint8_t* disk; };
+// cartName: the file in the cartridge slot (disk11.rom, or the DriveWire HDB-DOS).
+struct RomSet { uint8_t* coco3; uint8_t* disk; const char* cartName; };
 enum class RomError { Ok, NoCard, Missing, BadSize, NoMemory };
 
 // Mounts the card through FabGL on this board's pins. Call from core 0: the SPI
@@ -245,7 +273,15 @@ enum class RomError { Ok, NoCard, Missing, BadSize, NoMemory };
 bool sdMount();
 // On failure *failedName and *expected describe the file (not for NoCard) and
 // roms holds nothing. On success release the buffers with freeRoms().
-RomError loadRoms(RomSet&, const char** failedName, size_t* expected);
+// cartRom: the DriveWire boot's HDB-DOS (dwRomFile), null for Disk BASIC. If it is missing,
+// not 8 KB or doesn't fit in memory, a line on Serial and disk11.rom, never an error.
+RomError loadRoms(RomSet&, const char** failedName, size_t* expected, const char* cartRom = nullptr);
+// The cartridge ROM loaded this boot ("" before loadRoms succeeds).
+const char* cartRomLoaded();
+// From core 0, any time: the size of /coco/roms/<name> (-1 if no card or no such file), and
+// whether the HDB-DOS variant (dwRomFile) is there at 8 KB.
+long romFileSize(const char* name);
+bool dwRomPresent(bool timeout);
 void freeRoms(RomSet&);
 // Shows msg on VGA and on Serial and never returns. Only safe before emuTask and
 // before VGA output start: it brings up FabGL's text controller, which takes the

@@ -15,6 +15,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "platform/dw_logic.h"
 #include "platform/menu_logic.h"
 #include "platform/net_config.h"
 #include "platform/wifi_logic.h"
@@ -2531,6 +2532,172 @@ void test_network_cfg_save_keeps_the_wifi_keys()
     TEST_ASSERT_TRUE(big.size() < kNetCfgMax / 4);
 }
 
+// --- DriveWire (Task 44) ----------------------------------------------------------------
+
+void test_network_cfg_drivewire_keys()
+{
+    NetDw d;
+    TEST_ASSERT_TRUE(netCfgDw(nullptr, &d) == DwCfg::Off);
+    TEST_ASSERT_EQUAL_UINT(65504, d.port);
+    TEST_ASSERT_FALSE(d.romTimeout);
+    TEST_ASSERT_TRUE(netCfgDw("network=on\ndw_host=10.0.0.2\n", &d) == DwCfg::Off);    // drivewire= missing
+    TEST_ASSERT_EQUAL_STRING("", d.host);
+    TEST_ASSERT_TRUE(netCfgDw("drivewire=on\n", &d) == DwCfg::NoHost);
+    TEST_ASSERT_TRUE(netCfgDw("drivewire=on\ndw_host=\n", &d) == DwCfg::NoHost);
+    // Keys in any case, blanks, CRLF; the defaults.
+    TEST_ASSERT_TRUE(netCfgDw("network=on\r\n DriveWire = ON \r\nDW_HOST=\t192.168.1.20 \r\n", &d) == DwCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("192.168.1.20", d.host);
+    TEST_ASSERT_EQUAL_UINT(65504, d.port);
+    TEST_ASSERT_TRUE(netCfgDw("drivewire=on\ndw_host=pc-1.local\ndw_port=6800\n", &d) == DwCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("pc-1.local", d.host);
+    TEST_ASSERT_EQUAL_UINT(6800, d.port);
+    TEST_ASSERT_TRUE(netCfgDw("drivewire=on\ndw_host=h\ndw_port=1\n", &d) == DwCfg::Ok);
+    TEST_ASSERT_EQUAL_UINT(1, d.port);
+    TEST_ASSERT_TRUE(netCfgDw("drivewire=on\ndw_host=h\ndw_port=65535\n", &d) == DwCfg::Ok);
+    TEST_ASSERT_EQUAL_UINT(65535, d.port);
+    TEST_ASSERT_TRUE(netCfgDw("drivewire=on\ndw_host=h\ndw_port=\n", &d) == DwCfg::Ok);      // empty: default
+    TEST_ASSERT_EQUAL_UINT(65504, d.port);
+    for (const char* bad : {"0", "65536", "123456", "65a", "-1", "80 80"}) {
+        const std::string t = std::string("drivewire=on\ndw_host=h\ndw_port=") + bad + "\n";
+        TEST_ASSERT_TRUE_MESSAGE(netCfgDw(t.c_str(), &d) == DwCfg::BadPort, bad);
+        TEST_ASSERT_EQUAL_UINT(65504, d.port);
+        TEST_ASSERT_EQUAL_STRING("", d.host);
+    }
+    // The host: 63 bytes at most, letters, digits, '.' and '-' only.
+    const std::string h63(63, 'h');
+    TEST_ASSERT_TRUE(netCfgDw(("drivewire=on\ndw_host=" + h63).c_str(), &d) == DwCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING(h63.c_str(), d.host);
+    TEST_ASSERT_TRUE(netCfgDw(("drivewire=on\ndw_host=" + h63 + "h").c_str(), &d) == DwCfg::BadHost);
+    for (const char* bad : {"my pc", "a/b", "h:65504", "x_y", "\xC3\xA9"}) {
+        const std::string t = std::string("drivewire=on\ndw_host=") + bad + "\n";
+        TEST_ASSERT_TRUE_MESSAGE(netCfgDw(t.c_str(), &d) == DwCfg::BadHost, bad);
+    }
+    // Last line counts; drivewire= and dw_rom= skip values they don't know.
+    TEST_ASSERT_TRUE(netCfgDw("drivewire=on\ndw_host=a\ndw_host=b\ndrivewire=maybe\n", &d) == DwCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("b", d.host);
+    TEST_ASSERT_TRUE(netCfgDw("drivewire=on\ndw_host=a\ndrivewire=off\n", &d) == DwCfg::Off);
+    TEST_ASSERT_TRUE(netCfgDw("dw_hosts=a\ndrivewire=on\n", &d) == DwCfg::NoHost);
+}
+
+void test_network_cfg_dw_rom_variant()
+{
+    NetDw d;
+    netCfgDw("drivewire=on\ndw_host=h\n", &d);
+    TEST_ASSERT_FALSE(d.romTimeout);
+    netCfgDw("dw_rom=timeout\n", &d);
+    TEST_ASSERT_TRUE(d.romTimeout);
+    netCfgDw("dw_rom = TimeOut \r\n", &d);
+    TEST_ASSERT_TRUE(d.romTimeout);
+    netCfgDw("dw_rom=timeout\ndw_rom=standard\n", &d);
+    TEST_ASSERT_FALSE(d.romTimeout);
+    // No file names, paths or anything else: skipped, so the last known value counts.
+    for (const char* bad : {"hdbdw3bc3t.rom", "../timeout", "/coco/roms/x.rom", "timeouts", "", "t"}) {
+        const std::string t = std::string("dw_rom=timeout\ndw_rom=") + bad + "\n";
+        netCfgDw(t.c_str(), &d);
+        TEST_ASSERT_TRUE_MESSAGE(d.romTimeout, bad);
+    }
+    TEST_ASSERT_EQUAL_STRING("hdbdw3bc3.rom", dwRomFile(false));
+    TEST_ASSERT_EQUAL_STRING("hdbdw3bc3t.rom", dwRomFile(true));
+    // The WiFi and network= readers don't see the DriveWire lines, and the reverse.
+    NetWifi w;
+    TEST_ASSERT_TRUE(netCfgWifi("drivewire=on\ndw_host=ssid\n", &w) == WifiCfg::None);
+    TEST_ASSERT_FALSE(netCfgParse("drivewire=on\n"));
+    TEST_ASSERT_TRUE(netCfgDw("network=on\nssid=x\n", &d) == DwCfg::Off);
+}
+
+void test_network_cfg_saves_keep_the_drivewire_keys()
+{
+    const char* old = "network=off\r\ndrivewire=on\r\ndw_host=10.0.0.9\r\ndw_port=65500\r\ndw_rom=timeout\r\nssid=Home\r\n";
+    char out[kNetCfgMax + kNetCfgWifiSlack];
+    NetDw d;
+    TEST_ASSERT_TRUE(netCfgSerialize(true, old, out, sizeof out));
+    TEST_ASSERT_TRUE(netCfgParse(out));
+    TEST_ASSERT_TRUE(netCfgDw(out, &d) == DwCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("10.0.0.9", d.host);
+    TEST_ASSERT_EQUAL_UINT(65500, d.port);
+    TEST_ASSERT_TRUE(d.romTimeout);
+    TEST_ASSERT_TRUE(netCfgSerializeWifi("Other", "password1", old, out, sizeof out));
+    TEST_ASSERT_TRUE(netCfgDw(out, &d) == DwCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("10.0.0.9", d.host);
+    TEST_ASSERT_TRUE(d.romTimeout);
+    // The longest file still has room under kNetCfgMax.
+    const std::string big = "network=on\nssid=" + std::string(kWifiSsidMax, 's') + "\npassword=" +
+                            std::string(kWifiPassMax, 'p') + "\ndrivewire=off\ndw_host=" + std::string(kDwHostMax, 'h') +
+                            "\ndw_port=65504\ndw_rom=standard\n";
+    TEST_ASSERT_TRUE(big.size() < kNetCfgMax / 2);
+}
+
+static std::string dwText(const DwLink& l)
+{
+    char t[80];
+    l.text(t, sizeof t);
+    return t;
+}
+
+void test_dw_link_states_and_texts()
+{
+    DwLink l;
+    TEST_ASSERT_EQUAL_STRING("Off", dwText(l).c_str());
+    l.configure(false, DwCfg::Ok, "10.0.0.2", 65504);
+    TEST_ASSERT_TRUE(l.state() == DwState::Off);
+    TEST_ASSERT_FALSE(l.enabled());
+    l.configure(true, DwCfg::Off, "", 65504);
+    TEST_ASSERT_EQUAL_STRING("Off", dwText(l).c_str());
+    l.configure(true, DwCfg::NoHost, "", 65504);
+    TEST_ASSERT_EQUAL_STRING("No host", dwText(l).c_str());
+    TEST_ASSERT_FALSE(l.enabled());
+    l.configure(true, DwCfg::BadPort, "", 65504);
+    TEST_ASSERT_EQUAL_STRING("Bad network.cfg", dwText(l).c_str());
+    l.configure(true, DwCfg::BadHost, "", 65504);
+    TEST_ASSERT_EQUAL_STRING("Bad network.cfg", dwText(l).c_str());
+    l.configure(true, DwCfg::Ok, "10.0.0.2", 65504);
+    TEST_ASSERT_TRUE(l.enabled());
+    TEST_ASSERT_EQUAL_STRING("Waiting for WiFi", dwText(l).c_str());
+    l.connecting();
+    TEST_ASSERT_EQUAL_STRING("Connecting 10.0.0.2:65504", dwText(l).c_str());
+    l.connected();
+    TEST_ASSERT_EQUAL_STRING("Connected 10.0.0.2:65504", dwText(l).c_str());
+    TEST_ASSERT_EQUAL_UINT(1, l.connects());
+    l.failed(113, 0);
+    TEST_ASSERT_EQUAL_STRING("Failed (113)", dwText(l).c_str());
+    l.failed(0, 0);
+    TEST_ASSERT_EQUAL_STRING("Failed (DNS)", dwText(l).c_str());
+    l.resetDrop();
+    TEST_ASSERT_TRUE(l.state() == DwState::Connecting);
+    l.waitWifi();
+    TEST_ASSERT_TRUE(l.state() == DwState::WaitWifi);
+    const uint32_t c = l.changes();
+    l.waitWifi();                           // no change, nothing to log
+    TEST_ASSERT_EQUAL_UINT(c, l.changes());
+    // A long host is cut to the panel's 63 characters, never past the buffer.
+    l.configure(true, DwCfg::Ok, std::string(63, 'h').c_str(), 65504);
+    l.connected();
+    WifiPanel p{};
+    l.text(p.dw, sizeof p.dw);
+    TEST_ASSERT_EQUAL_UINT(63, strlen(p.dw));
+}
+
+void test_dw_link_backoff()
+{
+    DwLink l;
+    l.configure(true, DwCfg::Ok, "h", 1);
+    const uint32_t t0 = 0xFFFFF000u;        // wraps on the way
+    uint32_t t = t0;
+    for (uint32_t want : {1000u, 2000u, 4000u, 8000u, 16000u, 30000u, 30000u}) {
+        l.connecting();
+        l.failed(104, t);
+        TEST_ASSERT_EQUAL_UINT(want, l.lastRetryDelayMs());
+        TEST_ASSERT_FALSE(l.retryDue(t + want - 1));
+        TEST_ASSERT_TRUE(l.retryDue(t + want));
+        t += want;
+    }
+    l.connecting();
+    l.connected();
+    l.failed(104, t);
+    TEST_ASSERT_EQUAL_UINT(1000, l.lastRetryDelayMs());
+    TEST_ASSERT_FALSE(DwLink().retryDue(t));    // not Failed: nothing due
+}
+
 static const uint8_t kIp[4] = {192, 168, 1, 50};
 
 static std::string wifiText(const WifiLink& l)
@@ -3009,6 +3176,41 @@ void test_wifi_panel_repaints_alone_and_shows_a_note()
     TEST_ASSERT_TRUE(WIFI_LIST_Y + int(WifiRow::Count) * SVW_ROW_H <= STATUS_Y - 1);
 }
 
+void test_wifi_panel_shows_the_drivewire_line()
+{
+    MenuModel m;
+    openWifiScreen(m);
+    render(m);
+    TEST_ASSERT_TRUE(shown("DriveWire"));
+    const Text* off = find("Off");
+    TEST_ASSERT_NOT_NULL(off);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    WifiPanel p = {"Connected", "Home", "10.0.0.7", "Connected 192.168.1.20:65504"};
+    TEST_ASSERT_TRUE(m.setWifiPanel(p));
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, WIFI_PANEL_Y, SVW_LIST_W, WIFI_PANEL_H}}, "panel");
+    const Text* dw = find("Connected 192.168.1.20:65504");
+    TEST_ASSERT_NOT_NULL(dw);
+    TEST_ASSERT_EQUAL_INT(find("DriveWire")->y, dw->y);
+    TEST_ASSERT_TRUE(dw->y > find("10.0.0.7")->y);
+    // Only the DriveWire text changing repaints the panel too.
+    WifiPanel q = p;
+    snprintf(q.dw, sizeof q.dw, "Failed (113)");
+    TEST_ASSERT_TRUE(m.setWifiPanel(q));
+    // A 63-character line ends inside the panel; the note goes under it.
+    memset(q.dw, 'x', 63);
+    q.dw[63] = 0;
+    m.setWifiPanel(q);
+    m.setWifiNote("Not saved: cannot write the card");
+    renderChanges(m);
+    const Text* longest = find(q.dw);
+    TEST_ASSERT_NOT_NULL(longest);
+    TEST_ASSERT_TRUE(longest->x + 63 * 6 <= SVW_LIST_X + SVW_LIST_W - 1);
+    const Text* note = find("Not saved: cannot write the card");
+    TEST_ASSERT_TRUE(note->y >= longest->y + 9);
+    TEST_ASSERT_TRUE(note->y + 8 <= WIFI_PANEL_Y + WIFI_PANEL_H);
+}
+
 void test_every_wifi_view_paints_inside_the_box()
 {
     g_offPalette = 0;
@@ -3442,6 +3644,11 @@ int main(int, char**)
     RUN_TEST(test_wifi_row_shows_the_state_and_repaints_alone);
     RUN_TEST(test_network_cfg_wifi_keys);
     RUN_TEST(test_network_cfg_save_keeps_the_wifi_keys);
+    RUN_TEST(test_network_cfg_drivewire_keys);
+    RUN_TEST(test_network_cfg_dw_rom_variant);
+    RUN_TEST(test_network_cfg_saves_keep_the_drivewire_keys);
+    RUN_TEST(test_dw_link_states_and_texts);
+    RUN_TEST(test_dw_link_backoff);
     RUN_TEST(test_wifi_link_states_and_texts);
     RUN_TEST(test_wifi_link_backoff);
     RUN_TEST(test_wifi_link_heap_report_once_10_s_after_the_first_ip);
@@ -3456,6 +3663,7 @@ int main(int, char**)
     RUN_TEST(test_wifi_text_entry_limits_repeats_and_blanks);
     RUN_TEST(test_wifi_entry_shows_the_last_39_characters_and_a_cursor);
     RUN_TEST(test_wifi_panel_repaints_alone_and_shows_a_note);
+    RUN_TEST(test_wifi_panel_shows_the_drivewire_line);
     RUN_TEST(test_every_wifi_view_paints_inside_the_box);
     RUN_TEST(test_wifi_scan_list_merges_sorts_and_limits);
     RUN_TEST(test_network_cfg_serialize_wifi_keeps_other_lines);

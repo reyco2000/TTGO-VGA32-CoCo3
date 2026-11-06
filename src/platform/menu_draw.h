@@ -403,10 +403,12 @@ void draw_row_icon(C& tft, int icon, int x, int y, uint16_t bg, uint16_t fg)
 }
 
 // sv_wifi.cpp: the WiFi screen --------------------------------------------------
-// A white status panel under the title, then the action rows. The panel is a line taller
-// than the source's (a fourth for "Not saved: ..."), and there are four actions, not six.
+// A white status panel under the title, then the action rows. The panel is two lines taller
+// than the source's (DriveWire, and "Not saved: ..."), at a 9-pixel pitch, and there are four
+// actions, not six.
 constexpr int WIFI_PANEL_Y = SVW_BOX_Y + 31;
-constexpr int WIFI_PANEL_H = 44;
+constexpr int WIFI_PANEL_H = 48;
+constexpr int WIFI_PANEL_PITCH = 9;
 constexpr int WIFI_LIST_Y = WIFI_PANEL_Y + WIFI_PANEL_H + 3;
 
 // 32x12 signal-strength bars: one to four filled, by RSSI.

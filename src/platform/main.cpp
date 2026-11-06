@@ -131,7 +131,11 @@ void sysTask(void*)
     // fixed until the next boot. No card or no file is Off; loadRoms then says what is missing.
     NetWifi wifi;
     WifiCfg wifiCfg;
-    const bool network = networkConfigLoad(&wifi, &wifiCfg);
+    NetDw dw;
+    DwCfg dwCfg;
+    const bool network = networkConfigLoad(&wifi, &wifiCfg, &dw, &dwCfg);
+    // The Becker port and HDB-DOS in place of Disk BASIC: Network On, drivewire=on, a dw_host.
+    const bool drivewire = network && dwCfg == DwCfg::Ok;
     const char* const mode = network ? "network on" : "network off";
     if (!allocateRomBuffers(g_machine)) {
         snprintf(msg, sizeof msg, "Out of memory: ROM buffers (56K PSRAM, %s)", mode);
@@ -159,9 +163,14 @@ void sysTask(void*)
     RomSet roms{};
     const char* failedName = "";
     size_t expected = 0;
-    const RomError e = loadRoms(roms, &failedName, &expected);
+    const RomError e = loadRoms(roms, &failedName, &expected, drivewire ? dwRomFile(dw.romTimeout) : nullptr);
     if (e != RomError::Ok) fatalRom(e, failedName, expected);
-    Serial.println("ROMs loaded");
+    Serial.printf("ROMs loaded: coco3.rom, cartridge %s%s\n", roms.cartName,
+                  drivewire ? ", Becker port on ($FF41/$FF42)" : "");
+    if (drivewire)
+        Serial.printf("rom: %s %s, %s %s\n", kDwRomStandard, dwRomPresent(false) ? "present" : "missing or not 8 KB",
+                      kDwRomTimeout, dwRomPresent(true) ? "present" : "missing or not 8 KB");
+    g_machine.setBeckerEnabled(drivewire);
 
     g_machine.loadRoms(roms.coco3, roms.disk);
     freeRoms(roms);
@@ -183,6 +192,8 @@ void sysTask(void*)
     wifiBegin(network, wifiCfg, wifi);
     for (volatile char* p = wifi.password; p < wifi.password + sizeof wifi.password; p++) *p = 0;
     printHeap("after wifi");
+    // Its task only waits for WiFi until emuTask runs, and starts no flash writes.
+    dwBegin(network, dwCfg, dw);
 
     // emuTask may never yield when behind, so core 1's idle task may starve. The
     // Arduino sdkconfig does not subscribe it, which reads as INVALID_ARG here;
@@ -234,6 +245,7 @@ void sysTask(void*)
         perfPrint();
         printReset();
         wifiTick();
+        dwTick();
         perfOverlayUpdate();
 #ifdef VGA_STATS
         vgaPrintStats();

@@ -222,13 +222,17 @@ inline void wifiNetAdd(WifiNet* list, int& count, int max, const uint8_t* ssid, 
 }
 
 // The WiFi screen's status panel: State (WifiLink::stateText), the SSID the station uses
-// ("" for none) and the IP while connected ("" otherwise). Never a password.
+// ("" for none), the IP while connected ("" otherwise) and the DriveWire client's line
+// (DwLink::text, dw_logic.h; "" shows as Off). Never a password. dw holds what fits the
+// panel, 63 characters of font 1; a longer text is cut.
 struct WifiPanel {
     char state[24];
     char ssid[kWifiSsidMax + 1];
     char ip[16];
+    char dw[64];
     bool operator==(const WifiPanel& o) const
     {
-        return strcmp(state, o.state) == 0 && strcmp(ssid, o.ssid) == 0 && strcmp(ip, o.ip) == 0;
+        return strcmp(state, o.state) == 0 && strcmp(ssid, o.ssid) == 0 && strcmp(ip, o.ip) == 0 &&
+               strcmp(dw, o.dw) == 0;
     }
 };

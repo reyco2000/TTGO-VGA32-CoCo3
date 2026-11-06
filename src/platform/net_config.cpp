@@ -22,12 +22,32 @@ void wipeFree(char* p, size_t n)
     free(p);
 }
 
+// One line for the DriveWire keys, when drivewire=on or the file is otherwise set for it.
+void logDw(const char* used, DwCfg cfg, const NetDw& dw)
+{
+    const char* rom = dwRomFile(dw.romTimeout);
+    switch (cfg) {
+    case DwCfg::Off: break;
+    case DwCfg::Ok:
+        Serial.printf("%s: drivewire on, server %s:%u, rom %s%s\n", used, dw.host, unsigned(dw.port), rom,
+                      s_running ? "" : " (network off: DriveWire off)");
+        break;
+    case DwCfg::NoHost: Serial.printf("%s: drivewire on, no dw_host: DriveWire off\n", used); break;
+    case DwCfg::BadHost:
+        Serial.printf("%s: drivewire on, dw_host not a name or IPv4 address of 1 to %u bytes: DriveWire off\n", used,
+                      unsigned(kDwHostMax));
+        break;
+    case DwCfg::BadPort: Serial.printf("%s: drivewire on, dw_port not 1 to 65535: DriveWire off\n", used); break;
+    }
+}
+
 } // namespace
 
-bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg)
+bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg, NetDw* dw, DwCfg* dwCfg)
 {
     s_running = s_saved = false;
     *cfg = netCfgWifi(nullptr, wifi);
+    *dwCfg = netCfgDw(nullptr, dw);
     if (!sdMount()) {
         Serial.println("network.cfg: no card, network off");
         return false;
@@ -64,6 +84,8 @@ bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg)
             Serial.printf("%s: network %s, no ssid\n", used, s_running ? "on" : "off");
             break;
         }
+        *dwCfg = netCfgDw(buf, dw);
+        logDw(used, *dwCfg, *dw);
     }
     wipeFree(buf, kNetCfgMax + 1);      // the password was in it
     return s_running;

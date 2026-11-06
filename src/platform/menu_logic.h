@@ -1529,7 +1529,7 @@ private:
     }
 
     // draw_status_panel: big signal bars (accent when connected, grey otherwise), the State,
-    // SSID and IP lines, and a fourth for a note. Never the password.
+    // SSID, IP and DriveWire lines, and a fifth for a note. Never the password.
     template<class C>
     void paintWifiPanel(C& c) const
     {
@@ -1540,14 +1540,15 @@ private:
         c.drawRect(x, y, w, WIFI_PANEL_H, SVW_DKBLUE);
         for (int b = 0; b < 4; b++) {           // 64x28 signal bars
             const int h = 7 + b * 7;
-            c.fillRect(x + 16 + b * 16, y + 8 + 28 - h, 12, h, up ? SVW_DKBLUE : SVW_GRAY);
+            c.fillRect(x + 16 + b * 16, y + 10 + 28 - h, 12, h, up ? SVW_DKBLUE : SVW_GRAY);
         }
-        const char* const labels[3] = {"State", "SSID", "IP"};
-        const char* const values[3] = {panel_.state, panel_.ssid[0] ? panel_.ssid : "-", panel_.ip};
+        const char* const labels[4] = {"State", "SSID", "IP", "DriveWire"};
+        const char* const values[4] = {panel_.state, panel_.ssid[0] ? panel_.ssid : "-", panel_.ip,
+                                       panel_.dw[0] ? panel_.dw : "Off"};
         c.setTextFont(1);
         c.setTextDatum(TL_DATUM);
-        for (int i = 0; i < 3; i++) {
-            const int ty = y + 3 + i * 10;
+        for (int i = 0; i < 4; i++) {
+            const int ty = y + 2 + i * WIFI_PANEL_PITCH;
             c.setTextColor(SVW_BLACK, SVW_WHITE);
             c.drawString(labels[i], x + 104, ty);
             c.setTextColor(SVW_DKBLUE, SVW_WHITE);
@@ -1555,7 +1556,7 @@ private:
         }
         if (wfNote_[0]) {
             c.setTextColor(SVW_RED, SVW_WHITE);
-            c.drawString(wfNote_, x + 104, y + 33);
+            c.drawString(wfNote_, x + 104, y + 2 + 4 * WIFI_PANEL_PITCH);
         }
     }
 
