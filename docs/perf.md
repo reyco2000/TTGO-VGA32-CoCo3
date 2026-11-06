@@ -494,7 +494,11 @@ IRAM free is `0x400A0000 - _iram_end`. Static DRAM left is the top of `dram0_0_s
 | WiFi probe, plain | 127271 | **2772** | 26196 | 51512 | 46864 |
 | WiFi probe, VGA_STATS | 127787 | **2256** | 26308 | 53656 | 44608 |
 
-The WiFi probe is a scratch build, not in the tree, with the calls above added after "input up".
+The WiFi probe is a scratch build, not in the tree. It adds this to sysTask after "input up":
+`esp_netif_init(); esp_event_loop_create_default(); esp_netif_create_default_wifi_sta();
+wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT(); cfg.wifi_task_core_id = 0;
+esp_wifi_init(&cfg); esp_wifi_set_mode(WIFI_MODE_STA); esp_wifi_start();`
+(with `esp_wifi.h`, `esp_netif.h` and `esp_event.h`).
 Both link. A scan of the final images finds no direct call and no literal from IRAM code into
 the moved code. The one IRAM reference is `esp_reent_init` storing the address of `_cleanup_r`,
 which is not a call.

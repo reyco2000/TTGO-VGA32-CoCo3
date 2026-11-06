@@ -36,6 +36,7 @@ import re
 import shutil
 import subprocess
 
+from SCons.Action import Action
 from SCons.Environment import Base as SConsEnvironment
 
 Import("env")
@@ -52,7 +53,11 @@ IRAM_SECTION = re.compile(r"^\.iram1(\.\d+)?(\.literal)?$")
 
 
 def _tool(build_env, name):
-    return os.path.join(os.path.dirname(build_env.subst("$CC")), "xtensa-esp32-elf-" + name)
+    # Found through the build env's PATH (the toolchain package), not os.environ's.
+    path = build_env.WhereIs("xtensa-esp32-elf-" + name)
+    if not path:
+        raise SystemExit("extra_script_iram: xtensa-esp32-elf-%s not found" % name)
+    return path
 
 
 def _fabgl_to_flash_action(prefix):
@@ -100,7 +105,7 @@ def _fabgl_middleware(prefix):
         obj = own.Object(node)
         # SCons's own AddPostAction: PlatformIO's wrapper defers it to a list that is
         # never run for this env when the object does not exist yet, as on a clean build.
-        SConsEnvironment.AddPostAction(own, obj, _fabgl_to_flash_action(prefix))
+        SConsEnvironment.AddPostAction(own, obj, Action(_fabgl_to_flash_action(prefix), None))
         return obj
 
     return middleware
@@ -148,7 +153,12 @@ def _filtered_sections_ld(text):
             if len(hits) != 1:
                 raise SystemExit("extra_script_iram: sections.ld: expected %s EXCLUDE_FILE for %s" % (sect, obj))
             lines[hits[0]] = pat.sub("", lines[hits[0]])
-    return "\n".join(lines)
+    out = "\n".join(lines)
+    # The intent, stated directly: no rule anywhere still names a moved object.
+    for obj in MOVED:
+        if ("*libc.a:lib_a-%s.*" % obj) in out:
+            raise SystemExit("extra_script_iram: sections.ld: lib_a-%s still named after filtering" % obj)
+    return out
 
 
 def _framework_sections_ld():
