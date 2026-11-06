@@ -54,6 +54,7 @@ void setUp()
     g_m.fdc = nullptr;
     g_m.setBeckerEnabled(false);
     g_m.becker.setLinkUp(false);
+    g_m.becker.clearReset();
     g_m.keys.clear();
     g_m.joy.buttons = 0;
     for (int i = 0; i < 4; i++) g_m.joy.axis[i] = 0;
@@ -693,9 +694,11 @@ void test_becker_reset_drops_a_half_done_exchange()
     g_m.reset(false);
     TEST_ASSERT_TRUE(g_m.becker.resetRequested());
     g_m.write(0xFF90, 0x04);
-    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF41));
     TEST_ASSERT_EQUAL_UINT(0, g_m.becker.rxPending());
+    // Down until core 0 has acted on it.
+    TEST_ASSERT_EQUAL_HEX8(0x5A, g_m.read(0xFF41));
     g_m.becker.clearReset();
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF41));
     g_m.reset(true);
     TEST_ASSERT_TRUE(g_m.becker.resetRequested());
     // Off, a reset leaves the port alone.
@@ -728,6 +731,7 @@ void test_becker_from_a_6809_program()
     g_m.setBeckerEnabled(true);
     g_m.becker.setLinkUp(true);
     bootTiny();
+    g_m.becker.clearReset();        // core 0's part of the reset (dw_client)
     g_m.runFrame();
     uint8_t got[8];
     TEST_ASSERT_EQUAL_UINT(3, g_m.becker.txPop(got, sizeof got));

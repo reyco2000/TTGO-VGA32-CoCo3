@@ -91,7 +91,9 @@ dw_rom=standard
 ```
 
 - `drivewire=on|off` (default off). The port is on only when this boot has `network=on`,
-  `drivewire=on` and a `dw_host=`.
+  `drivewire=on` and a `dw_host=`. It does not need a WiFi network yet: with no `ssid=`,
+  HDB-DOS is still loaded and the port waits (`Waiting for WiFi`) until you join one from
+  the WiFi screen.
 - `dw_host=` the server's IPv4 address or name, up to 63 bytes (letters, digits, `.`, `-`).
 - `dw_port=` 1 to 65535, default 65504.
 - `dw_rom=standard|timeout` (default standard): which HDB-DOS goes in the cartridge slot.

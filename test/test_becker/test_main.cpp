@@ -144,10 +144,38 @@ void test_core_reset_flags_and_drops_rx()
     b.rxPush(in, 3);
     b.coreReset();
     TEST_ASSERT_TRUE(b.resetRequested());
-    TEST_ASSERT_EQUAL_HEX8(0x00, b.readStatus());
+    TEST_ASSERT_EQUAL_HEX8(0x5A, b.readStatus());
     TEST_ASSERT_EQUAL_UINT(0, b.rxPending());
     b.clearReset();
     TEST_ASSERT_FALSE(b.resetRequested());
+    TEST_ASSERT_EQUAL_HEX8(0x00, b.readStatus());
+}
+
+// Review M1: between a CoCo reset and core 0 acting on it, the old session's bytes still
+// landing are not read, and writes don't go to the old connection.
+void test_reset_reads_as_down_until_core0_acts()
+{
+    Becker& b = *g_b;
+    b.setLinkUp(true);
+    const uint8_t old[] = {0x11, 0x22, 0x33};
+    b.rxPush(old, 1);
+    b.coreReset();
+    b.rxPush(old + 1, 2);                       // still coming in on the old socket
+    TEST_ASSERT_EQUAL_HEX8(0x5A, b.readStatus());
+    TEST_ASSERT_EQUAL_HEX8(0x5A, b.readData());
+    b.writeData(0x44);
+    TEST_ASSERT_FALSE(b.txPending());
+    TEST_ASSERT_EQUAL_UINT(0, b.underruns());
+    // Core 0: close, down, clear, new connection, up.
+    b.setLinkUp(false);
+    b.clearReset();
+    b.setLinkUp(true);
+    TEST_ASSERT_EQUAL_HEX8(0x00, b.readStatus());
+    const uint8_t fresh[] = {0x90};
+    b.rxPush(fresh, 1);
+    TEST_ASSERT_EQUAL_HEX8(0x02, b.readStatus());
+    TEST_ASSERT_EQUAL_HEX8(0x90, b.readData());
+    TEST_ASSERT_EQUAL_HEX8(0x00, b.readStatus());
 }
 
 // Core 0 and core 1 as two threads: every byte arrives, once and in order, both ways.
@@ -200,6 +228,7 @@ int main(int, char**)
     RUN_TEST(test_rings_wrap_in_order);
     RUN_TEST(test_link_down_flushes_both_rings);
     RUN_TEST(test_core_reset_flags_and_drops_rx);
+    RUN_TEST(test_reset_reads_as_down_until_core0_acts);
     RUN_TEST(test_spsc_two_threads);
     return UNITY_END();
 }

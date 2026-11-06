@@ -9,7 +9,7 @@
 //   $FF42 write  data: a byte to the server ($FF41 writes are ignored)
 //
 // MAME with no socket: every read is $5A and writes are dropped. Here that is the link
-// being down (no server connected). A data read with nothing waiting is MAME's underrun:
+// being down (no server connected), or a CoCo reset core 0 has not dealt with yet. A data read with nothing waiting is MAME's underrun:
 // $5A too.
 //
 // The machine (core 1) and the DriveWire client (core 0, src/platform/dw_client.cpp) meet
@@ -47,7 +47,8 @@ public:
     void writeData(uint8_t v);
     // A CoCo reset (soft or hard): what the CoCo had not read is dropped, and core 0 is
     // asked to close the connection and reconnect (a reply still on its way belongs to the
-    // old session) and to drop what the CoCo wrote before the reset.
+    // old session) and to drop what the CoCo wrote before the reset. Until core 0 has
+    // cleared the request the port reads as link down ($5A, writes dropped).
     void coreReset();
 
     // --- core 0 (the client) ---------------------------------------------------------

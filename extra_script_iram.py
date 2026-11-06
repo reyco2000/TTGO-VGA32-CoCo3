@@ -16,7 +16,7 @@
 #    renamed section holds anything but the expected class's code, or if there is
 #    nothing to rename: either means FabGL changed.
 #
-# 2. libc time, stdio, strtol/strtoul and environment objects (~8.7 KB). The framework's
+# 2. libc time, stdio, strtol/strtoul/atoi and environment objects (~8.7 KB). The framework's
 #    prebuilt sections.ld puts them in IRAM because of CONFIG_SPIRAM_CACHE_LIB*_IN_IRAM:
 #    with the PSRAM workaround the ROM copies can't be used, and the IRAM copies keep
 #    them callable with the cache off, as ROM code is. Nothing here calls them that way.
@@ -122,7 +122,9 @@ MOVED = [
     # stdio
     "fvwrite", "findfp", "fflush", "ungetc", "refill", "makebuf", "fclose", "wsetup", "stdio", "fwalk", "wctomb_r",
     # number parsing. itoa and utoa stay: abort() and __assert_func, in IRAM, call itoa.
-    "strtol", "strtoul", "sccl",
+    # atoi (Task 44: lwIP's netif_find, from the sockets) is called by nothing in IRAM; its
+    # own callee, _strtol_r, is already moved.
+    "strtol", "strtoul", "sccl", "atoi",
     # environment
     "getenv_r", "envlock",
 ]

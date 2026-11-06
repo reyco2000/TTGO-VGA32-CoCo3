@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cerrno>
 #include <cstring>
+#include "esp_heap_caps.h"
 #include "freertos/semphr.h"
 #include "lwip/api.h"
 #include "lwip/sockets.h"
@@ -37,8 +38,10 @@ NetDw s_cfg;
 bool s_enabled;
 TaskHandle_t s_task;
 std::atomic<uint32_t> s_toServer{0}, s_fromServer{0}, s_maxReplyMs{0}, s_slowReplies{0};
-// The socket buffers: static, so the stack stays small.
-uint8_t s_txBuf[512], s_rxBuf[512];
+// The socket buffers, off the stack and taken from the heap only when DriveWire is on, so
+// Network Off and DriveWire off don't pay for them in static DRAM.
+constexpr size_t kBufSize = 512;
+uint8_t *s_txBuf, *s_rxBuf;
 
 struct Lock {
     Lock() { if (s_lock) xSemaphoreTake(s_lock, portMAX_DELAY); }
@@ -52,8 +55,8 @@ bool wifiUp() { return wifiState() == WifiState::Connected; }
 // A connected, non-blocking TCP socket, or -1 with *err (0: the name did not resolve).
 int openSocket(int* err)
 {
-    // Not getaddrinfo: it links atoi, which this build keeps in IRAM (extra_script_iram.py).
-    // An IPv4 address is taken as it is, a name goes to DNS.
+    // netconn_gethostbyname, not getaddrinfo, which would link more libc for a port number
+    // this code doesn't need. An IPv4 address is taken as it is, a name goes to DNS.
     ip_addr_t ip;
     if (netconn_gethostbyname(s_cfg.host, &ip) != ERR_OK || !IP_IS_V4(&ip)) {
         *err = 0;
@@ -117,7 +120,7 @@ End runLink(int s, int* err)
         bool txBlocked = false;
         for (;;) {
             if (txOff == txLen) {
-                txLen = b.txPop(s_txBuf, sizeof s_txBuf);
+                txLen = b.txPop(s_txBuf, kBufSize);
                 txOff = 0;
                 if (!txLen) break;
             }
@@ -136,9 +139,12 @@ End runLink(int s, int* err)
 
         // Server -> CoCo: only what the ring takes, the rest stays in the socket (TCP
         // flow control).
+        // Only this task shrinks rxSpace (core 1 only grows it), so a push of at most space
+        // takes all of it: rxPush's count needs no check.
         size_t space = b.rxSpace();
         while (space) {
-            const int n = recv(s, s_rxBuf, space < sizeof s_rxBuf ? space : sizeof s_rxBuf, MSG_DONTWAIT);
+            if (b.resetRequested()) return End::Reset;      // nothing more of the old session
+            const int n = recv(s, s_rxBuf, space < kBufSize ? space : kBufSize, MSG_DONTWAIT);
             if (n > 0) {
                 b.rxPush(s_rxBuf, size_t(n));
                 s_fromServer.fetch_add(uint32_t(n), std::memory_order_relaxed);
@@ -225,6 +231,17 @@ void dwBegin(bool network, DwCfg cfg, const NetDw& dw)
     s_lock = xSemaphoreCreateMutex();
     s_link.configure(network, cfg, dw.host, dw.port);
     if (!s_enabled) return;
+    s_txBuf = static_cast<uint8_t*>(heap_caps_malloc(kBufSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    s_rxBuf = static_cast<uint8_t*>(heap_caps_malloc(kBufSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (!s_txBuf || !s_rxBuf) {
+        Serial.println("dw: no memory for the socket buffers, DriveWire off");
+        heap_caps_free(s_txBuf);
+        heap_caps_free(s_rxBuf);
+        s_txBuf = s_rxBuf = nullptr;
+        Lock lock;
+        s_link.failed(ENOMEM, now());
+        return;
+    }
     if (xTaskCreatePinnedToCore(dwTask, "dw", kStack, nullptr, kPriority, &s_task, 0) != pdPASS) {
         Serial.println("dw: cannot start the client task, DriveWire off");
         Lock lock;

@@ -8,6 +8,9 @@ namespace emu {
 
 bool Becker::upAndFlushed()
 {
+    // A reset core 0 has not acted on yet is down already: the old session's bytes, still
+    // coming in until core 0 closes it, are not read, and nothing is written into it.
+    if (resetReq_.load(std::memory_order_acquire)) return false;
     const uint32_t st = state_.load(std::memory_order_acquire);
     if (!(st & 1u)) return false;
     if (st != seen_) {

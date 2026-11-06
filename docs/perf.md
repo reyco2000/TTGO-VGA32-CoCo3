@@ -603,13 +603,14 @@ replies over 400 ms); with VGA_STATS the counters line comes every second, with 
 
 | Build (Task 44) | `.iram0.text` | IRAM free | `.dram0.data` | `.dram0.bss` | static DRAM left |
 |---|---|---|---|---|---|
-| plain | 127743 | 2300 | 26772 | 56616 | 41184 |
-| VGA_STATS | 128283 | 1760 | 26884 | 58760 | 38928 |
+| plain | 127691 | 2352 | 26772 | 55600 | 42200 |
+| VGA_STATS | 128231 | 1812 | 26884 | 57744 | 39944 |
 
-IRAM +196: `readScs`/`writeScs` +43 and +33 (the enabled check and the call), `atoi` (lwIP
-sockets' `netif_find`) and `strstr` (lwIP's DNS), both libc that this build keeps in IRAM.
-Static DRAM about -5.1 KB in both layouts: the rings (2.5 KB), the client's socket buffers
-(1 KB), lwIP's socket and DNS state.
+IRAM +144: `readScs`/`writeScs` +43 and +33 (the enabled check and the call) and `strstr`
+(lwIP's DNS; str* stay in IRAM). `atoi`, linked by lwIP sockets' `netif_find`, is moved to
+flash by extra_script_iram.py (fix round: nothing in IRAM calls it). Static DRAM about
+-4.1 KB in both layouts: the rings (2.5 KB) and lwIP's socket and DNS state; the client's two
+512-byte socket buffers come from the heap only when DriveWire is on.
 
 ## IRAM for WiFi (Task 41)
 
