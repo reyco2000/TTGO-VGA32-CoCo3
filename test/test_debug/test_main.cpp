@@ -1,0 +1,436 @@
+// license:BSD-3-Clause
+// copyright-holders:reyco
+// The pure part of the debug HTTP API (Task 45a): parsing, JSON, the request slot, the pause
+// holders, the HID table, the trace rings and the PNG writer.
+#include <unity.h>
+#include <atomic>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <vector>
+#include "platform/debug_logic.h"
+#include "platform/png_indexed.h"
+
+void setUp() {}
+void tearDown() {}
+
+void test_parse_u32()
+{
+    uint32_t v = 99;
+    TEST_ASSERT_TRUE(dbgParseU32("0", &v));
+    TEST_ASSERT_EQUAL_UINT32(0, v);
+    TEST_ASSERT_TRUE(dbgParseU32("4096", &v));
+    TEST_ASSERT_EQUAL_UINT32(4096, v);
+    TEST_ASSERT_TRUE(dbgParseU32("0x3f00", &v));
+    TEST_ASSERT_EQUAL_UINT32(0x3F00, v);
+    TEST_ASSERT_TRUE(dbgParseU32("0XFF", &v));
+    TEST_ASSERT_EQUAL_UINT32(255, v);
+    TEST_ASSERT_TRUE(dbgParseU32("4294967295", &v));
+    TEST_ASSERT_EQUAL_UINT32(0xFFFFFFFFu, v);
+    TEST_ASSERT_TRUE(dbgParseU32("0xFFFFFFFF", &v));
+    for (const char* bad : {"", "12a", "0x", "4294967296", "-1", "0x100000000", " 1", "1 ", "0xg"})
+        TEST_ASSERT_FALSE_MESSAGE(dbgParseU32(bad, &v), bad);
+    TEST_ASSERT_FALSE(dbgParseU32(nullptr, &v));
+}
+
+void test_hex()
+{
+    uint8_t b[8];
+    TEST_ASSERT_EQUAL_INT(5, dbgHexDecode("8641b7ff22", b, sizeof b));
+    const uint8_t want[5] = {0x86, 0x41, 0xB7, 0xFF, 0x22};
+    TEST_ASSERT_EQUAL_MEMORY(want, b, 5);
+    TEST_ASSERT_EQUAL_INT(2, dbgHexDecode("AbCd", b, sizeof b));
+    TEST_ASSERT_EQUAL_UINT8(0xAB, b[0]);
+    TEST_ASSERT_EQUAL_INT(0, dbgHexDecode("", b, sizeof b));
+    TEST_ASSERT_EQUAL_INT(-1, dbgHexDecode("123", b, sizeof b));
+    TEST_ASSERT_EQUAL_INT(-1, dbgHexDecode("zz", b, sizeof b));
+    TEST_ASSERT_EQUAL_INT(-1, dbgHexDecode("0102030405", b, 4));
+    TEST_ASSERT_EQUAL_INT(4, dbgHexDecode("01020304", b, 4));
+
+    const uint8_t in[2] = {0x00, 0xAB};
+    char out[8];
+    TEST_ASSERT_EQUAL_UINT(4, dbgHexEncode(in, 2, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("00ab", out);
+    // cap 4 holds one byte and the NUL
+    TEST_ASSERT_EQUAL_UINT(2, dbgHexEncode(in, 2, out, 4));
+    TEST_ASSERT_EQUAL_STRING("00", out);
+    TEST_ASSERT_EQUAL_UINT(0, dbgHexEncode(in, 2, out, 1));
+    TEST_ASSERT_EQUAL_CHAR(0, out[0]);
+}
+
+void test_url_form()
+{
+    char v[64];
+    const char* form = "op=mount&drive=0&path=%2FDISKS%2FA+B.DSK";
+    TEST_ASSERT_TRUE(dbgFormValue(form, "path", v, sizeof v));
+    TEST_ASSERT_EQUAL_STRING("/DISKS/A B.DSK", v);
+    TEST_ASSERT_TRUE(dbgFormValue(form, "drive", v, sizeof v));
+    TEST_ASSERT_EQUAL_STRING("0", v);
+    TEST_ASSERT_TRUE(dbgFormValue(form, "op", v, sizeof v));
+    TEST_ASSERT_EQUAL_STRING("mount", v);
+    TEST_ASSERT_FALSE(dbgFormValue(form, "nope", v, sizeof v));
+    TEST_ASSERT_FALSE(dbgFormValue(form, "dri", v, sizeof v));      // prefix of a key is not the key
+    TEST_ASSERT_FALSE(dbgFormValue("a=%G1", "a", v, sizeof v));
+    TEST_ASSERT_FALSE(dbgFormValue("a=%4", "a", v, sizeof v));      // truncated %
+    TEST_ASSERT_FALSE(dbgFormValue("a=1234567890", "a", v, 10));    // 10 chars need cap 11
+    TEST_ASSERT_TRUE(dbgFormValue("a=123456789", "a", v, 10));
+    TEST_ASSERT_TRUE(dbgFormValue("flag&b=1", "flag", v, sizeof v));
+    TEST_ASSERT_EQUAL_STRING("", v);
+    TEST_ASSERT_FALSE(dbgFormValue("", "a", v, sizeof v));
+
+    TEST_ASSERT_EQUAL_UINT(3, dbgUrlDecode("a%20b", 5, v, sizeof v));
+    TEST_ASSERT_EQUAL_STRING("a b", v);
+    TEST_ASSERT_EQUAL_UINT(1, dbgUrlDecode("a%2", 1, v, sizeof v));    // n cuts the input: "a" only
+    TEST_ASSERT_EQUAL_UINT(SIZE_MAX, dbgUrlDecode("a%2", 3, v, sizeof v));
+}
+
+void test_mem_range()
+{
+    TEST_ASSERT_TRUE(dbgMemRange(0xFFFF, 1, 0x10000));
+    TEST_ASSERT_FALSE(dbgMemRange(0xFFFF, 2, 0x10000));
+    TEST_ASSERT_FALSE(dbgMemRange(0, 0, 0x10000));
+    TEST_ASSERT_FALSE(dbgMemRange(0, 0, 0xFFFFFFFFu));
+    TEST_ASSERT_TRUE(dbgMemRange(0, kDbgMaxXfer, 0x10000));
+    TEST_ASSERT_FALSE(dbgMemRange(0, 4097, 0x10000));
+    TEST_ASSERT_FALSE(dbgMemRange(0, 4097, 0xFFFFFFFFu));
+    TEST_ASSERT_FALSE(dbgMemRange(0xFFFFFFFFu, 2, 0xFFFFFFFFu));
+    TEST_ASSERT_FALSE(dbgMemRange(0xFFFFFFFFu, 1, 0xFFFFFFFFu));
+}
+
+void test_json()
+{
+    char buf[256];
+    DbgJson j(buf, sizeof buf);
+    j.open('{').key("n").u(7).key("neg").i(-3).key("ok").b(true);
+    j.key("list").open('[').u(1).s("x").open('{').key("a").b(false).close('}').close(']');
+    j.key("t").s("a\"b\n").key("bs").s("c\\d").key("r").raw("null").close('}');
+    TEST_ASSERT_TRUE(j.ok());
+    TEST_ASSERT_EQUAL_STRING("{\"n\":7,\"neg\":-3,\"ok\":true,\"list\":[1,\"x\",{\"a\":false}],"
+                             "\"t\":\"a\\\"b\\n\",\"bs\":\"c\\\\d\",\"r\":null}",
+                             j.c_str());
+    TEST_ASSERT_EQUAL_UINT(strlen(buf), j.size());
+
+    char c[16];
+    DbgJson k(c, sizeof c);
+    k.s("\x01");
+    TEST_ASSERT_TRUE(k.ok());
+    TEST_ASSERT_EQUAL_STRING("\"\\u0001\"", c);
+
+    char small[10];
+    DbgJson o(small, sizeof small);
+    o.open('{').key("abcdefgh").u(123456).close('}');
+    TEST_ASSERT_FALSE(o.ok());
+    TEST_ASSERT_TRUE(strlen(small) < sizeof small);
+    o.u(5);                                         // stays failed, no write
+    TEST_ASSERT_FALSE(o.ok());
+    TEST_ASSERT_EQUAL_UINT(strlen(small), o.size());
+
+    DbgJson z(nullptr, 0);
+    z.open('{');
+    TEST_ASSERT_FALSE(z.ok());
+}
+
+static void bump(void* ctx) { ++*static_cast<int*>(ctx); }
+
+void test_slot_basic()
+{
+    DbgSlot s;
+    int n = 0;
+    TEST_ASSERT_FALSE(s.service());             // nothing pending
+    TEST_ASSERT_TRUE(s.submit(bump, &n));
+    TEST_ASSERT_FALSE(s.submit(bump, &n));      // busy
+    TEST_ASSERT_FALSE(s.done());
+    TEST_ASSERT_TRUE(s.service());
+    TEST_ASSERT_EQUAL_INT(1, n);
+    TEST_ASSERT_TRUE(s.done());
+    TEST_ASSERT_FALSE(s.submit(bump, &n));      // Done, not yet released
+    TEST_ASSERT_FALSE(s.service());
+    s.release();
+    TEST_ASSERT_FALSE(s.done());
+    TEST_ASSERT_TRUE(s.submit(bump, &n));
+}
+
+void test_slot_cancel_race()
+{
+    DbgSlot s;
+    int n = 0;
+    TEST_ASSERT_TRUE(s.submit(bump, &n));
+    TEST_ASSERT_TRUE(s.cancel());
+    TEST_ASSERT_FALSE(s.service());
+    TEST_ASSERT_EQUAL_INT(0, n);
+    TEST_ASSERT_FALSE(s.cancel());
+
+    // Core 1 spins on service(); core 0 submits and cancels at once.
+    DbgSlot r;
+    std::atomic<int> ran{0};         // fn runs, counted by the fn itself
+    std::atomic<bool> stop{false};
+    struct Ctx { std::atomic<int>* ran; } ctx{&ran};
+    auto fn = [](void* c) { static_cast<Ctx*>(c)->ran->fetch_add(1); };
+    std::thread core1([&] {
+        while (!stop.load()) r.service();
+    });
+    int cancelled = 0, waited = 0;
+    for (int i = 0; i < 10000; i++) {
+        const int before = ran.load();
+        TEST_ASSERT_TRUE(r.submit(fn, &ctx));
+        if (r.cancel()) {
+            cancelled++;
+            // withdrawn: give core 1 time to wrongly run it, then check it did not
+            for (volatile int k = 0; k < 200; k++) {}
+            TEST_ASSERT_EQUAL_INT(before, ran.load());
+        } else {
+            waited++;
+            while (!r.done()) std::this_thread::yield();
+            TEST_ASSERT_EQUAL_INT(before + 1, ran.load());
+            r.release();
+        }
+    }
+    stop = true;
+    core1.join();
+    TEST_ASSERT_EQUAL_INT(10000, cancelled + waited);
+    TEST_ASSERT_EQUAL_INT(waited, ran.load());
+}
+
+void test_pause_holders()
+{
+    PauseHolders p;
+    TEST_ASSERT_FALSE(p.request());
+    p.hold(PauseOwner::Api, true);
+    p.hold(PauseOwner::Menu, true);
+    TEST_ASSERT_TRUE(p.request());
+    p.hold(PauseOwner::Menu, false);
+    TEST_ASSERT_TRUE(p.request());
+    TEST_ASSERT_TRUE(p.held(PauseOwner::Api));
+    TEST_ASSERT_FALSE(p.held(PauseOwner::Menu));
+    p.hold(PauseOwner::Api, false);
+    TEST_ASSERT_FALSE(p.request());
+    p.hold(PauseOwner::Menu, true);
+    p.hold(PauseOwner::Api, false);
+    TEST_ASSERT_TRUE(p.request());
+    p.hold(PauseOwner::Menu, true);                 // twice is the same as once
+    p.hold(PauseOwner::Menu, false);
+    TEST_ASSERT_FALSE(p.request());
+}
+
+void test_hid_table()
+{
+    DbgKey k{};
+    TEST_ASSERT_TRUE(dbgHidToKey(0x04, &k));
+    TEST_ASSERT_EQUAL_UINT16(kVkA, k.vk);
+    TEST_ASSERT_FALSE(k.shift);
+    TEST_ASSERT_TRUE(dbgHidToKey(0x1D, &k));
+    TEST_ASSERT_EQUAL_UINT16(kVkZ, k.vk);
+    TEST_ASSERT_TRUE(dbgHidToKey(0x1E, &k));
+    TEST_ASSERT_EQUAL_UINT16(kVk1, k.vk);
+    TEST_ASSERT_TRUE(dbgHidToKey(0x26, &k));
+    TEST_ASSERT_EQUAL_UINT16(kVk9, k.vk);
+    TEST_ASSERT_TRUE(dbgHidToKey(0x27, &k));
+    TEST_ASSERT_EQUAL_UINT16(kVk0, k.vk);
+    TEST_ASSERT_TRUE(dbgHidToKey(0x28, &k));
+    TEST_ASSERT_EQUAL_UINT16(kVkReturn, k.vk);
+    TEST_ASSERT_TRUE(dbgHidToKey(0x2C, &k));
+    TEST_ASSERT_EQUAL_UINT16(kVkSpace, k.vk);
+    TEST_ASSERT_TRUE(dbgHidToKey(0x29, &k));
+    TEST_ASSERT_EQUAL_UINT16(kVkEscape, k.vk);
+    TEST_ASSERT_TRUE(dbgHidToKey(0x57, &k));
+    TEST_ASSERT_EQUAL_UINT16(kVkKP_PLUS, k.vk);
+    TEST_ASSERT_FALSE(k.shift);
+    TEST_ASSERT_TRUE(dbgHidToKey(0x3A, &k));
+    TEST_ASSERT_EQUAL_UINT16(kVkF1, k.vk);
+    TEST_ASSERT_TRUE(dbgHidToKey(0x45, &k));
+    TEST_ASSERT_EQUAL_UINT16(kVkF12, k.vk);
+    TEST_ASSERT_TRUE(dbgHidToKey(0x52, &k));
+    TEST_ASSERT_EQUAL_UINT16(kVkUp, k.vk);
+    TEST_ASSERT_TRUE(dbgHidToKey(0x59, &k));
+    TEST_ASSERT_EQUAL_UINT16(kVkKP_1, k.vk);
+    TEST_ASSERT_TRUE(dbgHidToKey(0x61, &k));
+    TEST_ASSERT_EQUAL_UINT16(kVkKP_9, k.vk);
+    TEST_ASSERT_TRUE(dbgHidToKey(0x62, &k));
+    TEST_ASSERT_EQUAL_UINT16(kVkKP_0, k.vk);
+    TEST_ASSERT_TRUE(dbgHidToKey(0x58, &k));
+    TEST_ASSERT_EQUAL_UINT16(kVkKP_ENTER, k.vk);
+    TEST_ASSERT_FALSE(dbgHidToKey(0x00, &k));
+    TEST_ASSERT_FALSE(dbgHidToKey(0xE8, &k));
+    TEST_ASSERT_FALSE(dbgHidToKey(0x03, &k));
+    TEST_ASSERT_FALSE(dbgHidToKey(0x64, &k));
+    // Every usage in 0x04..0x63 but the few we leave out (0x32, 0x65..) is in the table, and
+    // no two usages share a key.
+    int in = 0;
+    uint16_t seen[256] = {};
+    for (unsigned h = 0x04; h <= 0x63; h++) {
+        if (!dbgHidToKey(uint8_t(h), &k)) continue;
+        in++;
+        TEST_ASSERT_TRUE(k.vk > 0 && k.vk < 256);
+        TEST_ASSERT_EQUAL_UINT16(0, seen[k.vk]);
+        seen[k.vk] = 1;
+    }
+    TEST_ASSERT_EQUAL_INT(0x60 - 1, in);            // all but 0x32
+}
+
+void test_trace_ring()
+{
+    using emu::BeckerEvent;
+    using emu::BeckerEv;
+    emu::TraceRing<BeckerEvent> r;
+    BeckerEvent out[8];
+    uint32_t lost = 77;
+    r.push({1, BeckerEv::Read, 1});                 // detached: nothing
+    TEST_ASSERT_EQUAL_UINT(0, r.copy(out, 8, &lost));
+    TEST_ASSERT_EQUAL_UINT32(0, lost);
+
+    BeckerEvent buf[4];
+    r.attach(buf, 4);
+    for (uint32_t i = 1; i <= 6; i++) r.push({i, BeckerEv::Write, uint8_t(i)});
+    TEST_ASSERT_EQUAL_UINT(4, r.copy(out, 8, &lost));
+    TEST_ASSERT_EQUAL_UINT32(2, lost);
+    for (uint32_t i = 0; i < 4; i++) TEST_ASSERT_EQUAL_UINT32(3 + i, out[i].stamp);
+    TEST_ASSERT_EQUAL_UINT(2, r.copy(out, 2, &lost));       // max: the newest two
+    TEST_ASSERT_EQUAL_UINT32(5, out[0].stamp);
+    TEST_ASSERT_EQUAL_UINT32(6, out[1].stamp);
+    TEST_ASSERT_EQUAL_UINT32(2, lost);
+
+    r.clear();
+    TEST_ASSERT_EQUAL_UINT(0, r.copy(out, 8, &lost));
+    TEST_ASSERT_EQUAL_UINT32(0, lost);
+    r.push({7, BeckerEv::Status, 0});
+    TEST_ASSERT_EQUAL_UINT(1, r.copy(out, 8, &lost));
+    TEST_ASSERT_EQUAL_UINT32(7, out[0].stamp);
+    TEST_ASSERT_EQUAL_UINT32(0, lost);
+
+    r.attach(nullptr, 0);                           // off again
+    r.push({8, BeckerEv::Status, 0});
+    TEST_ASSERT_EQUAL_UINT(0, r.copy(out, 8, &lost));
+    r.attach(buf, 3);                               // not a power of two: stays off
+    r.push({9, BeckerEv::Status, 0});
+    TEST_ASSERT_EQUAL_UINT(0, r.copy(out, 8, &lost));
+
+    emu::TraceRing<emu::DwNetEvent> d;
+    emu::DwNetEvent db[2], dout[2];
+    d.attach(db, 2);
+    d.push({5, 3, emu::DwNetEv::Recv, {1, 2, 3}});
+    TEST_ASSERT_EQUAL_UINT(1, d.copy(dout, 2, &lost));
+    TEST_ASSERT_EQUAL_UINT16(3, dout[0].len);
+    TEST_ASSERT_EQUAL_UINT8(3, dout[0].data[2]);
+}
+
+void test_crc_adler()
+{
+    TEST_ASSERT_EQUAL_HEX32(0xCBF43926u, dbgCrc32(0, (const uint8_t*)"123456789", 9));
+    // incremental equals one shot
+    uint32_t c = dbgCrc32(0, (const uint8_t*)"1234", 4);
+    TEST_ASSERT_EQUAL_HEX32(0xCBF43926u, dbgCrc32(c, (const uint8_t*)"56789", 5));
+    TEST_ASSERT_EQUAL_HEX32(0x11E60398u, dbgAdler32(1, (const uint8_t*)"Wikipedia", 9));
+    uint32_t a = dbgAdler32(1, (const uint8_t*)"Wiki", 4);
+    TEST_ASSERT_EQUAL_HEX32(0x11E60398u, dbgAdler32(a, (const uint8_t*)"pedia", 5));
+}
+
+static bool sinkVec(void* ctx, const uint8_t* p, size_t n)
+{
+    auto* v = static_cast<std::vector<uint8_t>*>(ctx);
+    v->insert(v->end(), p, p + n);
+    return true;
+}
+
+static uint32_t be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+
+void test_png()
+{
+    const uint8_t pal[2][3] = {{0, 0, 0}, {255, 128, 1}};
+    const uint8_t rows[2][3] = {{0, 1, 1}, {1, 0, 1}};
+    std::vector<uint8_t> f;
+    PngIndexed png;
+    TEST_ASSERT_TRUE(png.begin(3, 2, pal, 2, sinkVec, &f));
+    TEST_ASSERT_TRUE(png.row(rows[0]));
+    TEST_ASSERT_TRUE(png.row(rows[1]));
+    TEST_ASSERT_FALSE(png.row(rows[1]));            // a third row is refused
+    TEST_ASSERT_TRUE(png.end());
+    TEST_ASSERT_EQUAL_UINT(pngIndexedSize(3, 2, 2), f.size());
+
+    const uint8_t sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    TEST_ASSERT_EQUAL_MEMORY(sig, f.data(), 8);
+
+    std::vector<uint8_t> z;                         // the IDAT payloads joined
+    std::vector<std::string> types;
+    size_t p = 8;
+    while (p < f.size()) {
+        TEST_ASSERT_TRUE(p + 12 <= f.size());
+        const uint32_t len = be32(&f[p]);
+        TEST_ASSERT_TRUE(p + 12 + len <= f.size());
+        types.emplace_back((const char*)&f[p + 4], 4);
+        TEST_ASSERT_EQUAL_HEX32(dbgCrc32(0, &f[p + 4], 4 + len), be32(&f[p + 8 + len]));
+        const uint8_t* d = &f[p + 8];
+        if (types.back() == "IHDR") {
+            TEST_ASSERT_EQUAL_UINT32(13, len);
+            TEST_ASSERT_EQUAL_UINT32(3, be32(d));
+            TEST_ASSERT_EQUAL_UINT32(2, be32(d + 4));
+            TEST_ASSERT_EQUAL_UINT8(8, d[8]);
+            TEST_ASSERT_EQUAL_UINT8(3, d[9]);
+            TEST_ASSERT_EQUAL_UINT8(0, d[10] | d[11] | d[12]);
+        } else if (types.back() == "PLTE") {
+            TEST_ASSERT_EQUAL_UINT32(6, len);
+            TEST_ASSERT_EQUAL_MEMORY(pal, d, 6);
+        } else if (types.back() == "IDAT") {
+            z.insert(z.end(), d, d + len);
+        }
+        p += 12 + len;
+    }
+    TEST_ASSERT_EQUAL_UINT(f.size(), p);
+    const std::vector<std::string> want = {"IHDR", "PLTE", "IDAT", "IDAT", "IDAT", "IEND"};
+    TEST_ASSERT_TRUE(types == want);
+
+    // inflate: zlib header, stored blocks, Adler32
+    TEST_ASSERT_EQUAL_UINT8(0x78, z[0]);
+    TEST_ASSERT_EQUAL_UINT(0, ((z[0] << 8) | z[1]) % 31);
+    size_t q = 2;
+    std::vector<uint8_t> raw;
+    bool fin = false;
+    while (!fin) {
+        fin = z[q] & 1;
+        TEST_ASSERT_EQUAL_UINT8(0, z[q] & 6);       // stored
+        const unsigned len = z[q + 1] | z[q + 2] << 8, nlen = z[q + 3] | z[q + 4] << 8;
+        TEST_ASSERT_EQUAL_UINT(len, (~nlen) & 0xFFFF);
+        raw.insert(raw.end(), &z[q + 5], &z[q + 5] + len);
+        q += 5 + len;
+    }
+    TEST_ASSERT_EQUAL_UINT(z.size() - 4, q);
+    const std::vector<uint8_t> wantRaw = {0, 0, 1, 1, 0, 1, 0, 1};
+    TEST_ASSERT_TRUE(raw == wantRaw);
+    TEST_ASSERT_EQUAL_HEX32(dbgAdler32(1, raw.data(), raw.size()), be32(&z[q]));
+
+    // 640x240 with 64 colours: 8+25+(12+192)+240*(12+5+1+640)+2+16+12
+    TEST_ASSERT_EQUAL_UINT(8 + 25 + 204 + 240 * 658 + 2 + 16 + 12, pngIndexedSize(640, 240, 64));
+    TEST_ASSERT_EQUAL_UINT(0, pngIndexedSize(0, 1, 2));
+    TEST_ASSERT_EQUAL_UINT(0, pngIndexedSize(3, 0, 2));
+    TEST_ASSERT_EQUAL_UINT(0, pngIndexedSize(3, 2, 257));
+}
+
+static bool sinkFail(void*, const uint8_t*, size_t) { return false; }
+
+void test_png_sink_failure_is_reported()
+{
+    const uint8_t pal[1][3] = {{1, 2, 3}};
+    PngIndexed png;
+    TEST_ASSERT_FALSE(png.begin(1, 1, pal, 1, sinkFail, nullptr));
+    const uint8_t r = 0;
+    TEST_ASSERT_FALSE(png.row(&r));
+    TEST_ASSERT_FALSE(png.end());
+}
+
+int main()
+{
+    UNITY_BEGIN();
+    RUN_TEST(test_parse_u32);
+    RUN_TEST(test_hex);
+    RUN_TEST(test_url_form);
+    RUN_TEST(test_mem_range);
+    RUN_TEST(test_json);
+    RUN_TEST(test_slot_basic);
+    RUN_TEST(test_slot_cancel_race);
+    RUN_TEST(test_pause_holders);
+    RUN_TEST(test_hid_table);
+    RUN_TEST(test_trace_ring);
+    RUN_TEST(test_crc_adler);
+    RUN_TEST(test_png);
+    RUN_TEST(test_png_sink_failure_is_reported);
+    return UNITY_END();
+}

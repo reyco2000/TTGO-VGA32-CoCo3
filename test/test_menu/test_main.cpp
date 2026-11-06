@@ -3439,6 +3439,79 @@ void test_network_cfg_wifi_file_round_trip()
 
 // input_ps2.cpp's handleKey through menuRoute: the text entry takes repeats, the Key
 // Mapper's raw screens still drop them (Task 36), F3 always reaches the menu.
+void test_netcfg_debug()
+{
+    TEST_ASSERT_FALSE(netCfgDebug(nullptr));
+    TEST_ASSERT_FALSE(netCfgDebug(""));
+    TEST_ASSERT_FALSE(netCfgDebug("network=on\nssid=x\n"));
+    TEST_ASSERT_TRUE(netCfgDebug("debug = ON\r\n"));
+    TEST_ASSERT_FALSE(netCfgDebug("debug=off"));
+    TEST_ASSERT_TRUE(netCfgDebug("debug=on\ndebug=maybe\n"));     // an unknown value is skipped
+    TEST_ASSERT_FALSE(netCfgDebug("debug=on\nDEBUG=Off\n"));      // the last one counts
+
+    char out[kNetCfgMax + kNetCfgDebugSlack];
+    const char* old = "ssid=Net\r\nnetwork=on\r\npassword=12345678\ndrivewire=on\ndw_host=h\ndebug=off\nother=1";
+    TEST_ASSERT_TRUE(netCfgSerializeDebug(true, old, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("ssid=Net\nnetwork=on\npassword=12345678\ndrivewire=on\ndw_host=h\nother=1\ndebug=on\n", out);
+    TEST_ASSERT_TRUE(netCfgDebug(out));
+    char again[sizeof out];
+    TEST_ASSERT_TRUE(netCfgSerializeDebug(true, out, again, sizeof again));
+    TEST_ASSERT_EQUAL_STRING(out, again);
+    TEST_ASSERT_TRUE(netCfgSerializeDebug(false, out, again, sizeof again));
+    TEST_ASSERT_FALSE(netCfgDebug(again));
+    TEST_ASSERT_TRUE(strstr(again, "debug=off\n") != nullptr);
+    TEST_ASSERT_TRUE(netCfgSerializeDebug(true, nullptr, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("debug=on\n", out);
+    // The other writers keep a debug= line.
+    TEST_ASSERT_TRUE(netCfgSerialize(true, "debug=on\n", out, sizeof out));
+    TEST_ASSERT_TRUE(netCfgDebug(out));
+    TEST_ASSERT_FALSE(netCfgSerializeDebug(true, old, out, 8));         // too small
+}
+
+void test_netcfg_dw_serialize()
+{
+    char out[kNetCfgMax + kNetCfgDwSlack];
+    const char* old = "network=on\nssid=Net\nDrivewire = off\ndw_host=old\ndw_port=1\ndw_rom=timeout\ndebug=on\n";
+    NetDw dw;
+    memset(&dw, 0, sizeof dw);
+    strcpy(dw.host, "192.168.8.137");
+    dw.port = 6800;
+    dw.romTimeout = true;
+    TEST_ASSERT_TRUE(netCfgSerializeDw(true, dw, old, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("network=on\nssid=Net\ndebug=on\ndrivewire=on\ndw_host=192.168.8.137\ndw_port=6800\ndw_rom=timeout\n", out);
+    NetDw back;
+    TEST_ASSERT_TRUE(netCfgDw(out, &back) == DwCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING(dw.host, back.host);
+    TEST_ASSERT_EQUAL_UINT16(6800, back.port);
+    TEST_ASSERT_TRUE(back.romTimeout);
+    TEST_ASSERT_TRUE(netCfgDebug(out));
+    TEST_ASSERT_TRUE(netCfgParse(out));
+    // Idempotent.
+    char again[sizeof out];
+    TEST_ASSERT_TRUE(netCfgSerializeDw(true, back, out, again, sizeof again));
+    TEST_ASSERT_EQUAL_STRING(out, again);
+    // Off keeps the host (and the rest) for the next time.
+    TEST_ASSERT_TRUE(netCfgSerializeDw(false, back, out, again, sizeof again));
+    TEST_ASSERT_TRUE(strstr(again, "drivewire=off\n") != nullptr);
+    TEST_ASSERT_TRUE(netCfgDw(again, &back) == DwCfg::Off);
+    TEST_ASSERT_TRUE(strstr(again, "dw_host=192.168.8.137\n") != nullptr);
+    TEST_ASSERT_TRUE(strstr(again, "dw_port=6800\n") != nullptr);
+    // No host: no dw_host line; the standard ROM.
+    memset(&dw, 0, sizeof dw);
+    dw.port = kDwDefaultPort;
+    TEST_ASSERT_TRUE(netCfgSerializeDw(true, dw, nullptr, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("drivewire=on\ndw_port=65504\ndw_rom=standard\n", out);
+    TEST_ASSERT_TRUE(netCfgDw(out, &back) == DwCfg::NoHost);
+    // Values that would not read back, and a too small buffer.
+    strcpy(dw.host, "bad host");
+    TEST_ASSERT_FALSE(netCfgSerializeDw(true, dw, nullptr, out, sizeof out));
+    strcpy(dw.host, "h");
+    dw.port = 0;
+    TEST_ASSERT_FALSE(netCfgSerializeDw(true, dw, nullptr, out, sizeof out));
+    dw.port = 1;
+    TEST_ASSERT_FALSE(netCfgSerializeDw(true, dw, nullptr, out, 10));
+}
+
 void test_menu_route_text_entry_and_the_key_mapper()
 {
     using emu::MenuRoute;
@@ -3736,6 +3809,8 @@ int main(int, char**)
     RUN_TEST(test_wifi_scan_list_merges_sorts_and_limits);
     RUN_TEST(test_network_cfg_serialize_wifi_keeps_other_lines);
     RUN_TEST(test_network_cfg_wifi_file_round_trip);
+    RUN_TEST(test_netcfg_debug);
+    RUN_TEST(test_netcfg_dw_serialize);
     RUN_TEST(test_menu_route_text_entry_and_the_key_mapper);
     RUN_TEST(test_wifi_link_stop_and_its_leave_event);
     RUN_TEST(test_wifi_link_leave_event_expires);

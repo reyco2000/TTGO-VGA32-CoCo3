@@ -13,6 +13,7 @@
 //                   network=on and a dw_host
 //   dw_host=<host>  the DriveWire server, an IPv4 address or a name, 1 to 63 bytes
 //   dw_port=<n>     its TCP port, 1 to 65535 (default 65504)
+//   debug=on        the debug HTTP API (default off); used only with network=on
 //   dw_rom=standard the HDB-DOS for the Becker port in the cartridge slot on DriveWire boots
 //                   (in place of disk11.rom): standard is /coco/roms/hdbdw3bc3.rom (the
 //                   default), timeout is hdbdw3bc3t.rom, the same with a 2 s DriveWire timeout
@@ -27,6 +28,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 // The most of the file read or written; past it the file counts as unreadable: Network Off
@@ -308,4 +310,90 @@ inline DwCfg netCfgDw(const char* text, NetDw* out)
     if (!portOk) return DwCfg::BadPort;
     memcpy(out->host, host, hostLen);
     return DwCfg::Ok;
+}
+
+// --- Debug API ----------------------------------------------------------------------------
+
+// debug=on (any case) turns the debug HTTP API on; the last debug= line with on or off counts,
+// no such line is off.
+inline bool netCfgDebug(const char* text)
+{
+    using namespace netcfg_detail;
+    bool on = false;
+    while (text && *text) {
+        const char* next;
+        const size_t len = lineAt(text, &next);
+        const char* v;
+        size_t vlen;
+        if (keyLine(text, len, "debug", &v, &vlen)) {
+            if (vlen == 2 && startsNoCase(v, vlen, "on")) on = true;
+            else if (vlen == 3 && startsNoCase(v, vlen, "off")) on = false;
+        }
+        text = next;
+    }
+    return on;
+}
+
+namespace netcfg_detail {
+
+// Copy the lines of old to out at *off but those of the keys (null-terminated list); false if
+// out (size n) is too small.
+inline bool copyLinesWithout(const char* old, const char* const* keys, char* out, size_t n, size_t* off)
+{
+    while (old && *old) {
+        const char* next;
+        const size_t len = lineAt(old, &next);
+        bool drop = false;
+        for (const char* const* k = keys; *k && !drop; k++) {
+            const char* v;
+            size_t vlen;
+            drop = keyLine(old, len, *k, &v, &vlen);
+        }
+        if (!drop) {
+            if (*off + len + 1 >= n) return false;
+            memcpy(out + *off, old, len);
+            *off += len;
+            out[(*off)++] = '\n';
+        }
+        old = next;
+    }
+    return true;
+}
+
+} // namespace netcfg_detail
+
+// What the two functions below can add to the old text.
+constexpr size_t kNetCfgDebugSlack = 16;
+constexpr size_t kNetCfgDwSlack = 128;
+
+// The file to write into out (size n, NUL included): every line of old (null for none) but
+// its debug= lines, then "debug=on" or "debug=off". False if out is too small.
+inline bool netCfgSerializeDebug(bool on, const char* old, char* out, size_t n)
+{
+    using namespace netcfg_detail;
+    static const char* const keys[] = {"debug", nullptr};
+    size_t off = 0;
+    if (!copyLinesWithout(old, keys, out, n, &off)) return false;
+    const int w = snprintf(out + off, n - off, "debug=%s\n", on ? "on" : "off");
+    return w >= 0 && size_t(w) < n - off;
+}
+
+// The same for the DriveWire keys: every line of old but drivewire=, dw_host=, dw_port= and
+// dw_rom=, then drivewire=on or off and, with a host, the other three (so Off keeps the host
+// for the next time). False if out is too small or the host or port would not read back.
+inline bool netCfgSerializeDw(bool on, const NetDw& dw, const char* old, char* out, size_t n)
+{
+    using namespace netcfg_detail;
+    static const char* const keys[] = {"drivewire", "dw_host", "dw_port", "dw_rom", nullptr};
+    const size_t hl = strnlen(dw.host, kDwHostMax + 1);
+    if (hl > kDwHostMax || dw.port == 0) return false;
+    for (size_t i = 0; i < hl; i++)
+        if (!hostChar(dw.host[i])) return false;
+    size_t off = 0;
+    if (!copyLinesWithout(old, keys, out, n, &off)) return false;
+    const int w = hl ? snprintf(out + off, n - off, "drivewire=%s\ndw_host=%s\ndw_port=%u\ndw_rom=%s\n",
+                                on ? "on" : "off", dw.host, unsigned(dw.port), dw.romTimeout ? "timeout" : "standard")
+                     : snprintf(out + off, n - off, "drivewire=%s\ndw_port=%u\ndw_rom=%s\n", on ? "on" : "off",
+                                unsigned(dw.port), dw.romTimeout ? "timeout" : "standard");
+    return w >= 0 && size_t(w) < n - off;
 }
