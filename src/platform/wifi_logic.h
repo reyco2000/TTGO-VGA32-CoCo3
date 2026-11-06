@@ -32,6 +32,9 @@ public:
     static constexpr uint32_t kFirstRetryMs = 1000, kMaxRetryMs = 30000, kHeapReportMs = 10000;
     // WIFI_REASON_ASSOC_LEAVE: the station itself left, which is what esp_wifi_disconnect gives.
     static constexpr uint8_t kReasonLeave = 8;
+    // How long after a stop() its leave event is still expected. Past it a reason 8 is an
+    // ordinary failure, so a leave that never came cannot hide a later one.
+    static constexpr uint32_t kLeaveWaitMs = 3000;
 
     void off() { set(WifiState::Off); }
     void noConfig(bool invalid)
@@ -57,11 +60,14 @@ public:
     }
     // The caller is about to call esp_wifi_disconnect: no retries from here. If the station
     // was associated or trying, the driver's own "left" event (kReasonLeave) is still to
-    // come, maybe after a new connect: that one event is not a failure.
-    void stop()
+    // come, maybe after a new connect: that one event, within kLeaveWaitMs, is not a failure.
+    void stop(uint32_t nowMs)
     {
         // A stop on a stop keeps the one still to come (Disconnect, then Connect).
-        leavePending_ = leavePending_ || state_ == WifiState::Connecting || state_ == WifiState::Connected;
+        if (state_ == WifiState::Connecting || state_ == WifiState::Connected) {
+            leavePending_ = true;
+            leaveUntil_ = nowMs + kLeaveWaitMs;
+        }
         retry_ = false;
         set(WifiState::Stopped);
     }
@@ -81,6 +87,7 @@ public:
     // WIFI_EVENT_STA_DISCONNECTED. A second one while a retry waits only updates the reason.
     void disconnected(uint8_t reason, uint32_t nowMs)
     {
+        if (leavePending_ && int32_t(nowMs - leaveUntil_) >= 0) leavePending_ = false;    // never came
         if (reason == kReasonLeave && leavePending_) {
             leavePending_ = false;      // the one stop() said was coming
             return;
@@ -168,6 +175,7 @@ private:
     bool invalid_ = false, retry_ = false, everConnected_ = false, reported_ = false, leavePending_ = false;
     uint8_t reason_ = 0;
     uint8_t ip_[4] = {};
+    uint32_t leaveUntil_ = 0;
     uint32_t retryAt_ = 0, delayMs_ = kFirstRetryMs, lastDelayMs_ = 0, connectedAt_ = 0, changes_ = 0;
 };
 

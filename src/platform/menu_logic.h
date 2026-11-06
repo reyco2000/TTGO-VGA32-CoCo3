@@ -1276,6 +1276,9 @@ private:
     // --- the WiFi screen: sv_wifi.cpp -------------------------------------------------
 
     static constexpr uint8_t kMsgShort = 1, kMsgSpaces = 2;
+    // The entry field's text, at most: the row's from its label at x + 12 to 12 short of
+    // the window's right edge.
+    static constexpr int kFieldMaxW = menudraw::SVP_W - 24;
 
     void wipeText()
     {
@@ -1665,7 +1668,11 @@ private:
         char field[kWifiPassMax + 2];
         const size_t len = strlen(wfText_), keep = 39;
         snprintf(field, sizeof field, "%s_", len > keep ? wfText_ + len - keep : wfText_);
-        sv_render_popup_row(c, ry, field, nullptr, true);
+        // Fewer if wide glyphs would run past the row (font 2, as the row draws it).
+        c.setTextFont(2);
+        const char* shown = field;
+        while (shown[1] && c.textWidth(shown) > kFieldMaxW) shown++;
+        sv_render_popup_row(c, ry, shown, nullptr, true);
         for (volatile char* p = field; p < field + sizeof field; p++) *p = 0;
     }
 

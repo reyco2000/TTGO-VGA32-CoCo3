@@ -285,7 +285,7 @@ void wifiForget()
 {
     char why[32], msg[kMenuCols + 1];
     const bool ok = networkConfigSaveWifi(nullptr, nullptr, why, sizeof why);
-    wifiDisconnect();
+    wifiForgetDriver();
     s_model.setWifiSaved(networkSavedSsid());
     if (ok) s_model.setWifiNote("");
     snprintf(msg, sizeof msg, ok ? "WiFi network forgotten" : "Not forgotten: %s", why);

@@ -221,10 +221,15 @@ bool wifiScanDone();                        // the scan has ended: take its resu
 int wifiScanTake(WifiNet* out, int max);
 void wifiScanCancel();                      // stops a scan and frees what it found
 // Connects to w (copied into the driver's config; the caller wipes w), from any state:
-// a connection there is left first. False if esp_wifi_set_config failed.
+// a connection there is left first. False if esp_wifi_set_config failed (then Stopped).
+// These calls, and wifiTick's retry, are serialised: a decision and its driver call are
+// never split by another (wifi_sta.cpp).
 bool wifiConnectTo(const NetWifi& w);
 // Leaves the network and stays off it (Stopped) until wifiConnectTo or the next boot.
 void wifiDisconnect();
+// Forget: as wifiDisconnect, and the driver's config (SSID, password) and the panel's SSID
+// are cleared too.
+void wifiForgetDriver();
 
 // --- rom_loader.cpp ---------------------------------------------------------
 constexpr const char* kSdMountPath = "/sdcard";     // FAT volume, for stdio paths

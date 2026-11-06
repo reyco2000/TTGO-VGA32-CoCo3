@@ -548,8 +548,8 @@ scan done` (free, low-water, largest) give that peak on the board.
 
 | Build (Task 43b) | `.iram0.text` | IRAM free | `.dram0.data` | `.dram0.bss` | static DRAM left |
 |---|---|---|---|---|---|
-| plain | 127511 | 2532 | 26612 | 51608 | 46352 |
-| VGA_STATS | 128027 | 2016 | 26724 | 53744 | 44104 |
+| plain | 127511 | 2532 | 26628 | 51624 | 46320 |
+| VGA_STATS | 128027 | 2016 | 26724 | 53760 | 44088 |
 
 ### ROM in PSRAM (Task 43a fix)
 

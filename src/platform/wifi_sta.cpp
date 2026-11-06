@@ -28,8 +28,12 @@
 //
 // Everything is on core 0: the WiFi task (cfg.wifi_task_core_id), lwIP's (sdkconfig), the
 // default event loop's (task_pin.cpp's --wrap), sysTask, inputTask (the menu). The event
-// handlers only update the state under a mutex; sysTask's wifiTick does the logging and
-// the reconnects.
+// handlers only update the state under a mutex (s_lock); sysTask's wifiTick does the logging
+// and the reconnects. A second mutex (s_api) is held across each decision and the driver
+// call it leads to (a retry and its esp_wifi_connect; a menu stop and its disconnect), so a
+// retry cannot rejoin after a menu Disconnect or Forget: inputTask outranks sysTask and
+// could otherwise run between the two. Always s_api first, then s_lock, never the other way;
+// the event handlers take s_lock only.
 #include <Arduino.h>
 #include <cstring>
 #include "esp_event.h"
@@ -46,7 +50,11 @@ SemaphoreHandle_t s_lock;
 // Under s_lock: the SSID the driver has (for the log and the menu; the password is never
 // kept here), and a scan's end.
 char s_ssid[kWifiSsidMax + 1];
-bool s_scanDone;
+// Scans started (a scan_start that returned OK) and SCAN_DONE events seen: the current scan
+// has ended when they are equal. A cancelled scan's own SCAN_DONE, coming late, is the one
+// it was owed and does not end the next scan early.
+uint32_t s_scansStarted, s_scansDone;
+SemaphoreHandle_t s_api;
 bool s_driver;                      // started at boot; written before inputTask exists
 // The most scan records taken from the driver (~80 bytes each, PSRAM): it lists them
 // strongest first, so the weakest are the ones lost past this.
@@ -60,6 +68,10 @@ struct Lock {
     Lock() { if (s_lock) xSemaphoreTake(s_lock, portMAX_DELAY); }
     ~Lock() { if (s_lock) xSemaphoreGive(s_lock); }
 };
+struct Api {
+    Api() { if (s_api) xSemaphoreTake(s_api, portMAX_DELAY); }
+    ~Api() { if (s_api) xSemaphoreGive(s_api); }
+};
 
 void onEvent(void*, esp_event_base_t base, int32_t id, void* data)
 {
@@ -70,7 +82,7 @@ void onEvent(void*, esp_event_base_t base, int32_t id, void* data)
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         s_link.disconnected(static_cast<wifi_event_sta_disconnected_t*>(data)->reason, now);
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
-        s_scanDone = true;
+        s_scansDone++;
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         // addr is in network order: its bytes in memory are a.b.c.d.
         const auto* e = static_cast<ip_event_got_ip_t*>(data);
@@ -205,7 +217,8 @@ void wifiBegin(bool network, WifiCfg cfg, const NetWifi& wifi)
         return;
     }
     s_lock = xSemaphoreCreateMutex();
-    if (!s_lock) {
+    s_api = xSemaphoreCreateMutex();
+    if (!s_lock || !s_api) {
         s_link.startFailed();
         Serial.println("wifi: no memory for its lock, WiFi off");
         return;
@@ -249,11 +262,25 @@ void wifiTick()
     bool retry, report, changed;
     WifiLink link;
     char ssid[kWifiSsidMax + 1];
+    esp_err_t connectErr = ESP_OK;
     {
+        // The retry's decision and its connect under s_api: no menu stop between them.
+        // The logging comes after, out of it.
+        Api api;
+        {
+            Lock lock;
+            retry = s_link.retryDue(now);
+            if (retry) s_link.connecting();
+            report = s_link.heapReportDue(now);
+        }
+        if (retry) {
+            connectErr = esp_wifi_connect();
+            if (connectErr != ESP_OK) {
+                Lock lock;
+                s_link.disconnected(0, now);
+            }
+        }
         Lock lock;
-        retry = s_link.retryDue(now);
-        if (retry) s_link.connecting();
-        report = s_link.heapReportDue(now);
         link = s_link;
         strcpy(ssid, s_ssid);
     }
@@ -281,14 +308,7 @@ void wifiTick()
             break;
         }
     }
-    if (retry) {
-        const esp_err_t e = esp_wifi_connect();
-        if (e != ESP_OK) {
-            Serial.printf("wifi: esp_wifi_connect: %s\n", esp_err_to_name(e));
-            Lock lock;
-            s_link.disconnected(0, now);
-        }
-    }
+    if (connectErr != ESP_OK) Serial.printf("wifi: esp_wifi_connect: %s\n", esp_err_to_name(connectErr));
     if (report) printHeap("10 s after connecting");
 }
 
@@ -323,15 +343,15 @@ bool wifiDriverUp() { return s_driver; }
 bool wifiScanStart()
 {
     if (!s_driver) return false;
+    Api api;
     bool leave = false;
     {
         Lock lock;
-        s_scanDone = false;
         // A connection being tried makes the scan fail (ESP_ERR_WIFI_STATE): stopped, as
         // TTGO-VGA32-COCO does; the user is about to pick a network anyway.
         const WifiState st = s_link.state();
         if (st == WifiState::Connecting || (st == WifiState::Failed && s_link.retrying())) {
-            s_link.stop();
+            s_link.stop(millis());
             leave = true;
         }
     }
@@ -348,6 +368,10 @@ bool wifiScanStart()
         Serial.printf("wifi: esp_wifi_scan_start: %s\n", esp_err_to_name(e));
         return false;
     }
+    {
+        Lock lock;
+        s_scansStarted++;
+    }
     Serial.println("wifi: scanning");
     return true;
 }
@@ -355,16 +379,13 @@ bool wifiScanStart()
 bool wifiScanDone()
 {
     Lock lock;
-    return s_scanDone;
+    return s_scansStarted != 0 && s_scansDone == s_scansStarted;
 }
 
 int wifiScanTake(WifiNet* out, int max)
 {
     if (!s_driver) return -1;
-    {
-        Lock lock;
-        s_scanDone = false;
-    }
+    Api api;
     uint16_t found = 0;
     if (esp_wifi_scan_get_ap_num(&found) != ESP_OK) {
         esp_wifi_clear_ap_list();
@@ -399,21 +420,37 @@ int wifiScanTake(WifiNet* out, int max)
 void wifiScanCancel()
 {
     if (!s_driver) return;
+    Api api;
     esp_wifi_scan_stop();
+    // The stopped scan's SCAN_DONE comes through the event loop: wait for it a little, so
+    // the next scan's count starts even. One that does not come in 200 ms is given up on.
+    for (int i = 0; i < 20; i++) {
+        {
+            Lock lock;
+            if (s_scansDone == s_scansStarted) break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
     esp_wifi_clear_ap_list();
     Lock lock;
-    s_scanDone = false;
+    s_scansDone = s_scansStarted;
 }
 
 bool wifiConnectTo(const NetWifi& w)
 {
     if (!s_driver) return false;
+    Api api;
     {
         Lock lock;
-        s_link.stop();      // a connection there now: its leave event is not a failure
+        s_link.stop(millis());      // a connection there now: its leave event is not a failure
     }
     esp_wifi_disconnect();
-    if (!ok(setConfig(w), "esp_wifi_set_config")) return false;     // Stopped
+    const esp_err_t set = setConfig(w);
+    if (set != ESP_OK) {
+        // Only this connect failed: the driver is still up, Stopped.
+        Serial.printf("wifi: esp_wifi_set_config: %s, not connecting\n", esp_err_to_name(set));
+        return false;
+    }
     {
         Lock lock;
         strcpy(s_ssid, w.ssid);
@@ -432,10 +469,28 @@ bool wifiConnectTo(const NetWifi& w)
 void wifiDisconnect()
 {
     if (!s_driver) return;
+    Api api;
     {
         Lock lock;
-        s_link.stop();
+        s_link.stop(millis());
     }
     esp_wifi_disconnect();
     Serial.println("wifi: disconnected from the menu");
+}
+
+void wifiForgetDriver()
+{
+    if (!s_driver) return;
+    Api api;
+    {
+        Lock lock;
+        s_link.stop(millis());
+        s_ssid[0] = 0;
+    }
+    esp_wifi_disconnect();
+    // The driver's copy of the old SSID and password goes too (storage RAM: no flash).
+    wifi_config_t wc = {};
+    const esp_err_t e = esp_wifi_set_config(WIFI_IF_STA, &wc);
+    if (e != ESP_OK) Serial.printf("wifi: esp_wifi_set_config (forget): %s\n", esp_err_to_name(e));
+    Serial.println("wifi: network forgotten, disconnected");
 }

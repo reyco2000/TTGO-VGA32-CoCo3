@@ -3230,12 +3230,12 @@ void test_wifi_link_stop_and_its_leave_event()
     WifiLink l;
     l.connecting();
     l.gotIp(kIp, 100);
-    l.stop();
+    l.stop(150);
     TEST_ASSERT_TRUE(l.state() == WifiState::Stopped);
     TEST_ASSERT_EQUAL_STRING("Disconnected", wifiText(l).c_str());
     TEST_ASSERT_TRUE(l.leavePending());
     // Disconnect, then Connect at once: the leave event lands on the new try and is not a failure.
-    l.stop();
+    l.stop(150);
     TEST_ASSERT_TRUE(l.leavePending());
     l.userConnect();
     l.disconnected(WifiLink::kReasonLeave, 200);
@@ -3247,7 +3247,7 @@ void test_wifi_link_stop_and_its_leave_event()
     TEST_ASSERT_TRUE(l.retrying());
     TEST_ASSERT_EQUAL_UINT32(1000, l.lastRetryDelayMs());
     // Stopped: no retries, events and IPs ignored.
-    l.stop();
+    l.stop(350);
     TEST_ASSERT_FALSE(l.leavePending());        // it was not associated
     TEST_ASSERT_FALSE(l.retryDue(100000));
     l.disconnected(2, 400);
@@ -3256,10 +3256,10 @@ void test_wifi_link_stop_and_its_leave_event()
     // A connect from the menu from NoConfig; an IP clears a leave never seen.
     WifiLink n;
     n.noConfig(false);
-    n.stop();
+    n.stop(5);
     TEST_ASSERT_FALSE(n.leavePending());
     n.userConnect();
-    n.stop();
+    n.stop(5);
     TEST_ASSERT_TRUE(n.leavePending());
     n.userConnect();
     n.gotIp(kIp, 10);
@@ -3269,6 +3269,59 @@ void test_wifi_link_stop_and_its_leave_event()
     n.stateText(st, sizeof st);
     TEST_ASSERT_EQUAL_STRING("Connected", st);
     TEST_ASSERT_EQUAL_STRING("192.168.1.50", wifiText(n).c_str());
+}
+
+// The ignore-once of the leave event lasts kLeaveWaitMs: past it a reason 8 is a failure.
+void test_wifi_link_leave_event_expires()
+{
+    WifiLink l;
+    l.connecting();
+    l.stop(1000);                                   // was trying: a leave may come
+    TEST_ASSERT_TRUE(l.leavePending());
+    l.userConnect();
+    l.disconnected(WifiLink::kReasonLeave, 1000 + WifiLink::kLeaveWaitMs - 1);     // just in time
+    TEST_ASSERT_TRUE(l.state() == WifiState::Connecting);
+    // A leave that never came: the next reason 8, later, fails and retries.
+    l.stop(5000);
+    l.userConnect();
+    l.disconnected(WifiLink::kReasonLeave, 5000 + WifiLink::kLeaveWaitMs);
+    TEST_ASSERT_TRUE(l.state() == WifiState::Failed);
+    TEST_ASSERT_TRUE(l.retrying());
+    TEST_ASSERT_EQUAL_UINT8(WifiLink::kReasonLeave, l.reason());
+    TEST_ASSERT_FALSE(l.leavePending());
+    // Across the millisecond wrap.
+    WifiLink w;
+    w.connecting();
+    w.stop(0xFFFFFF00u);
+    w.userConnect();
+    w.disconnected(WifiLink::kReasonLeave, 0x100u);  // 512 ms later
+    TEST_ASSERT_TRUE(w.state() == WifiState::Connecting);
+}
+
+// A canvas whose font 2 is 12 pixels a glyph: the field drops characters to stay in its row.
+struct WideCanvas : RecCanvas {
+    int16_t textWidth(const char* s) const { return int16_t(strlen(s) * 12); }
+};
+void test_wifi_entry_field_stays_in_the_popup_with_wide_glyphs()
+{
+    MenuModel m;
+    openWifiScreen(m);
+    scanTo(m);
+    m.key(MenuKey::Enter, true);
+    type(m, std::string(50, 'W').c_str());
+    WideCanvas wide;
+    m.invalidate();
+    m.render(wide);
+    const Text* field = nullptr;
+    for (const Text& t : wide.texts)
+        if (!t.s.empty() && t.s.back() == '_') field = &t;
+    TEST_ASSERT_NOT_NULL(field);
+    TEST_ASSERT_TRUE(int(field->s.size()) * 12 <= SVP_W - 24);
+    TEST_ASSERT_TRUE(field->x + int(field->s.size()) * 12 <= (W + SVP_W) / 2 - 12);
+    TEST_ASSERT_EQUAL_size_t(size_t((SVP_W - 24) / 12), field->s.size());   // as many as fit
+    // With the board's 8-pixel font all 39 and the cursor fit.
+    render(m);
+    TEST_ASSERT_TRUE(shown((std::string(39, 'W') + "_").c_str()));
 }
 
 int main(int, char**)
@@ -3409,5 +3462,7 @@ int main(int, char**)
     RUN_TEST(test_network_cfg_wifi_file_round_trip);
     RUN_TEST(test_menu_route_text_entry_and_the_key_mapper);
     RUN_TEST(test_wifi_link_stop_and_its_leave_event);
+    RUN_TEST(test_wifi_link_leave_event_expires);
+    RUN_TEST(test_wifi_entry_field_stays_in_the_popup_with_wide_glyphs);
     return UNITY_END();
 }
