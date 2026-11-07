@@ -72,6 +72,11 @@ the card (a save interrupted by a power cut), a save from the menu fails rather 
 its lines: fix the file on a PC. The password is never printed on the serial port or shown
 on the screen (except as you type it on the WiFi screen).
 
+`debug=on|off` (default off) turns on the HTTP debug API; Setup > Debug Server sets it. It
+needs `network=on` and a WiFi connection. See [docs/debug-api.md](docs/debug-api.md): with it
+you can read and write registers and memory, press keys, mount disks, take screenshots and
+trace the DriveWire port from a PC, with curl or an MCP bridge.
+
 ### DriveWire
 
 The Becker port is the emulator-only DriveWire link: HDB-DOS (or NitrOS-9 built for the
