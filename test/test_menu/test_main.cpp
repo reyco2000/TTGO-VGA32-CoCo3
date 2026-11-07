@@ -5480,6 +5480,93 @@ void test_hex_dump_file_commit_and_abandon()
     TEST_ASSERT_FALSE(f.open((std::string(g_root) + "/no/such/dir/x.tmp").c_str(), buf, sizeof buf));
     TEST_ASSERT_FALSE(f.lines(0, mem, nullptr, 16, 4));
 }
+// A hard reset during a dump cancels it: the file being written and a finished CPU file go.
+void test_dump_reset_watch_and_discard()
+{
+    DbgResetWatch w;
+    w.start = 7;
+    TEST_ASSERT_FALSE(w.hit(7, false));
+    TEST_ASSERT_TRUE(w.hit(8, false));      // core 1 took a reset
+    TEST_ASSERT_TRUE(w.hit(7, true));       // one asked for, not taken yet
+    const std::string tmp = std::string(g_root) + "/R-RAM.tmp", cpu = std::string(g_root) + "/R-CPU.txt";
+    FILE* c = fopen(cpu.c_str(), "wb");
+    fputs("x", c);
+    fclose(c);
+    char buf[100];
+    uint8_t mem[16] = {};
+    HexDumpFile f;
+    TEST_ASSERT_TRUE(f.open(tmp.c_str(), buf, sizeof buf));
+    TEST_ASSERT_TRUE(f.lines(0, mem, nullptr, 16, 4));
+    dbgDumpDiscard(f, tmp.c_str(), cpu.c_str());
+    TEST_ASSERT_FALSE(fileThere(tmp));
+    TEST_ASSERT_FALSE(fileThere(cpu));
+    // In the CPU file: no finished file to remove.
+    TEST_ASSERT_TRUE(f.open(tmp.c_str(), buf, sizeof buf));
+    dbgDumpDiscard(f, tmp.c_str(), nullptr);
+    TEST_ASSERT_FALSE(fileThere(tmp));
+    // Cancelled with a reason shows it.
+    MenuModel m;
+    openTile(m, MenuTile::Debug);
+    m.key(MenuKey::Left, true);
+    DumpView v;
+    v.phase = DumpPhase::Cancelled;
+    snprintf(v.error, sizeof v.error, "machine reset");
+    m.debug().setDump(v);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Cancelled: machine reset"));
+    TEST_ASSERT_TRUE(shown("Nothing was saved."));
+}
+// No card: the Dump page says so and Enter does nothing.
+void test_dump_page_without_card()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Debug);
+    m.key(MenuKey::Left, true);
+    DumpView v;
+    v.card = false;
+    m.debug().setDump(v);
+    render(m);
+    TEST_ASSERT_TRUE(shown("No SD card"));
+    TEST_ASSERT_FALSE(shown("[ENTER] Save"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    v.card = true;
+    snprintf(v.name, sizeof v.name, "DUMP001");
+    m.debug().setDump(v);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::DumpStart);
+}
+// A failed rename is told apart from a failed write.
+void test_hex_dump_file_rename_failure_flag()
+{
+    const std::string tmp = std::string(g_root) + "/F-RAM.tmp", dir = std::string(g_root) + "/F-DIR.txt";
+    mkdir(dir.c_str(), 0700);
+    char buf[100];
+    uint8_t mem[16] = {};
+    HexDumpFile f;
+    TEST_ASSERT_TRUE(f.open(tmp.c_str(), buf, sizeof buf));
+    TEST_ASSERT_TRUE(f.lines(0, mem, nullptr, 16, 4));
+    TEST_ASSERT_FALSE(f.commit(tmp.c_str(), dir.c_str()));
+    TEST_ASSERT_TRUE(f.renameFailed());
+    const std::string ok = std::string(g_root) + "/F-OK.txt";
+    TEST_ASSERT_TRUE(f.open(tmp.c_str(), buf, sizeof buf));
+    TEST_ASSERT_TRUE(f.commit(tmp.c_str(), ok.c_str()));
+    TEST_ASSERT_FALSE(f.renameFailed());
+}
+// The hex keys clear the status line on the Debug screen only.
+void test_hex_keys_leave_status_outside_debug()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Disks);
+    m.setStatus("Cannot write the disk: card full?");
+    for (MenuKey k : {MenuKey::KeyA, MenuKey::Key5, MenuKey::KeyF})
+        TEST_ASSERT_TRUE(m.key(k, true) == MenuAct::None);
+    TEST_ASSERT_EQUAL_STRING("Cannot write the disk: card full?", m.statusText());
+    m.key(MenuKey::Esc, true);
+    openTile(m, MenuTile::Debug);
+    m.setStatus("x");
+    m.key(MenuKey::Right, true);
+    m.key(MenuKey::KeyA, true);
+    TEST_ASSERT_EQUAL_STRING("", m.statusText());
+}
 // From the Debug tile: Left/Right wrap over the three pages, Esc goes back to the tile.
 void test_debug_pages_and_back()
 {
@@ -5920,6 +6007,10 @@ int main(int, char**)
     RUN_TEST(test_debug_status_lines);
     RUN_TEST(test_debug_dump_names);
     RUN_TEST(test_hex_dump_file_commit_and_abandon);
+    RUN_TEST(test_dump_reset_watch_and_discard);
+    RUN_TEST(test_dump_page_without_card);
+    RUN_TEST(test_hex_dump_file_rename_failure_flag);
+    RUN_TEST(test_hex_keys_leave_status_outside_debug);
     RUN_TEST(test_debug_pages_and_back);
     RUN_TEST(test_debug_memory_page_address_keys);
     RUN_TEST(test_debug_keys_while_dumping);

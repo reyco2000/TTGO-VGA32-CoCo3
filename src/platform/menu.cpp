@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
+#include <cstring>
+#include <dirent.h>
 #include <string>
 #include "esp_heap_caps.h"
 #include "esp_system.h"
@@ -72,6 +74,7 @@ void freeList() { heap_caps_free(s_model.list().clear()); }
 void freeNets() { heap_caps_free(s_model.takeNets()); }
 
 void dumpCancel();
+void dumpCancelReset();
 
 void close()
 {
@@ -97,6 +100,7 @@ void reset(int kind)
     // next frame; a hard reset's RAM clear then goes on paced, paused or running, with the
     // CPU held until it is done (main.cpp).
     menuRequestReset(g_resetRequest, kind);
+    if (kind == kResetHard) dumpCancelReset();      // a dump of two machine states is no dump
     close();
 }
 
@@ -473,8 +477,29 @@ DumpView dumpIdleView()
     bool hd6309;
     emuMachineNow(&blocks, &hd6309);
     v.ramKB = blocks * 8;
-    dbgDumpName(dumpFileExists, v.name);
+    char coco[40];
+    snprintf(coco, sizeof coco, "%s/coco", kSdMountPath);
+    v.card = exists(coco);
+    if (v.card) dbgDumpName(dumpFileExists, v.name);
     return v;
+}
+
+// A power loss mid-dump leaves DUMPnnn-*.tmp: removed when the Dump page is opened (once a
+// visit, core 0). Never while a dump runs: its own tmp is in use.
+bool s_tmpSwept = false;
+void sweepDumpTmp()
+{
+    char dir[40];
+    snprintf(dir, sizeof dir, "%s%s", kSdMountPath, kDbgDumpDir);
+    DIR* d = opendir(dir);
+    if (!d) return;
+    char path[96];
+    while (const dirent* e = readdir(d)) {
+        const size_t n = strlen(e->d_name);
+        if (n < 4 || strncmp(e->d_name, "DUMP", 4) != 0 || strcmp(e->d_name + n - 4, ".tmp") != 0) continue;
+        if (snprintf(path, sizeof path, "%s%s", dir, e->d_name) < int(sizeof path)) remove(path);
+    }
+    closedir(d);
 }
 
 // DebugRead: what the page on show needs.
@@ -483,17 +508,23 @@ void pollDebug()
     DebugScreen& d = s_model.debug();
     switch (d.page()) {
     case DebugPage::Status: {
+        s_tmpSwept = false;
         DebugState st;
         if (readState(&st)) d.setState(st);
         break;
     }
     case DebugPage::Memory: {
+        s_tmpSwept = false;
         DebugWindow w;
         if (readWindow(&w)) d.setWindow(w);
         break;
     }
     default:
-        if (d.dump().phase != DumpPhase::Running) d.setDump(dumpIdleView());
+        if (d.dump().phase != DumpPhase::Running) {
+            if (!s_tmpSwept) sweepDumpTmp();
+            s_tmpSwept = true;
+            d.setDump(dumpIdleView());
+        }
         break;
     }
 }
@@ -545,6 +576,7 @@ struct DumpJob {
     uint8_t* raw = nullptr;         // kDumpStep bytes, then kDumpStep / 16 unread words: PSRAM
     char* buf = nullptr;
     HexDumpFile out;
+    DbgResetWatch watch;            // the hard-reset count at the start
     char tmp[64] = "", path[64] = "";
     DumpView view;
 };
@@ -595,6 +627,8 @@ void dumpStart()
 {
     if (s_dump.active) return;
     s_dump.view = dumpIdleView();
+    if (emuResetPending()) return dumpFail("A reset is under way: try again");
+    s_dump.watch.start = emuResetCount();
     bool hd6309;
     emuMachineNow(&s_dump.blocks, &hd6309);
     bool allOpen = true;
@@ -628,6 +662,18 @@ void dumpCancel()
     dumpEnd(DumpPhase::Cancelled, nullptr);
 }
 
+// A hard reset mid-dump: the file being written and a finished CPU file both go.
+void dumpCancelReset()
+{
+    if (!s_dump.active) return;
+    char cpu[sizeof s_dump.path];
+    snprintf(cpu, sizeof cpu, "%s%s%s-CPU.txt", kSdMountPath, kDbgDumpDir, s_dump.view.name);
+    dbgDumpDiscard(s_dump.out, s_dump.tmp, s_dump.view.file ? cpu : nullptr);
+    s_dump.view.kb[0] = s_dump.view.kb[1] = -1;
+    dumpFree();
+    dumpEnd(DumpPhase::Cancelled, "machine reset");
+}
+
 // One step: kDumpStep bytes of memory read on core 1 and written as text.
 void dumpStep()
 {
@@ -638,11 +684,12 @@ void dumpStep()
         memset(unread, 0, kDumpStep / 8);
         PeekCtx c{uint16_t(j.pos), kDumpStep, j.raw, unread};
         if (!onCore1(peekOnCore1, &c)) return dumpFail("The machine did not answer");
+        if (j.watch.hit(emuResetCount(), emuResetPending())) return dumpCancelReset();
         ok = j.out.lines(j.pos, j.raw, unread, kDumpStep, 4);
     } else {
         BlockCtx c{j.pos >> 13, j.blocks, j.raw, false};
         if (!onCore1(blockOnCore1, &c)) return dumpFail("The machine did not answer");
-        if (!c.ok) return dumpFail("The machine was reset");
+        if (j.watch.hit(emuResetCount(), emuResetPending()) || !c.ok) return dumpCancelReset();
         ok = j.out.lines(j.pos, j.raw, nullptr, kDumpStep, dbgRamDigits(j.size));
     }
     if (!ok) return dumpFail("Cannot write the card: card full?");
@@ -653,7 +700,9 @@ void dumpStep()
         return;
     }
     const long kb = long((j.out.size() + 1023) / 1024);
-    if (!j.out.commit(j.tmp, j.path)) return dumpFail("Cannot write the card: card full?");
+    if (j.watch.hit(emuResetCount(), emuResetPending())) return dumpCancelReset();
+    if (!j.out.commit(j.tmp, j.path))
+        return dumpFail(j.out.renameFailed() ? "Rename failed" : "Cannot write the card: card full?");
     j.view.kb[j.view.file] = kb;
     if (j.view.file == 0) {
         if (dumpOpen(1)) s_model.debug().setDump(j.view);

@@ -228,10 +228,16 @@ public:
         if (f_) ok = fclose(f_) == 0 && ok;
         f_ = nullptr;
         // FAT's rename does not overwrite: dbgDumpName picked a name with no file.
-        if (ok) ok = rename(tmpPath, finalPath) == 0;
+        renameFailed_ = false;
+        if (ok) {
+            ok = rename(tmpPath, finalPath) == 0;
+            renameFailed_ = !ok;
+        }
         if (!ok) remove(tmpPath);
         return ok;
     }
+    // After a false commit: the file was whole and closed, and only the rename failed.
+    bool renameFailed() const { return renameFailed_; }
     void abandon(const char* tmpPath)
     {
         close();
@@ -257,7 +263,25 @@ private:
     size_t cap_ = 0, len_ = 0;
     uint64_t written_ = 0;
     bool failed_ = false;
+    bool renameFailed_ = false;
 };
+
+// A hard reset during a dump (from the menu, F3's Reset tile, /api/reset, anything that bumps
+// the machine's reset count) leaves the dump's files from two machine states: it cancels.
+// start is the count when the dump began; hardPending is a hard reset asked for and not yet
+// taken by core 1.
+struct DbgResetWatch {
+    uint32_t start = 0;
+    bool hit(uint32_t now, bool hardPending) const { return now != start || hardPending; }
+};
+
+// The reset's cancel: the file being written goes, and the finished CPU file (cpuFinal, or
+// null when there is none) with it, so the card never holds a CPU/RAM pair of two states.
+inline void dbgDumpDiscard(HexDumpFile& f, const char* tmpPath, const char* cpuFinal)
+{
+    f.abandon(tmpPath);
+    if (cpuFinal) remove(cpuFinal);
+}
 
 // Where a dump is, as menu.cpp tells the page. The files: 0 the CPU's 64K, 1 the RAM.
 enum class DumpPhase : uint8_t { Idle, Running, Done, Failed, Cancelled };
@@ -268,7 +292,8 @@ struct DumpView {
     uint8_t file = 0;                   // Running: the file being written
     uint32_t done = 0, total = 0;       // Running: bytes of memory dumped, of both files
     long kb[2] = {-1, -1};              // the files' sizes in KB once saved, else -1
-    char error[41] = "";                // Failed: why
+    bool card = true;                   // Idle: false when the SD card is not there
+    char error[41] = "";                // Failed or Cancelled: why
 };
 // The folder on the volume.
 constexpr const char* kDbgDumpDir = "/coco/dumps/";
@@ -309,7 +334,8 @@ public:
         case MenuKey::Esc:
             return Act::Back;
         case MenuKey::Enter:
-            if (page() == DebugPage::DumpRam) return Act::DumpStart;     // menu.cpp names it, or says why not
+            if (page() == DebugPage::DumpRam)       // menu.cpp names it, or says why not
+                return dump_.card || dump_.phase == DumpPhase::Running ? Act::DumpStart : Act::None;
             return Act::Print;
         default:
             break;
@@ -473,8 +499,8 @@ private:
             y += 10;
             text(c, x, y, "ESC cancels it; a file cut short is removed.");
             y += 16;
-            c.setTextColor(dump_.name[0] ? SVW_DKBLUE : SVW_RED, SVW_GREEN);
-            text(c, x, y, dump_.name[0] ? "[ENTER] Save" : "No free name (DUMP001-999 taken) or no card");
+            c.setTextColor(dump_.card && dump_.name[0] ? SVW_DKBLUE : SVW_RED, SVW_GREEN);
+            text(c, x, y, !dump_.card ? "No SD card" : dump_.name[0] ? "[ENTER] Save" : "No free name (DUMP001-999 taken)");
             return;
         case DumpPhase::Running: {
             if (drawnFile_ != dump_.file) {
@@ -505,7 +531,7 @@ private:
         const bool failed = dump_.phase == DumpPhase::Failed;
         c.setTextColor(failed ? SVW_RED : SVW_DKBLUE, SVW_GREEN);
         if (failed) snprintf(buf, sizeof buf, "ERROR: %s", dump_.error);
-        else if (dump_.phase == DumpPhase::Cancelled) snprintf(buf, sizeof buf, "Cancelled.");
+        else if (dump_.phase == DumpPhase::Cancelled) snprintf(buf, sizeof buf, dump_.error[0] ? "Cancelled: %s" : "Cancelled.", dump_.error);
         else snprintf(buf, sizeof buf, "Saved to %s:", kDbgDumpDir);
         text(c, x, y, buf);
         y += 16;

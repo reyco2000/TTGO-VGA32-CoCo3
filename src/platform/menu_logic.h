@@ -291,6 +291,8 @@ public:
     {
         const bool nav = k == MenuKey::Up || k == MenuKey::Down || k == MenuKey::PageUp || k == MenuKey::PageDown;
         if (k == MenuKey::None || (!first && !nav)) return MenuAct::None;
+        // The hex keys are the Debug screen's; elsewhere they did nothing, and left the status.
+        if (menuKeyHex(k) >= 0 && k != MenuKey::KeyC && screen_ != MenuScreen::Debug) return MenuAct::None;
         status_[0] = 0;
         switch (k) {
         case MenuKey::F3:

@@ -51,6 +51,8 @@ uint64_t emuCpuCycles();
 // RAM clear is (emuTask runs it paced, paused or running: about 0.6 s at 2 MB). Once false,
 // emuMachineNow and the machine have it, RAM included.
 bool emuResetPending();
+// Hard resets core 1 has taken since power-on (a dump compares it with its start).
+uint32_t emuResetCount();
 
 // --- task_pin.cpp -----------------------------------------------------------
 // Prints the tasks asked for with no core (FabGL's are), which it put on core 0.
