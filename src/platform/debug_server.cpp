@@ -884,6 +884,8 @@ void dwCountersJson(DbgJson& j, const DwStats& k)
     j.key("replays").u(k.replays).key("replay_overflows").u(k.replayOverflows).key("replay_skipped").u(k.replaySkipped);
     // port_fallbacks: tries from an ephemeral port, the fixed local port busy (Task 53).
     j.key("port_fallbacks").u(k.portFallbacks);
+    // port_returns: links closed at an idle moment to reconnect from the fixed port (Task 53b).
+    j.key("port_returns").u(k.portReturns);
 }
 
 esp_err_t hGetBus(httpd_req_t* req)

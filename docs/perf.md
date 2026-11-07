@@ -663,8 +663,34 @@ SO_REUSE = 1), so the board's own TIME_WAIT (2 MSL = 120 s, TCP_MSL 60 s) after 
 started does not fail the bind; lwIP's `tcp_connect` still refuses the same 4-tuple while
 that TIME_WAIT lasts (EADDRINUSE), and that try then goes from an ephemeral port
 (`portFallbacks=` on the counters line, `port_fallbacks` in the debug API, a `dw: local port
-48504 not usable` line). That connection ended with the board's FIN, so the server holds
-nothing stale. ESP-IDF builds lwIP without SO_LINGER, so the TIME_WAIT cannot be skipped.
+48504 not usable` line). ESP-IDF builds lwIP without SO_LINGER, so the TIME_WAIT cannot be
+skipped. After a close with the server reachable the server got the FIN and holds nothing
+stale. After a WiFi loss it may not have: the FIN waits in FIN_WAIT_1 (retransmitted, RTO 3 s
+with backoff, up to TCP_MAXRTX = 12), then FIN_WAIT_2 (up to 20 s) and TIME_WAIT (120 s),
+and the server may still hold the 48504 connection. A connection from an ephemeral port would
+then live until the next drop, and a power cycle meanwhile would meet a stale connection on
+that port, which the SYN from 48504 does not name: the old hang.
+
+**Back to the fixed port (Task 53b).** So while the link is on an ephemeral port, at an idle
+moment (`DwPortReturn::idle`, dw_logic.h: the pacer idle, the tx ring and the chunk empty,
+everything read by the CoCo, nothing sent since the server's last byte, no copy, no CoCo reset
+pending) and at most every 10 s, the client asks whether 48504 is free on the board: a bind on
+a scratch socket without SO_REUSEADDR. lwIP's `tcp_bind` (tcp.c, 2.1.3-esp) then checks all
+four pcb lists, TIME_WAIT included (`max_pcb_list = NUM_TCP_PCB_LISTS` unless SOF_REUSEADDR),
+and with INADDR_ANY any pcb on the port is ERR_USE; the bound, unconnected pcb is CLOSED, so
+`close()` frees it at once (`tcp_close_shutdown`, `case CLOSED`), no TIME_WAIT. Port free:
+the link is closed gracefully (the server reads a FIN and goes back to `accept()`) and the
+board reconnects from 48504 at once (`portReturns=`, `port_returns`, `dw: local port 48504
+free again`). A stale 48504 connection still on the server is cleared by that SYN, as after a
+power cycle. A request in flight is never cut: the look and the close are in the same pass of
+the loop, nothing is sent between them, and a request the CoCo writes from then on waits in
+the tx ring and goes first on the new connection (and were one already out, Task 52's replay
+would send it again). The cost is one reconnect, a few hundred ms, at a quiet moment.
+
+A pyDriveWire restart leaves the PC's side of `65504 <-> 48504` in TIME_WAIT for 60 s; the
+board's SYN into it draws an ACK, lwIP's RST clears it and the next SYN connects, unless the
+PC has `net.ipv4.tcp_rfc1337 = 1` (RST ignored in TIME_WAIT): then the reconnect can take up to
+about 60 s. The default, and the development PC's setting, is 0.
 
 **Latency.** Core 1 runs a frame of CoCo time in a burst (about 9.4 ms of the 16.7 ms period at
 0.89 MHz, above) and then sleeps. The CoCo sees a reply only while it runs, so a request and
@@ -702,7 +728,8 @@ the TCP keepalive (`dw: Server lost`, Task 49), `maxReplyMs`, `slow` for replies
 `resets` and `discarded` for CoCo resets on the connection and the old-reply bytes thrown
 away, `replays`, `replayOverflows` and `replaySkipped` for unanswered requests sent again on a
 new connection, copies past 512 B and copies not sent again, `portFallbacks` for tries from an
-ephemeral port, the fixed local port busy); with VGA_STATS the counters line comes every second, with the task's `stackFree`.
+ephemeral port, the fixed local port busy, `portReturns` for links closed at an idle moment to
+go back to it); with VGA_STATS the counters line comes every second, with the task's `stackFree`.
 
 | Build (Task 44) | `.iram0.text` | IRAM free | `.dram0.data` | `.dram0.bss` | static DRAM left |
 |---|---|---|---|---|---|

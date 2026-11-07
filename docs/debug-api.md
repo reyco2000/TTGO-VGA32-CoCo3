@@ -219,13 +219,16 @@ reboots the board, as TTGO does. Reply: `{"rebooting":true,"mode":1}`.
 
 GET fields: `mode mode_name host port rom_timeout cart_rom link link_up` and the counters
 `to_coco from_coco connects max_reply_ms server_lost to_server from_server underruns tx_dropped
-resyncs resync_discarded replays replay_overflows replay_skipped port_fallbacks`. `replays` counts the
+resyncs resync_discarded replays replay_overflows replay_skipped port_fallbacks
+port_returns`. `replays` counts the
 requests the server had not answered when the connection dropped, sent again on a new
 connection: only one whole HDB-DOS disk request (READEX or WRITE), only with the standard
 ROM, never after the reply has started or a CoCo reset, on up to 3 connections and within
 120 s (README, DriveWire). `port_fallbacks` counts the connection tries that went from an
 ephemeral port because the board's fixed local port (48504) was still in use on the board
-(its own TIME_WAIT after a close it started, README). `replay_skipped` counts the unanswered copies not sent again (not
+(its own TIME_WAIT after a close it started, README). `port_returns` counts the times the
+link, on an ephemeral port, was closed at an idle moment to reconnect from 48504 once it was
+free again. `replay_skipped` counts the unanswered copies not sent again (not
 one whole request, the timeout ROM, too old, too many tries). `replay_overflows` counts the
 times more than 512 bytes went unanswered, so nothing was kept to send again. `server_lost` counts the connections dropped because the server
 vanished (powered off, off the network): TCP keepalive probes it after 5 s with nothing

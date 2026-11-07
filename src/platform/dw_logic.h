@@ -123,12 +123,86 @@ private:
 // 120 s, after a close the board started) does not fail the bind; lwIP's tcp_connect still
 // refuses the same 4-tuple while that TIME_WAIT (or a closing connection) lasts, with
 // EADDRINUSE. Then, and when the option or the bind fail, that try goes from an ephemeral
-// port (fallBack), and it is counted: the server's side of that old connection was closed
-// properly, so nothing stale is left to clear. Other connect errors are the try's own.
+// port (fallBack), and it is counted. Other connect errors are the try's own. After a close
+// the board started with the server reachable, the server got the FIN and holds nothing
+// stale; after a WiFi loss the FIN may not have gone, so the server may still hold the old
+// 48504 connection, and the link must go back to 48504 later (DwPortReturn), or the next
+// power cycle would meet a stale connection the fixed port cannot clear.
 struct DwLocalPort {
     static constexpr uint16_t kPort = 48504;
     enum class Step : uint8_t { Option, Bind, Connect };
     static bool fallBack(Step step, int err) { return step != Step::Connect || err == EADDRINUSE; }
+
+    // What open() did: fixed, the socket is from kPort; fellBack, kPort could not be used
+    // (fixedErr, that try's errno) and the try went from an ephemeral port.
+    struct Try {
+        bool fixed = true, fellBack = false;
+        int fixedErr = 0;
+    };
+    // One connection try, as openSocket makes it. start(fixed, &err, &busy) is startConnect:
+    // a socket with its connect under way, or -1 with *err, *busy when kPort was the reason.
+    template <class Start>
+    static int open(Start&& start, int* err, Try* t)
+    {
+        *t = Try{};
+        bool busy = false;
+        const int s = start(true, err, &busy);
+        if (s >= 0 || !busy) return s;
+        t->fixed = false;
+        t->fellBack = true;
+        t->fixedErr = *err;
+        return start(false, err, &busy);
+    }
+};
+
+// Back to the fixed port after a fallback (Task 53b). A connection from an ephemeral port
+// lives until the next drop, maybe hours: a power cycle then meets the server's stale
+// connection on that port, which the board's SYN from kPort does not name, and the old hang
+// is back. So while the link is on an ephemeral port, at an idle moment (idle(): nothing in
+// flight either way, the CoCo has read everything, no reset pending) and at most every
+// kCheckMs, the caller asks whether kPort is free on the board (no lwIP pcb has it: its
+// TIME_WAIT or a FIN_WAIT after a WiFi loss is gone); if so (move), it closes the link
+// gracefully and reconnects from kPort at once. The server sees a FIN and accepts the new
+// connection; one it still held on kPort is cleared by the SYN, as after a power cycle.
+// connected() says where each new connection is from.
+class DwPortReturn {
+public:
+    static constexpr uint32_t kCheckMs = 10000;
+    struct Link {
+        bool active;            // DwPacer: a reply due, or bytes moving in the last kQuietMs
+        bool txQueued;          // the tx ring or the chunk holds bytes
+        bool rxUnread;          // the CoCo has not read all the server sent
+        bool unanswered;        // bytes sent on this connection since the server's last (or a copy held)
+        bool resetPending;      // a CoCo reset not yet resynced
+    };
+    static bool idle(const Link& l) { return !(l.active || l.txQueued || l.rxUnread || l.unanswered || l.resetPending); }
+
+    void connected(bool fixed, uint32_t nowMs)
+    {
+        away_ = !fixed;
+        checkAt_ = nowMs;
+    }
+    // Each idle look while connected: true when the caller checks kPort now.
+    bool checkDue(const Link& l, uint32_t nowMs)
+    {
+        if (!away_ || !idle(l) || nowMs - checkAt_ < kCheckMs) return false;
+        checkAt_ = nowMs;
+        return true;
+    }
+    // The check's answer. True: close and reconnect from kPort (counted in returns()).
+    bool move(bool portFree)
+    {
+        if (!portFree) return false;
+        away_ = false;
+        returns_++;
+        return true;
+    }
+    bool away() const { return away_; }
+    uint32_t returns() const { return returns_; }
+
+private:
+    bool away_ = false;
+    uint32_t checkAt_ = 0, returns_ = 0;
 };
 
 // How the client waits while connected (dw_client.cpp). Idle: no lwIP call but a recv every

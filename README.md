@@ -139,16 +139,26 @@ crash of the board sends no FIN, so the server keeps waiting on the dead connect
 board therefore always connects from the same local port, 48504: its first SYN after the
 power cycle names the dead connection, the server's TCP answers it with an ACK, the board
 (which has no such connection) answers that with a RST, the server drops the dead connection
-and goes back to accepting, and the board's SYN, sent again at once, connects. **No server
-restart is needed after a power cycle of the board**, as long as the board gets the same IP
-address back (DHCP normally gives it). For 2 minutes after the board closes a connection
-itself (WiFi lost), it keeps that connection's port (TCP's TIME_WAIT), so a reconnect then
-goes from another port (serial: `dw: local port 48504 not usable`, `portFallbacks=`,
-`port_fallbacks` in the debug API); that connection was closed with a FIN, so the server
-holds nothing stale. A restart from the menu closes the connection properly first. Firmware
-from before this change connected from a random port: after flashing it, restart the server
-once to clear what the old firmware left. The WiFi screen's panel
-has a `DriveWire` line: `Off`, `No host`, `Bad network.cfg`, `Waiting for WiFi`,
+and goes back to accepting, and the board's SYN, sent again at once, connects. So a power
+cycle of the board should need no pyDriveWire restart when the board gets the same IP and
+reconnects from port 48504. The exceptions, which need one restart of the server:
+- the first boot after flashing this over older firmware, which connected from a random port;
+- a different DHCP address for the board (a new IP is a new connection to the server);
+- the minutes after a WiFi drop, until the board is back on 48504 (below).
+
+After the board closes a connection itself (WiFi lost), it keeps that connection's port for
+at least 2 minutes (TCP's TIME_WAIT, longer while a FIN it could not send is retried), so the
+reconnect goes from another port (serial: `dw: local port 48504 not usable`,
+`portFallbacks=`, `port_fallbacks` in the debug API), and the server may still hold the old
+connection. The board then goes back to 48504 by itself: once the port is free on the board,
+at a moment when no request is waiting for a reply (it looks at most every 10 s), it closes
+the connection properly and reconnects from 48504 (`dw: local port 48504 free again`,
+`portReturns=`, `port_returns` in the debug API). A restart from the menu closes the
+connection properly first. On the server's PC, `net.ipv4.tcp_rfc1337 = 1` makes a reconnect
+after a pyDriveWire restart take up to about 60 s (the PC's TIME_WAIT on the same port pair);
+the default, 0, does not.
+
+The WiFi screen's panel has a `DriveWire` line: `Off`, `No host`, `Bad network.cfg`, `Waiting for WiFi`,
 `Connecting host:port`, `Connected host:port`, `Server lost`, or `Failed (errno)` (`Failed
 (DNS)` when the name does not resolve), with retries after 1, 2, 4, 8, 16, then every 30 s.
 **A server that vanishes** (powered off, off the network) is noticed by TCP keepalive: about

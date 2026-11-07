@@ -3803,6 +3803,130 @@ void test_dw_local_port_fallback()
     TEST_ASSERT_TRUE(DwLocalPort::fallBack(S::Option, ENOPROTOOPT));
 }
 
+// Task 53b (M4): openSocket's order, through DwLocalPort::open with a stand-in for
+// startConnect: the fixed port first, an ephemeral port only when the fixed one is busy.
+namespace {
+struct FakeStart {
+    int fixedErr = 0, ephemeralErr = 0;     // 0: that try's connect starts
+    int calls = 0;
+    bool fixedAt[4] = {};
+    int operator()(bool fixed, int* err, bool* busy)
+    {
+        fixedAt[calls++ & 3] = fixed;
+        const int e = fixed ? fixedErr : ephemeralErr;
+        *busy = fixed && e && DwLocalPort::fallBack(DwLocalPort::Step::Connect, e);
+        if (e) {
+            *err = e;
+            return -1;
+        }
+        return fixed ? 7 : 8;
+    }
+};
+} // namespace
+
+void test_dw_local_port_open_order()
+{
+    {   // The fixed port connects: one try, no fallback.
+        FakeStart f;
+        DwLocalPort::Try t;
+        int err = 0;
+        TEST_ASSERT_EQUAL_INT(7, DwLocalPort::open(f, &err, &t));
+        TEST_ASSERT_EQUAL_INT(1, f.calls);
+        TEST_ASSERT_TRUE(f.fixedAt[0]);
+        TEST_ASSERT_TRUE(t.fixed);
+        TEST_ASSERT_FALSE(t.fellBack);
+    }
+    {   // The fixed 4-tuple busy (the board's TIME_WAIT): the same try from an ephemeral port.
+        FakeStart f;
+        f.fixedErr = EADDRINUSE;
+        DwLocalPort::Try t;
+        int err = 0;
+        TEST_ASSERT_EQUAL_INT(8, DwLocalPort::open(f, &err, &t));
+        TEST_ASSERT_EQUAL_INT(2, f.calls);
+        TEST_ASSERT_TRUE(f.fixedAt[0]);
+        TEST_ASSERT_FALSE(f.fixedAt[1]);
+        TEST_ASSERT_FALSE(t.fixed);
+        TEST_ASSERT_TRUE(t.fellBack);
+        TEST_ASSERT_EQUAL_INT(EADDRINUSE, t.fixedErr);
+    }
+    {   // Any other error is the try's own: no second socket, DwLink's backoff.
+        FakeStart f;
+        f.fixedErr = EHOSTUNREACH;
+        DwLocalPort::Try t;
+        int err = 0;
+        TEST_ASSERT_EQUAL_INT(-1, DwLocalPort::open(f, &err, &t));
+        TEST_ASSERT_EQUAL_INT(1, f.calls);
+        TEST_ASSERT_EQUAL_INT(EHOSTUNREACH, err);
+        TEST_ASSERT_FALSE(t.fellBack);
+    }
+    {   // Both fail: the ephemeral try's errno is the one reported, the fallback still counted.
+        FakeStart f;
+        f.fixedErr = EADDRINUSE;
+        f.ephemeralErr = ENOMEM;
+        DwLocalPort::Try t;
+        int err = 0;
+        TEST_ASSERT_EQUAL_INT(-1, DwLocalPort::open(f, &err, &t));
+        TEST_ASSERT_EQUAL_INT(2, f.calls);
+        TEST_ASSERT_EQUAL_INT(ENOMEM, err);
+        TEST_ASSERT_TRUE(t.fellBack);
+        TEST_ASSERT_EQUAL_INT(EADDRINUSE, t.fixedErr);
+    }
+}
+
+// Task 53b (I1): after a fallback the link goes back to the fixed port at an idle moment,
+// once the port is free on the board, so a later power cycle meets a stale connection on
+// 48504 (which the fixed port clears) rather than one on an ephemeral port (which it cannot).
+void test_dw_port_return_rule()
+{
+    using L = DwPortReturn::Link;
+    const L idle{};
+    // Busy: each reason alone.
+    TEST_ASSERT_TRUE(DwPortReturn::idle(idle));
+    TEST_ASSERT_FALSE(DwPortReturn::idle(L{true, false, false, false, false}));    // the pacer: a reply due, bytes moving
+    TEST_ASSERT_FALSE(DwPortReturn::idle(L{false, true, false, false, false}));    // the tx ring or the chunk
+    TEST_ASSERT_FALSE(DwPortReturn::idle(L{false, false, true, false, false}));    // rx the CoCo has not read
+    TEST_ASSERT_FALSE(DwPortReturn::idle(L{false, false, false, true, false}));    // sent, not answered (the copy too)
+    TEST_ASSERT_FALSE(DwPortReturn::idle(L{false, false, false, false, true}));    // a CoCo reset pending
+
+    const uint32_t k = DwPortReturn::kCheckMs;
+    TEST_ASSERT_EQUAL_UINT(10000, k);
+    const uint32_t t0 = 0xFFFFF000u;        // the millisecond count wraps fine
+    DwPortReturn p;
+    // On the fixed port: never a check.
+    p.connected(true, t0);
+    TEST_ASSERT_FALSE(p.away());
+    TEST_ASSERT_FALSE(p.checkDue(idle, t0 + 6 * k));
+    // From an ephemeral port: no check before kCheckMs.
+    p.connected(false, t0);
+    TEST_ASSERT_TRUE(p.away());
+    TEST_ASSERT_FALSE(p.checkDue(idle, t0 + k - 1));
+    // Busy -> stay, however long it lasts.
+    const L busy{false, false, false, true, false};
+    TEST_ASSERT_FALSE(p.checkDue(busy, t0 + k));
+    TEST_ASSERT_FALSE(p.checkDue(busy, t0 + 5 * k));
+    // Idle, the port still taken -> stay; the next check kCheckMs later.
+    TEST_ASSERT_TRUE(p.checkDue(idle, t0 + 5 * k));
+    TEST_ASSERT_FALSE(p.move(false));
+    TEST_ASSERT_TRUE(p.away());
+    TEST_ASSERT_EQUAL_UINT(0, p.returns());
+    TEST_ASSERT_FALSE(p.checkDue(idle, t0 + 6 * k - 1));
+    // Idle and the port free -> move, counted.
+    TEST_ASSERT_TRUE(p.checkDue(idle, t0 + 6 * k));
+    TEST_ASSERT_TRUE(p.move(true));
+    TEST_ASSERT_EQUAL_UINT(1, p.returns());
+    TEST_ASSERT_FALSE(p.away());
+    TEST_ASSERT_FALSE(p.checkDue(idle, t0 + 20 * k));
+    // The next connection says where it is: from the fixed port, nothing more to do.
+    p.connected(true, t0 + 20 * k);
+    TEST_ASSERT_FALSE(p.checkDue(idle, t0 + 30 * k));
+    // Another fallback later: the checks start again, the count goes on.
+    p.connected(false, t0 + 30 * k);
+    TEST_ASSERT_FALSE(p.checkDue(idle, t0 + 31 * k - 1));
+    TEST_ASSERT_TRUE(p.checkDue(idle, t0 + 31 * k));
+    TEST_ASSERT_TRUE(p.move(true));
+    TEST_ASSERT_EQUAL_UINT(2, p.returns());
+}
+
 void test_dw_replay_cleared_by_a_reply_or_a_reset()
 {
     uint8_t buf[16];
@@ -4098,6 +4222,39 @@ void test_dw_replay_skip_sends_no_fragment_and_no_duplicate()
         TEST_ASSERT_EQUAL_UINT(5, w2.n);
         TEST_ASSERT_EQUAL_MEMORY(kReadEx, w2.got.data(), 5);
     }
+}
+
+// Task 53b (M4): a request's start with exactly its rest queued, replayed on kMaxTries
+// connections that each dropped before the rest went: on the next one it is skipped, and its
+// rest goes with it, so neither goes out as a fragment.
+void test_dw_replay_start_skipped_after_its_tries()
+{
+    uint8_t w[263];
+    fillWrite(w, 0x57);
+    uint8_t rb[512], cb[512];
+    DwReplay r;
+    DwChunk c;
+    r.attach(rb, sizeof rb);
+    c.attach(cb, sizeof cb);
+    TxRing ring;
+    Wire w0;
+    ring.write(w, 263);
+    pushTx(c, r, ring, w0, 100, 0);         // 100 out, the drop
+    for (uint32_t i = 1; i <= DwReplay::kMaxTries; i++) {
+        Wire wi;
+        reconnect(c, r, ring, wi, 1000 * i);
+        TEST_ASSERT_EQUAL_UINT(100, wi.n);  // the start again; the drop before the rest
+        TEST_ASSERT_EQUAL_MEMORY(w, wi.got.data(), 100);
+        TEST_ASSERT_EQUAL_UINT(163, c.restLen());
+    }
+    TEST_ASSERT_EQUAL_UINT(3, r.replays());
+    Wire wn;
+    reconnect(c, r, ring, wn, 1000 * (DwReplay::kMaxTries + 1));
+    TEST_ASSERT_EQUAL_UINT(1, r.skipped());
+    TEST_ASSERT_EQUAL_UINT(163, r.skippedRest());
+    pushTx(c, r, ring, wn, 1000, 1000 * (DwReplay::kMaxTries + 1));
+    TEST_ASSERT_EQUAL_UINT(0, wn.n);
+    TEST_ASSERT_EQUAL_UINT(3, r.replays());
 }
 
 void test_dw_chunk_refill_and_top_up()
@@ -5239,6 +5396,9 @@ int main(int, char**)
     RUN_TEST(test_dw_replay_not_with_the_timeout_rom);
     RUN_TEST(test_dw_replay_too_old_is_dropped);
     RUN_TEST(test_dw_local_port_fallback);
+    RUN_TEST(test_dw_local_port_open_order);
+    RUN_TEST(test_dw_port_return_rule);
+    RUN_TEST(test_dw_replay_start_skipped_after_its_tries);
     RUN_TEST(test_dw_replay_cleared_by_a_reply_or_a_reset);
     RUN_TEST(test_dw_replay_overflow_keeps_nothing);
     RUN_TEST(test_dw_replay_without_a_buffer_keeps_nothing);

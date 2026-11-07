@@ -43,7 +43,11 @@
 // The board connects from one fixed local port (Task 53, DwLocalPort in dw_logic.h): after a
 // power cycle its first SYN meets the dead connection a single-connection server still
 // serves, the server's challenge ACK draws lwIP's RST, the server drops the dead connection,
-// and lwIP's SYN, sent again at once, connects. No server restart needed.
+// and lwIP's SYN, sent again at once, connects (same IP, no server restart). When the fixed
+// port is busy on the board (its own TIME_WAIT, or a FIN_WAIT after a WiFi loss) a try goes
+// from an ephemeral port; the link then goes back to the fixed port at the first idle moment
+// once it is free (Task 53b, DwPortReturn), so the session does not stay on a port the
+// board's next boot does not use.
 //
 // Nothing here prints from the task: it updates the state under s_lock and dwTick
 // (sysTask, once a second) logs.
@@ -97,6 +101,9 @@ std::atomic<int> s_keepaliveErr{0};     // a keepalive setsockopt's errno, for d
 // Tries that went from an ephemeral port, the fixed one busy (openSocket), and the last errno.
 std::atomic<uint32_t> s_portFallbacks{0};
 std::atomic<int> s_portFallbackErr{0};
+// Moves back to the fixed port (DwPortReturn, this task only), mirrored for dwStats.
+DwPortReturn s_portReturn;
+std::atomic<uint32_t> s_portReturns{0};
 // The socket buffers, off the stack and taken from the heap only when DriveWire is on, so
 // Network Off and DriveWire off don't pay for them in static DRAM.
 // s_replayBuf: DwReplay's copy (the header), as big as the tx ring.
@@ -166,11 +173,30 @@ int startConnect(const sockaddr_in& to, bool fixed, int* err, bool* busy)
     return s;
 }
 
+// Whether no pcb on the board has DwLocalPort::kPort (DwPortReturn). A bind on a scratch
+// socket without SO_REUSEADDR: lwIP's tcp_bind then checks every pcb list, TIME_WAIT
+// included, and with INADDR_ANY any pcb on that port fails it (ERR_USE, EADDRINUSE). A bound,
+// unconnected pcb is CLOSED, so close() frees it at once (tcp_close_shutdown), no TIME_WAIT.
+// Any other failure (no socket free) counts as busy: the link stays where it is.
+bool fixedPortFree()
+{
+    const int s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s < 0) return false;
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_addr.s_addr = htonl(INADDR_ANY);
+    local.sin_port = htons(DwLocalPort::kPort);
+    const bool ok = bind(s, reinterpret_cast<const sockaddr*>(&local), sizeof local) == 0;
+    close(s);
+    return ok;
+}
+
 // A connected, non-blocking TCP socket, or -1 with *err (0: the name did not resolve).
 // From DwLocalPort::kPort (the header of dw_logic.h: that clears a single-connection server's
 // dead connection after a power cycle), or, when that port cannot be used for this try, from
-// an ephemeral port: counted in s_portFallbacks, the errno kept for dwTick's log.
-int openSocket(int* err)
+// an ephemeral port: counted in s_portFallbacks, the errno kept for dwTick's log. *fixed:
+// the socket is from kPort.
+int openSocket(int* err, bool* fixed)
 {
     // netconn_gethostbyname, not getaddrinfo, which would link more libc for a port number
     // this code doesn't need. An IPv4 address is taken as it is, a name goes to DNS.
@@ -184,12 +210,13 @@ int openSocket(int* err)
     addr.sin_addr.s_addr = ip_2_ip4(&ip)->addr;
     addr.sin_port = htons(s_cfg.port);
 
-    bool busy;
-    int s = startConnect(addr, true, err, &busy);
-    if (s < 0 && busy) {
-        s_portFallbackErr.store(*err, std::memory_order_relaxed);
+    DwLocalPort::Try t;
+    const int s = DwLocalPort::open([&](bool fromFixed, int* e, bool* busy) { return startConnect(addr, fromFixed, e, busy); },
+                                    err, &t);
+    *fixed = t.fixed;
+    if (t.fellBack) {
+        s_portFallbackErr.store(t.fixedErr, std::memory_order_relaxed);
         s_portFallbacks.fetch_add(1, std::memory_order_relaxed);
-        s = startConnect(addr, false, err, &busy);
     }
     if (s < 0) return -1;
     fd_set wr;
@@ -232,7 +259,8 @@ void closeGraceful(int s)
     close(s);
 }
 
-enum class End : uint8_t { Wifi, Error, Shutdown };
+// PortReturn: closed to reconnect from the fixed port (DwPortReturn).
+enum class End : uint8_t { Wifi, Error, Shutdown, PortReturn };
 
 // What was taken from the tx ring and not yet all sent (DwChunk). It outlives a connection:
 // after a drop its rest goes on the next one, after the unanswered copy that holds its sent
@@ -253,6 +281,7 @@ void replayCounts()
 struct Conn {
     int s;
     uint32_t rxAt = 0;          // when server bytes went into the ring, 0: all read
+    bool unanswered = false;    // bytes sent since the server's last byte (DwPortReturn)
     DwPacer pacer;
 };
 
@@ -270,6 +299,7 @@ bool pushTx(Conn& c, int* err, bool* blocked)
             s_chunk.sent(size_t(n));
             s_toServer.fetch_add(uint32_t(n), std::memory_order_relaxed);
             c.pacer.sent(t);
+            c.unanswered = true;
         } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             *blocked = true;
             return true;
@@ -299,6 +329,7 @@ bool pullRx(Conn& c, int* err, size_t* space)
             const uint32_t t = now();
             if (!c.rxAt) c.rxAt = t | 1;
             c.pacer.received(t);
+            c.unanswered = false;
             *space -= size_t(n);
         } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             return true;
@@ -388,13 +419,14 @@ bool replay(Conn& c, int* err)
         s_toServer.fetch_add(uint32_t(len), std::memory_order_relaxed);
         s_replay.replayed(t);
         c.pacer.sent(t);            // its reply is due
+        c.unanswered = true;
         replayCounts();
     }
     return true;
 }
 
-// Moves bytes until WiFi goes away, a socket error (*err) or dwShutdown. The unanswered copy
-// goes first (the header's rule).
+// Moves bytes until WiFi goes away, a socket error (*err), dwShutdown, or an idle moment to go
+// back to the fixed port (DwPortReturn). The unanswered copy goes first (the header's rule).
 End runLink(int s, int* err)
 {
     emu::Becker& b = g_machine.becker;
@@ -425,6 +457,18 @@ End runLink(int s, int* err)
             if (c.pacer.livenessDue(t)) {
                 size_t space;
                 if (!pullRx(c, err, &space)) return End::Error;
+            }
+            // Nothing in flight: no request sent unanswered (a CoCo in DWRead), nothing queued,
+            // nothing the CoCo has not read (the close's rx flush would lose it). Nothing is
+            // sent after this look: a request the CoCo writes from here on stays in the tx
+            // ring and goes first on the new connection. t again: the recv may have stamped
+            // the pacer later than t.
+            t = now();
+            const DwPortReturn::Link l{c.pacer.active(t), b.txPending() || !s_chunk.done(), b.rxPending() != 0,
+                                       c.unanswered || s_replay.pending() != 0, b.resetRequested()};
+            if (s_portReturn.checkDue(l, t) && s_portReturn.move(fixedPortFree())) {
+                s_portReturns.store(s_portReturn.returns(), std::memory_order_relaxed);
+                return End::PortReturn;
             }
             vTaskDelay(1);
             continue;
@@ -481,12 +525,14 @@ void dwTask(void*)
             continue;
         }
         int err = 0;
-        const int s = openSocket(&err);
+        bool fixed;
+        const int s = openSocket(&err, &fixed);
         if (s < 0) {
             Lock lock;
             s_link.failed(err, now());
             continue;
         }
+        s_portReturn.connected(fixed, now());
         // A reset while the link was down needs no drain: drop the old request (the chunk and
         // the unanswered copy), keep what the CoCo wrote since. Otherwise what is queued is
         // the request the CoCo waits on, sent by the header's rule: the copy, the chunk's rest,
@@ -510,7 +556,8 @@ void dwTask(void*)
         Lock lock;
         if (end == End::Shutdown) s_link.shutDown();
         else if (end == End::Wifi) s_link.waitWifi();
-        else s_link.failed(err, now());
+        else if (end == End::Error) s_link.failed(err, now());
+        // PortReturn: the next pass connects at once (Connecting, from the fixed port).
     }
 }
 
@@ -589,6 +636,7 @@ void dwStats(DwStats* out)
     out->replayOverflows = s_replayOverflows.load(std::memory_order_relaxed);
     out->replaySkipped = s_replaySkipped.load(std::memory_order_relaxed);
     out->portFallbacks = s_portFallbacks.load(std::memory_order_relaxed);
+    out->portReturns = s_portReturns.load(std::memory_order_relaxed);
     Lock lock;
     out->connects = s_link.connects();
     out->lost = s_link.lost();
@@ -599,7 +647,7 @@ void dwTick()
     if (!s_enabled) return;
     static uint32_t logged = 0;
     static bool keepaliveLogged = false;
-    static uint32_t fallbacksLogged = 0;
+    static uint32_t fallbacksLogged = 0, returnsLogged = 0;
     if (!keepaliveLogged) {
         const int e = s_keepaliveErr.load(std::memory_order_relaxed);
         if (e) {
@@ -612,6 +660,12 @@ void dwTick()
         fallbacksLogged = fallbacks;
         Serial.printf("dw: local port %u not usable (%d), the try went from an ephemeral port (portFallbacks=%u)\n",
                       unsigned(DwLocalPort::kPort), s_portFallbackErr.load(std::memory_order_relaxed), unsigned(fallbacks));
+    }
+    const uint32_t returns = s_portReturns.load(std::memory_order_relaxed);
+    if (returns != returnsLogged) {
+        returnsLogged = returns;
+        Serial.printf("dw: local port %u free again, the link idle: reconnecting from it (portReturns=%u)\n",
+                      unsigned(DwLocalPort::kPort), unsigned(returns));
     }
     char text[80];
     uint32_t changes;
@@ -636,12 +690,12 @@ void dwTick()
     DwStats d;
     dwStats(&d);
     Serial.printf("dw: to server=%u from server=%u coco read=%u wrote=%u txDropped=%u underruns=%u connects=%u lost=%u "
-                  "maxReplyMs=%u slow=%u resets=%u discarded=%u replays=%u replayOverflows=%u replaySkipped=%u portFallbacks=%u",
+                  "maxReplyMs=%u slow=%u resets=%u discarded=%u replays=%u replayOverflows=%u replaySkipped=%u portFallbacks=%u portReturns=%u",
                   unsigned(d.toServer), unsigned(d.fromServer), unsigned(d.cocoRead), unsigned(d.cocoWrote),
                   unsigned(d.txDropped), unsigned(d.underruns), unsigned(d.connects), unsigned(d.lost), unsigned(d.maxReplyMs),
                   unsigned(s_slowReplies.load(std::memory_order_relaxed)), unsigned(d.resyncs),
                   unsigned(d.resyncDiscarded), unsigned(d.replays), unsigned(d.replayOverflows),
-                  unsigned(d.replaySkipped), unsigned(d.portFallbacks));
+                  unsigned(d.replaySkipped), unsigned(d.portFallbacks), unsigned(d.portReturns));
 #ifdef VGA_STATS
     // Only here: uxTaskGetStackHighWaterMark is IRAM code the plain build otherwise doesn't link.
     Serial.printf(" stackFree=%u", s_task ? unsigned(uxTaskGetStackHighWaterMark(s_task)) : 0u);

@@ -307,6 +307,7 @@ struct DwStats {
     uint32_t replays, replayOverflows;      // unanswered requests sent again on a new connection; copies past 512 B (Task 52)
     uint32_t replaySkipped;                 // copies not sent again: not one whole disk request, too old, too many tries, timeout ROM
     uint32_t portFallbacks;                 // tries from an ephemeral port, the fixed local port busy (Task 53)
+    uint32_t portReturns;                   // links closed at an idle moment to go back to the fixed port (Task 53b)
 };
 void dwStats(DwStats* out);
 // Before a deliberate restart (Setup's DriveWire screen, Restart now; /api/bus): the connection is closed with a
