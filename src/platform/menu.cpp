@@ -260,7 +260,7 @@ bool pollWifiState()
     WifiPanel panel;
     wifiPanel(&panel);
     dwStatusText(panel.dw, sizeof panel.dw);
-    const bool row = s_model.setWifi(wifi, wifiState());
+    const bool row = s_model.setWifi(wifi, wifiDriverUp() ? wifiState() : WifiState::Stopped);
     return s_model.setWifiPanel(panel) || row;
 }
 

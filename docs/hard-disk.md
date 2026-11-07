@@ -38,7 +38,10 @@ wild LRN would keep it busy for minutes with every other disk waiting. A file ca
 
 Sectors go through the disk task's write-through cache, shared with the floppies (eight
 entries, drives 4 and 5 keyed by LRN). The image is never loaded whole. Writes reach the
-card within 500 ms, on Flush (command 2), and when the F3 menu opens.
+card within 500 ms, on Flush (command 2), and when the F3 menu opens (unless a mount from the
+debug API is still running after 3 s; then within 500 ms of its end). That 3 s bound is on the
+disk-layer lock only: a disk task busy with a long CoCo request, such as a VHD write that
+grows the file, still holds the F3 menu up until it is done.
 
 ## Using it
 

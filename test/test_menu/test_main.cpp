@@ -4390,6 +4390,16 @@ void test_dw_restart_mark_with_a_bad_file()
     TEST_ASSERT_EQUAL_UINT8(kDwFieldHost, m.dwPendingFields());
     m.dwSaveResult(true);
     TEST_ASSERT_TRUE(m.dwNeedsRestart());
+    // The ROM mode differs (only /api/bus writes dw_rom): the two files run differently.
+    NetDwFile std_, tmo;
+    netCfgDwFile("drivewire=on\ndw_host=pc\ndw_port=6800\ndw_rom=standard\n", &std_);
+    netCfgDwFile("drivewire=on\ndw_host=pc\ndw_port=6800\ndw_rom=timeout\n", &tmo);
+    TEST_ASSERT_FALSE(netCfgDwSameRun(std_, tmo));
+    TEST_ASSERT_FALSE(netCfgDwSameRun(tmo, std_));
+    TEST_ASSERT_TRUE(netCfgDwSameRun(tmo, tmo));
+    m.setDwRunning(std_);
+    m.setDwSaved(tmo);
+    TEST_ASSERT_TRUE(m.dwNeedsRestart());
 }
 
 // Task 50: a bad saved host or port shows as "bad: <first 12 chars>", and a save of another

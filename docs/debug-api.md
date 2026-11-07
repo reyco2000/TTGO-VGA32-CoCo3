@@ -172,7 +172,13 @@ with `osd_state`. Reply: `{"ok":true,"hid":4}`.
   queue, in order, and reach the CoCo once `/api/resume` lets it run. A key already down when
   the pause starts stays down until then. F3, F11 and F12 (the board's own keys) are not held
   back, but they wait behind any CoCo key queued before them, so a `toggle=1` sent then
-  replies with the menu still shut.
+  replies with the menu still shut (`osd_state:0`). That queued F3 still fires after the
+  resume, once the keys before it are typed, and the menu opens then; a client that read
+  `osd_state:0` must not send more keys into it by mistake.
+- A physical F3 on the keyboard during an API pause opens the menu: an injected key already
+  down is cancelled (the CoCo never sees it), and the keys still waiting go to the menu.
+- The screenshot's own short API pause and a server stop hold and release the keys the same
+  way `/api/resume` does.
 - Keypad `+ - * /` (HID 0x57, 0x56, 0x55, 0x54) are the way to type those symbols.
 - The queue is 8 deep, plus the key being typed; a full queue is a 503 (`key queue full`,
   with `paused: the keys go on resume` during a pause). No key is dropped without that reply.

@@ -654,7 +654,6 @@ void test_send_guard_error_zero_and_limits()
     TEST_ASSERT_TRUE(e.failed());
 }
 
-// Task 45e: /api/becker's event entries and the chunk framing around them.
 // Task 51: /api/key during an API pause. A key for the CoCo waits (its scan does not run);
 // the firmware's own keys and anything while the menu is open go at once.
 void test_inject_waits_while_api_paused()
@@ -670,6 +669,7 @@ void test_inject_waits_while_api_paused()
     TEST_ASSERT_EQUAL_INT(8, kDbgInjectDepth);
 }
 
+// Task 45e: /api/becker's event entries and the chunk framing around them.
 void test_becker_event_json()
 {
     char b[64];
