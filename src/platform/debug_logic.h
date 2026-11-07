@@ -578,6 +578,7 @@ inline const char* dbgNetKind(emu::DwNetEv k)
     case emu::DwNetEv::Send: return "send";
     case emu::DwNetEv::Connect: return "conn";
     case emu::DwNetEv::Close: return "close";
+    case emu::DwNetEv::Replay: return "replay";
     }
     return "?";
 }
@@ -586,7 +587,7 @@ inline int dbgNetEventJson(char* out, size_t cap, const emu::DwNetEvent& e)
 {
     char hex[2 * sizeof e.data + 1];
     size_t m = 0;
-    if (e.kind == emu::DwNetEv::Recv || e.kind == emu::DwNetEv::Send) m = e.len < sizeof e.data ? e.len : sizeof e.data;
+    if (e.kind == emu::DwNetEv::Recv || e.kind == emu::DwNetEv::Send || e.kind == emu::DwNetEv::Replay) m = e.len < sizeof e.data ? e.len : sizeof e.data;
     static const char kHex[] = "0123456789abcdef";
     for (size_t i = 0; i < m; i++) {
         hex[2 * i] = kHex[e.data[i] >> 4];

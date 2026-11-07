@@ -704,6 +704,10 @@ void test_net_event_json()
     e = emu::DwNetEvent{9, 104, DwNetEv::Close, {}};
     dbgNetEventJson(b, sizeof b, e);
     TEST_ASSERT_EQUAL_STRING("[9,\"close\",104,\"\"]", b);
+    // Task 52: the unanswered request sent again on a new connection, with its bytes.
+    e = emu::DwNetEvent{10, 5, DwNetEv::Replay, {0xD2, 0x00, 0x00, 0x00, 0x00}};
+    dbgNetEventJson(b, sizeof b, e);
+    TEST_ASSERT_EQUAL_STRING("[10,\"replay\",5,\"d200000000\"]", b);
     e = emu::DwNetEvent{4294967295u, 65535, DwNetEv::Close, {}};
     TEST_ASSERT_TRUE(dbgNetEventJson(b, sizeof b, e) > 0);
     TEST_ASSERT_TRUE(strlen("[4294967295,\"close\",65535,\"0011223344556677\"]") < kDbgNetEventMax);

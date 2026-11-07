@@ -178,6 +178,65 @@ private:
     uint32_t startAt_ = 0, lastAt_ = 0, discarded_ = 0;
 };
 
+// The bytes sent on the current connection since the server's last byte: the request it has
+// not answered (Task 52). A server restart, or a server lost to the keepalive, takes a
+// request that went out in full with the old connection, and HDB-DOS waits for its reply
+// forever. So on the next connection (connected()) the caller sends pending() bytes first,
+// once. The first byte received clears the copy: the server has the request, and the CoCo
+// may have taken part of the reply, which a whole reply on top would confuse. A CoCo reset
+// clears it too (the old request is dropped). Bounded by the caller's buffer: past it, nothing
+// is kept until the copy starts again (a reply, a reset, a new connection), and overflows()
+// counts it. A drop needs no call: the copy waits for the next connection.
+class DwReplay {
+public:
+    // The buffer, cap bytes; none (or 0) keeps nothing.
+    void attach(uint8_t* buf, size_t cap)
+    {
+        buf_ = buf;
+        cap_ = buf ? cap : 0;
+        len_ = 0;
+        over_ = false;
+    }
+    // n bytes the socket took, on the current connection.
+    void sent(const uint8_t* p, size_t n)
+    {
+        if (over_ || !buf_ || !n) return;
+        if (n > cap_ - len_) {
+            len_ = 0;
+            over_ = true;
+            overflows_++;
+            return;
+        }
+        memcpy(buf_ + len_, p, n);
+        len_ += n;
+    }
+    void received() { clear(); }
+    void reset() { clear(); }
+    // On a new connection, before anything else: what to send first, and from where.
+    size_t pending() const { return len_; }
+    const uint8_t* data() const { return buf_; }
+    // The new connection is up and pending() bytes went on it: the copy starts again, empty.
+    void connected()
+    {
+        if (len_) replays_++;
+        clear();
+    }
+    uint32_t replays() const { return replays_; }
+    uint32_t overflows() const { return overflows_; }
+
+private:
+    void clear()
+    {
+        len_ = 0;
+        over_ = false;
+    }
+
+    uint8_t* buf_ = nullptr;
+    size_t cap_ = 0, len_ = 0;
+    bool over_ = false;
+    uint32_t replays_ = 0, overflows_ = 0;
+};
+
 // The state's name, as /api/becker's "link" gives it.
 inline const char* dwStateName(DwState s)
 {

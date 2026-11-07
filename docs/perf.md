@@ -610,6 +610,20 @@ the next command's first bytes may complete it: expect one failed command after 
 reset (HDB-DOS retries). What the CoCo writes after the reset is kept and sent after the drain. A deliberate close
 (WiFi lost, `dwShutdown` for a restart) sends a FIN and waits up to 200 ms for the server's.
 
+**A drop before the reply (Task 52).** After a board reset, pyDriveWire still held the dead
+connection; the board's new one went into its backlog and HDB-DOS's 5-byte boot request went
+out in full, unread. The server's restart reset the link (`Failed (104)`), and the request
+was lost with it: HDB-DOS waited until a CoCo reset (board, t48). Now the client keeps a copy
+of the bytes sent on the connection since the server's last byte (`DwReplay`, 512 B of
+internal RAM, taken with the socket buffers only when DriveWire is on) and sends it first on
+the next connection, once, then the unsent rest of the chunk and the tx ring: HDB-DOS
+recovers after a server restart or a lost server with no CoCo reset. The first byte received
+clears the copy (the CoCo may have taken part of the reply), and so does a CoCo reset (on the
+connection, or while it is down). Past 512 unanswered bytes nothing is kept
+(`replayOverflows`). A write may reach the server twice: the same sector, no harm.
+`replays=` on the counters line, `replays` and `replay_overflows` in the debug API, and a
+`replay` event in `/api/becker`'s net trace.
+
 **Latency.** Core 1 runs a frame of CoCo time in a burst (about 9.4 ms of the 16.7 ms period at
 0.89 MHz, above) and then sleeps. The CoCo sees a reply only while it runs, so a request and
 its reply that do not fit in what is left of the burst wait for the next frame: a round trip
@@ -644,7 +658,8 @@ host:port`, `dw: Failed (errno), retry in N s`, each with a counters line (`to s
 server`, `coco read/wrote`, `txDropped`, `underruns`, `connects`, `lost` for servers lost to
 the TCP keepalive (`dw: Server lost`, Task 49), `maxReplyMs`, `slow` for replies over 400 ms,
 `resets` and `discarded` for CoCo resets on the connection and the old-reply bytes thrown
-away); with VGA_STATS the counters line comes every second, with the task's `stackFree`.
+away, `replays` and `replayOverflows` for unanswered requests sent again on a new connection
+and copies past 512 B); with VGA_STATS the counters line comes every second, with the task's `stackFree`.
 
 | Build (Task 44) | `.iram0.text` | IRAM free | `.dram0.data` | `.dram0.bss` | static DRAM left |
 |---|---|---|---|---|---|

@@ -115,16 +115,21 @@ loads `disk11.rom` as usual. The boot's `ROMs loaded:` line names the cartridge 
 The port is always there, the server may not be: with no server connected `$FF41` says
 nothing is waiting and what the CoCo writes is kept and sent when the server connects (as
 real Becker hardware and TTGO-VGA32-COCO, not MAME, whose port with no socket reads `$5A`
-and lets HDB-DOS run on with junk). If the server drops while a request is still going
-out, the request is sent again whole on the next connection; one that had all gone out is
-lost with the connection, and the standard HDB-DOS then waits until a reset. A CoCo reset keeps the connection: what the server still sends for the old
+and lets HDB-DOS run on with junk). If the connection drops before the server has
+answered a request (the server restarted, or was lost, below), the request is sent again on
+the next connection, once, so HDB-DOS carries on with no CoCo reset (`replays=` on the serial
+counters line, `replays` in the debug API). A write may so reach the server twice, which does
+no harm (the same sector). Nothing is sent again once the reply has started, after a CoCo
+reset, or when more than 512 bytes went unanswered. A CoCo reset keeps the connection: what the server still sends for the old
 request is thrown away, and HDB-DOS's next command carries on. The connection is opened
 again only if it fails or the server closes it.
 
 **Single-connection servers** (pyDriveWire, FujiNet-PC) serve one connection at a time and
 ignore a new one while they think the old one is still open. A power cycle or a crash of the
 board sends no FIN, so the server keeps waiting on the dead connection and the board's new
-one times out (`Failed (116)`): **restart the server after a power cycle of the board.** A
+one times out (`Failed (116)`), or sits unread in its backlog: **restart the server after a
+power cycle of the board.** HDB-DOS's request then goes again on the new connection and the
+boot carries on, with no CoCo reset. A
 restart from the menu closes the connection properly first. The WiFi screen's panel
 has a `DriveWire` line: `Off`, `No host`, `Bad network.cfg`, `Waiting for WiFi`,
 `Connecting host:port`, `Connected host:port`, `Server lost`, or `Failed (errno)` (`Failed
@@ -135,7 +140,7 @@ in 1 s`), then the usual `Failed (errno)` while the board retries as above (`los
 serial counters line, `server_lost` in the debug API). So an outage of the server or its
 network longer than about 11 s drops the session even if the server comes back, and a
 one-connection server (pyDriveWire) may then need a restart, as after a power cycle of the
-board.
+board. A request in flight is sent again when the board reconnects.
 
 **Setup > Network > DriveWire** (F3 menu) edits these keys: a panel with the link, the bytes to and
 from the server and `Restart to apply` when the file differs from what this boot runs, then

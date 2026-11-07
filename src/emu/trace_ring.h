@@ -13,7 +13,7 @@ namespace emu {
 enum class BeckerEv : uint8_t { Status, Read, ReadEmpty, Write };
 struct BeckerEvent { uint32_t stamp; BeckerEv kind; uint8_t byte; };
 
-enum class DwNetEv : uint8_t { Recv, Send, Connect, Close };
+enum class DwNetEv : uint8_t { Recv, Send, Connect, Close, Replay };   // Replay: a Send of the unanswered request (Task 52)
 struct DwNetEvent { uint32_t us; uint16_t len; DwNetEv kind; uint8_t data[8]; };
 
 // The newest N events; the oldest is overwritten. head counts every push and is written by the

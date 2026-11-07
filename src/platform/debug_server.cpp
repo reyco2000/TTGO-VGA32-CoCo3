@@ -880,6 +880,8 @@ void dwCountersJson(DbgJson& j, const DwStats& k)
     j.key("to_server").u(k.toServer).key("from_server").u(k.fromServer);
     j.key("underruns").u(k.underruns).key("tx_dropped").u(k.txDropped);
     j.key("resyncs").u(k.resyncs).key("resync_discarded").u(k.resyncDiscarded);
+    // replays: the unanswered request sent again on a new connection (Task 52).
+    j.key("replays").u(k.replays).key("replay_overflows").u(k.replayOverflows);
 }
 
 esp_err_t hGetBus(httpd_req_t* req)

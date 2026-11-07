@@ -23,6 +23,16 @@
 // Deliberate closes are graceful (closeGraceful: FIN, then a short wait); dwShutdown is the
 // one for a restart.
 //
+// What a new connection sends first (Task 52), one rule: the server gets each byte the CoCo
+// wrote that no server has answered, once, in order. That is (1) the unanswered copy
+// (DwReplay, dw_logic.h): the bytes sent on the old connection since the server's last byte,
+// as a server restart or a lost server takes a request that went out in full with the old
+// connection, then (2) the rest of the chunk taken from the tx ring, from s_txOff (its sent
+// part is in the copy), then (3) the tx ring. No copy after a reply's first byte (the CoCo
+// may have taken part of the reply), after a CoCo reset (the old request is dropped, with
+// the chunk), or past kBufSize unanswered bytes (an overflow: only (2) and (3) go). A write
+// may so reach the server twice: the same sector again, no harm.
+//
 // Nothing here prints from the task: it updates the state under s_lock and dwTick
 // (sysTask, once a second) logs.
 //
@@ -69,11 +79,14 @@ TaskHandle_t s_task;
 std::atomic<bool> s_shutdownReq{false}, s_shutdownDone{false};
 std::atomic<uint32_t> s_resyncs{0}, s_resyncDiscarded{0};
 std::atomic<uint32_t> s_toServer{0}, s_fromServer{0}, s_maxReplyMs{0}, s_slowReplies{0};
+std::atomic<uint32_t> s_replays{0}, s_replayOverflows{0};     // DwReplay's counts, for dwStats
 std::atomic<int> s_keepaliveErr{0};     // a keepalive setsockopt's errno, for dwTick to log once
 // The socket buffers, off the stack and taken from the heap only when DriveWire is on, so
 // Network Off and DriveWire off don't pay for them in static DRAM.
+// s_replayBuf: DwReplay's copy (the header), as big as the tx ring.
 constexpr size_t kBufSize = 512;
-uint8_t *s_txBuf, *s_rxBuf;
+uint8_t *s_txBuf, *s_rxBuf, *s_replayBuf;
+DwReplay s_replay;          // this task only
 
 struct Lock {
     Lock() { if (s_lock) xSemaphoreTake(s_lock, portMAX_DELAY); }
@@ -173,9 +186,15 @@ void closeGraceful(int s)
 enum class End : uint8_t { Wifi, Error, Shutdown };
 
 // What was taken from the tx ring and not yet all sent. It outlives a connection: after a
-// drop the whole chunk goes again on the next one (a new session: what the old one got of it
-// is lost with it), as it is the request the CoCo is waiting on. Only a CoCo reset drops it.
+// drop its rest (from s_txOff) goes on the next one, after the unanswered copy that holds
+// its sent part (the header's rule). Only a CoCo reset drops it.
 size_t s_txLen, s_txOff;
+
+void replayCounts()
+{
+    s_replays.store(s_replay.replays(), std::memory_order_relaxed);
+    s_replayOverflows.store(s_replay.overflows(), std::memory_order_relaxed);
+}
 
 // One connection's state: the reply timing and the pacing.
 struct Conn {
@@ -198,6 +217,7 @@ bool pushTx(Conn& c, int* err, bool* blocked)
         const int n = send(c.s, s_txBuf + s_txOff, s_txLen - s_txOff, MSG_DONTWAIT);
         if (n > 0) {
             netEvent(emu::DwNetEv::Send, s_txBuf + s_txOff, size_t(n));
+            s_replay.sent(s_txBuf + s_txOff, size_t(n));
             s_txOff += size_t(n);
             s_toServer.fetch_add(uint32_t(n), std::memory_order_relaxed);
             c.pacer.sent(now());
@@ -225,6 +245,7 @@ bool pullRx(Conn& c, int* err, size_t* space)
         if (n > 0) {
             netEvent(emu::DwNetEv::Recv, s_rxBuf, size_t(n));
             b.rxPush(s_rxBuf, size_t(n));
+            s_replay.received();        // answered: never replayed
             s_fromServer.fetch_add(uint32_t(n), std::memory_order_relaxed);
             const uint32_t t = now();
             if (!c.rxAt) c.rxAt = t | 1;
@@ -249,6 +270,7 @@ bool resync(Conn& c, int* err)
     emu::Becker& b = g_machine.becker;
     b.setLinkUp(false);         // the rx flush; tx's pre-reset bytes go at clearReset
     s_txLen = s_txOff = 0;      // and so does the unsent rest of the old request
+    s_replay.reset();           // and its unanswered copy
     c.rxAt = 0;
     DwResync r;
     r.start(now());
@@ -273,13 +295,58 @@ bool resync(Conn& c, int* err)
     return true;
 }
 
-// Moves bytes until WiFi goes away, a socket error (*err) or dwShutdown.
+// The unanswered copy, whole, on the new connection (at most kConnectTimeoutMs for room in
+// the socket, which takes kBufSize at once in practice). False on an error: the copy is
+// kept for the next connection, as no server has it.
+bool replay(Conn& c, int* err)
+{
+    const uint8_t* p = s_replay.data();
+    const size_t len = s_replay.pending();
+    size_t off = 0;
+    const uint32_t t0 = now();
+    while (off < len) {
+        const int n = send(c.s, p + off, len - off, MSG_DONTWAIT);
+        if (n > 0) {
+            off += size_t(n);
+            continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (now() - t0 >= uint32_t(kConnectTimeoutMs)) {
+                *err = ETIMEDOUT;
+                return false;
+            }
+            fd_set wr;
+            FD_ZERO(&wr);
+            FD_SET(c.s, &wr);
+            timeval tv{0, 10000};
+            if (select(c.s + 1, nullptr, &wr, nullptr, &tv) < 0) {
+                *err = errno;
+                return false;
+            }
+            continue;
+        }
+        *err = n < 0 ? errno : kErrClosed;
+        return false;
+    }
+    if (len) {
+        netEvent(emu::DwNetEv::Replay, p, len);
+        s_toServer.fetch_add(uint32_t(len), std::memory_order_relaxed);
+        c.pacer.sent(now());        // its reply is due
+    }
+    s_replay.connected();
+    replayCounts();
+    return true;
+}
+
+// Moves bytes until WiFi goes away, a socket error (*err) or dwShutdown. The unanswered copy
+// goes first (the header's rule).
 End runLink(int s, int* err)
 {
     emu::Becker& b = g_machine.becker;
     Conn c;
     c.s = s;
     c.pacer.start(now());
+    if (!replay(c, err)) return End::Error;
     uint32_t wifiAt = now();
     for (;;) {
         if (s_shutdownReq.load(std::memory_order_acquire)) return End::Shutdown;
@@ -309,7 +376,9 @@ End runLink(int s, int* err)
         }
 
         bool blocked;
-        if (!pushTx(c, err, &blocked)) return End::Error;
+        const bool txOk = pushTx(c, err, &blocked);
+        replayCounts();
+        if (!txOk) return End::Error;
         size_t space;
         if (!pullRx(c, err, &space)) return End::Error;
         // Waiting on the socket only while a reply is due or bytes are moving; else a tick.
@@ -365,11 +434,14 @@ void dwTask(void*)
             s_link.failed(err, now());
             continue;
         }
-        // A reset while the link was down needs no drain: drop the old request, keep what the
-        // CoCo wrote since. Otherwise what is queued is the request the CoCo waits on: the
-        // ring's bytes, and the chunk taken from it before the drop, whole.
-        if (b.resetRequested()) s_txLen = 0;
-        s_txOff = 0;
+        // A reset while the link was down needs no drain: drop the old request (the chunk and
+        // the unanswered copy), keep what the CoCo wrote since. Otherwise what is queued is
+        // the request the CoCo waits on, sent by the header's rule: the copy, the chunk's rest
+        // from s_txOff, the ring.
+        if (b.resetRequested()) {
+            s_txLen = s_txOff = 0;
+            s_replay.reset();
+        }
         b.clearReset();
         b.setLinkUp(true);
         {
@@ -400,15 +472,18 @@ void dwBegin(bool network, DwCfg cfg, const NetDw& dw)
     if (!s_enabled) return;
     s_txBuf = static_cast<uint8_t*>(heap_caps_malloc(kBufSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     s_rxBuf = static_cast<uint8_t*>(heap_caps_malloc(kBufSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-    if (!s_txBuf || !s_rxBuf) {
+    s_replayBuf = static_cast<uint8_t*>(heap_caps_malloc(kBufSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (!s_txBuf || !s_rxBuf || !s_replayBuf) {
         Serial.println("dw: no memory for the socket buffers, DriveWire off");
         heap_caps_free(s_txBuf);
         heap_caps_free(s_rxBuf);
-        s_txBuf = s_rxBuf = nullptr;
+        heap_caps_free(s_replayBuf);
+        s_txBuf = s_rxBuf = s_replayBuf = nullptr;
         Lock lock;
         s_link.failed(ENOMEM, now());
         return;
     }
+    s_replay.attach(s_replayBuf, kBufSize);
     if (xTaskCreatePinnedToCore(dwTask, "dw", kStack, nullptr, kPriority, &s_task, 0) != pdPASS) {
         Serial.println("dw: cannot start the client task, DriveWire off");
         Lock lock;
@@ -456,6 +531,8 @@ void dwStats(DwStats* out)
     out->maxReplyMs = s_maxReplyMs.load(std::memory_order_relaxed);
     out->resyncs = s_resyncs.load(std::memory_order_relaxed);
     out->resyncDiscarded = s_resyncDiscarded.load(std::memory_order_relaxed);
+    out->replays = s_replays.load(std::memory_order_relaxed);
+    out->replayOverflows = s_replayOverflows.load(std::memory_order_relaxed);
     Lock lock;
     out->connects = s_link.connects();
     out->lost = s_link.lost();
@@ -496,11 +573,11 @@ void dwTick()
     DwStats d;
     dwStats(&d);
     Serial.printf("dw: to server=%u from server=%u coco read=%u wrote=%u txDropped=%u underruns=%u connects=%u lost=%u "
-                  "maxReplyMs=%u slow=%u resets=%u discarded=%u",
+                  "maxReplyMs=%u slow=%u resets=%u discarded=%u replays=%u replayOverflows=%u",
                   unsigned(d.toServer), unsigned(d.fromServer), unsigned(d.cocoRead), unsigned(d.cocoWrote),
                   unsigned(d.txDropped), unsigned(d.underruns), unsigned(d.connects), unsigned(d.lost), unsigned(d.maxReplyMs),
                   unsigned(s_slowReplies.load(std::memory_order_relaxed)), unsigned(d.resyncs),
-                  unsigned(d.resyncDiscarded));
+                  unsigned(d.resyncDiscarded), unsigned(d.replays), unsigned(d.replayOverflows));
 #ifdef VGA_STATS
     // Only here: uxTaskGetStackHighWaterMark is IRAM code the plain build otherwise doesn't link.
     Serial.printf(" stackFree=%u", s_task ? unsigned(uxTaskGetStackHighWaterMark(s_task)) : 0u);

@@ -219,7 +219,10 @@ reboots the board, as TTGO does. Reply: `{"rebooting":true,"mode":1}`.
 
 GET fields: `mode mode_name host port rom_timeout cart_rom link link_up` and the counters
 `to_coco from_coco connects max_reply_ms server_lost to_server from_server underruns tx_dropped
-resyncs resync_discarded`. `server_lost` counts the connections dropped because the server
+resyncs resync_discarded replays replay_overflows`. `replays` counts the requests the server
+had not answered when the connection dropped, sent again on the next connection (once; never
+after the reply has started or a CoCo reset). `replay_overflows` counts the times more than
+512 bytes went unanswered, so nothing was kept to send again. `server_lost` counts the connections dropped because the server
 vanished (powered off, off the network): TCP keepalive probes it after 5 s with nothing
 received, and the link goes to `Server lost` about 11 s after the server's last packet,
 whether the CoCo was idle or waiting on a reply. `Server lost` shows once (serial: `dw: Server
@@ -245,8 +248,8 @@ Fields:
   (write). The byte is decimal. `stamp` = `(frame << 16) | scanline`, which wraps after
   65536 frames (about 18 min).
 - `net.events`: what the TCP client did, as `[us, kind, len, hex]`. `us` is the time in
-  microseconds, `kind` is `"recv"`, `"send"`, `"conn"` or `"close"`, `hex` is the first 8
-  bytes. In a `close` event, `len` is the errno.
+  microseconds, `kind` is `"recv"`, `"send"`, `"conn"`, `"close"` or `"replay"` (the
+  unanswered request sent again first on a new connection), `hex` is the first 8 bytes. In a `close` event, `len` is the errno.
 - `port.lost`, `net.lost`: entries that fell off a ring.
 
 The rings hold 2048 port and 256 net events, in PSRAM. They run only while the server is on

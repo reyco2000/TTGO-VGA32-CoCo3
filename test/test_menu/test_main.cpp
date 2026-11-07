@@ -3593,6 +3593,102 @@ void test_dw_resync_quiet_period()
     TEST_ASSERT_TRUE(r.done(t0 + 500));
 }
 
+// Task 52: after a drop, the request the server never answered goes again on the next
+// connection, once. Board (t48): HDB-DOS's boot request went in full into a stale server's
+// backlog, the server's restart reset the link, and the CoCo waited forever.
+void test_dw_replay_after_drop()
+{
+    uint8_t buf[16];
+    DwReplay r;
+    r.attach(buf, sizeof buf);
+    TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    const uint8_t req[5] = {0xD2, 0x00, 0x00, 0x00, 0x00};
+    r.sent(req, 2);                 // in pieces, as the socket takes them
+    r.sent(req + 2, 3);
+    // The link drops (nothing to call), a new one comes up: those 5 go first.
+    TEST_ASSERT_EQUAL_UINT(5, r.pending());
+    TEST_ASSERT_EQUAL_MEMORY(req, r.data(), 5);
+    r.connected();
+    TEST_ASSERT_EQUAL_UINT(1, r.replays());
+    // Once: the copy is empty after the replay, and a second drop replays nothing.
+    TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    r.connected();
+    TEST_ASSERT_EQUAL_UINT(1, r.replays());
+    // A new connection with nothing unanswered counts no replay either.
+    DwReplay q;
+    q.attach(buf, sizeof buf);
+    q.connected();
+    TEST_ASSERT_EQUAL_UINT(0, q.replays());
+}
+
+void test_dw_replay_cleared_by_a_reply_or_a_reset()
+{
+    uint8_t buf[16];
+    DwReplay r;
+    r.attach(buf, sizeof buf);
+    const uint8_t req[3] = {1, 2, 3};
+    // The reply's first byte: the server has the request, and the CoCo took that byte, so a
+    // whole reply on top of it would confuse it. Never replayed then.
+    r.sent(req, 3);
+    r.received();
+    TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    // What is sent after a reply is a new request, kept on its own.
+    r.sent(req + 1, 2);
+    TEST_ASSERT_EQUAL_UINT(2, r.pending());
+    TEST_ASSERT_EQUAL_MEMORY(req + 1, r.data(), 2);
+    // A CoCo reset drops the old request.
+    r.reset();
+    TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    r.connected();
+    TEST_ASSERT_EQUAL_UINT(0, r.replays());
+}
+
+void test_dw_replay_overflow_keeps_nothing()
+{
+    uint8_t buf[8];
+    DwReplay r;
+    r.attach(buf, sizeof buf);
+    const uint8_t b[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    r.sent(b, 8);                   // exactly the bound: kept
+    TEST_ASSERT_EQUAL_UINT(8, r.pending());
+    TEST_ASSERT_EQUAL_UINT(0, r.overflows());
+    r.sent(b, 1);                   // past it: nothing kept, one overflow
+    TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    TEST_ASSERT_EQUAL_UINT(1, r.overflows());
+    r.sent(b, 1);                   // and nothing more until the copy starts again
+    TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    TEST_ASSERT_EQUAL_UINT(1, r.overflows());
+    r.connected();                  // no replay; the new connection starts a fresh copy
+    TEST_ASSERT_EQUAL_UINT(0, r.replays());
+    r.sent(b, 2);
+    TEST_ASSERT_EQUAL_UINT(2, r.pending());
+    // A reply also starts it again.
+    r.sent(b, 7);
+    TEST_ASSERT_EQUAL_UINT(2, r.overflows());
+    r.received();
+    r.sent(b + 4, 4);
+    TEST_ASSERT_EQUAL_UINT(4, r.pending());
+    TEST_ASSERT_EQUAL_MEMORY(b + 4, r.data(), 4);
+    // One send bigger than the bound.
+    r.reset();
+    r.sent(b, 8);
+    r.reset();
+    uint8_t big[9] = {};
+    r.sent(big, 9);
+    TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    TEST_ASSERT_EQUAL_UINT(3, r.overflows());
+}
+
+void test_dw_replay_without_a_buffer_keeps_nothing()
+{
+    DwReplay r;                     // not attached (DriveWire off, or no memory)
+    const uint8_t b[2] = {1, 2};
+    r.sent(b, 2);
+    TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    r.connected();
+    TEST_ASSERT_EQUAL_UINT(0, r.replays());
+}
+
 void test_wifi_panel_shows_the_drivewire_line()
 {
     MenuModel m;
@@ -4693,6 +4789,10 @@ int main(int, char**)
     RUN_TEST(test_dw_state_names);
     RUN_TEST(test_dw_pacer_idle_and_active);
     RUN_TEST(test_dw_resync_quiet_period);
+    RUN_TEST(test_dw_replay_after_drop);
+    RUN_TEST(test_dw_replay_cleared_by_a_reply_or_a_reset);
+    RUN_TEST(test_dw_replay_overflow_keeps_nothing);
+    RUN_TEST(test_dw_replay_without_a_buffer_keeps_nothing);
     RUN_TEST(test_wifi_link_states_and_texts);
     RUN_TEST(test_wifi_link_backoff);
     RUN_TEST(test_wifi_link_heap_report_once_10_s_after_the_first_ip);
