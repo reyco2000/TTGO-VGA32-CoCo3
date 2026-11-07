@@ -615,7 +615,25 @@ reset (HDB-DOS retries). What the CoCo writes after the reset is kept and sent a
 its reply that do not fit in what is left of the burst wait for the next frame: a round trip
 is about one frame at worst, a few ms (the LAN and the 1 ms poll) at best. HDB-DOS reads a
 sector in two exchanges (`OP_READEX` + 256 bytes, then the checksum + 1 byte), so expect one to
-two frames a sector: about **7.5 to 15 KB/s** (expected, not yet measured on the board).
+two frames a sector: about **7.5 to 15 KB/s** expected from the emulator's side alone.
+
+**Measured (ca27669, VGA_STATS, 0.89 MHz, WiFi, pyDriveWire v0.6 with `dw server timeout 5`
+and its hex-dump logging on, 2026-11-07).** A big LOADM, from the `/api/becker` net trace of
+63 sectors over 5.2 s: **3.1 KB/s, 12 sectors/s, about 82 ms a sector**. Per sector (median,
+µs from the client's send/recv events):
+
+| Step | Median | Max | Whose time |
+|---|---|---|---|
+| `OP_READEX` sent -> 256 bytes in | 41960 | 79588 | server + WiFi |
+| 256 bytes in -> checksum sent | 6903 | 9219 | CoCo (HDB-DOS sums the sector) |
+| checksum sent -> status byte in | 23488 | 47336 | server + WiFi |
+| status in -> next request sent | 18869 | 22900 | CoCo (LOADM, the frame burst) |
+
+The two server round trips take 65 ms of the 82, against a 7-12 ms ping to the board, so the
+server side sets the speed: pyDriveWire writing a hex dump of every packet to its log is the
+first suspect. Measure again with its logging off before changing the client. The CoCo's own
+26 ms is about one and a half frames, as expected above. `maxReplyMs` was 7 and `slow` 0: no
+stall on the emulator's side.
 `dw: ... maxReplyMs=` is the longest time from server bytes into the ring to the CoCo having
 read them all (TTGO's `dw_client_max_reply_ms`); more than one frame means a stall on the
 emulator's side, not the network's.
