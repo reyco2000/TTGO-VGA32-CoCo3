@@ -300,6 +300,7 @@ struct DwStats {
     uint32_t txDropped, underruns;          // Becker: a full tx ring, a data read with nothing there
     uint32_t connects, maxReplyMs;          // connections made; longest server bytes -> all read by the CoCo
     uint32_t resyncs, resyncDiscarded;      // CoCo resets on the connection; old-reply bytes thrown away
+    uint32_t lost;                          // connections lwIP aborted: the server vanished (keepalive)
 };
 void dwStats(DwStats* out);
 // Before a deliberate restart (Setup's DriveWire screen, Restart now; /api/bus): the connection is closed with a

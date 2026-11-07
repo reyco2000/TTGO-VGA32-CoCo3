@@ -2900,8 +2900,10 @@ void test_dw_link_states_and_texts()
     l.connected();
     TEST_ASSERT_EQUAL_STRING("Connected 10.0.0.2:65504", dwText(l).c_str());
     TEST_ASSERT_EQUAL_UINT(1, l.connects());
-    l.failed(113, 0);
-    TEST_ASSERT_EQUAL_STRING("Failed (113)", dwText(l).c_str());
+    l.failed(ECONNRESET, 0);
+    char want[24];
+    snprintf(want, sizeof want, "Failed (%d)", ECONNRESET);
+    TEST_ASSERT_EQUAL_STRING(want, dwText(l).c_str());
     l.failed(0, 0);
     TEST_ASSERT_EQUAL_STRING("Failed (DNS)", dwText(l).c_str());
     l.shutDown();
@@ -2919,6 +2921,33 @@ void test_dw_link_states_and_texts()
     WifiPanel p{};
     l.text(p.dw, sizeof p.dw);
     TEST_ASSERT_EQUAL_UINT(63, strlen(p.dw));
+}
+
+// Task 49: lwIP's keepalive (or retransmission) abort gives ECONNABORTED: "Server lost", and
+// it counts in lost() only when it ends a connection, not when a connect fails with it.
+void test_dw_link_server_lost()
+{
+    DwLink l;
+    l.configure(true, DwCfg::Ok, "10.0.0.2", 65504);
+    l.connecting();
+    l.connected();
+    l.failed(ECONNABORTED, 0);
+    TEST_ASSERT_EQUAL_STRING("Server lost", dwText(l).c_str());
+    TEST_ASSERT_EQUAL_UINT(1, l.lost());
+    TEST_ASSERT_EQUAL_UINT(1000, l.lastRetryDelayMs());     // the usual retry
+    TEST_ASSERT_TRUE(l.retryDue(1000));
+    l.connecting();
+    l.failed(ECONNABORTED, 1000);                           // not connected: not a loss
+    TEST_ASSERT_EQUAL_UINT(1, l.lost());
+    l.connecting();
+    l.connected();
+    l.failed(ECONNRESET, 5000);                             // the server closed it: not a loss
+    TEST_ASSERT_EQUAL_UINT(1, l.lost());
+    l.connecting();
+    l.connected();
+    l.failed(ECONNABORTED, 9000);
+    TEST_ASSERT_EQUAL_UINT(2, l.lost());
+    TEST_ASSERT_EQUAL_UINT(3, l.connects());
 }
 
 // /api/becker's "link": the state's name.
@@ -4430,6 +4459,7 @@ int main(int, char**)
     RUN_TEST(test_network_cfg_saves_keep_the_drivewire_keys);
     RUN_TEST(test_dw_link_states_and_texts);
     RUN_TEST(test_dw_link_backoff);
+    RUN_TEST(test_dw_link_server_lost);
     RUN_TEST(test_dw_state_names);
     RUN_TEST(test_dw_pacer_idle_and_active);
     RUN_TEST(test_dw_resync_quiet_period);

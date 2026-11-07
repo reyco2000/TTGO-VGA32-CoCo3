@@ -205,8 +205,11 @@ curl -X POST "$H/api/bus?mode=0"
 reboots the board, as TTGO does. Reply: `{"rebooting":true,"mode":1}`.
 
 GET fields: `mode mode_name host port rom_timeout cart_rom link link_up` and the counters
-`to_coco from_coco connects max_reply_ms to_server from_server underruns tx_dropped resyncs
-resync_discarded`. `cart_rom` is the cartridge ROM loaded at boot, as on TTGO: the HDB-DOS
+`to_coco from_coco connects max_reply_ms server_lost to_server from_server underruns tx_dropped
+resyncs resync_discarded`. `server_lost` counts the connections dropped because the server
+vanished (powered off, off the network): TCP keepalive probes it after 5 s with nothing
+received, and the link goes to `Server lost` about 11 s after the server's last packet,
+whether the CoCo was idle or waiting on a reply; it then reconnects as usual. `cart_rom` is the cartridge ROM loaded at boot, as on TTGO: the HDB-DOS
 file with DriveWire on, `disk11.rom` otherwise.
 
 ### GET /api/becker

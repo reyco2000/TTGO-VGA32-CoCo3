@@ -50,6 +50,16 @@ constexpr uint32_t kWifiCheckMs = 100;
 constexpr uint32_t kCloseWaitMs = 200;     // closeGraceful: the server's FIN, at most
 constexpr uint32_t kSlowReplyMs = 400;
 constexpr int kErrClosed = ECONNRESET;      // the server closed the connection
+// TCP keepalive (Task 49), so a server that vanished (powered off, off WiFi) is found: after
+// kKeepIdleS with nothing received, a probe every kKeepIntvlS, and lwIP aborts the connection
+// when kKeepCnt go unanswered, about 5 + 3 * 2 = 11 s (on lwIP's 500 ms slow timer) after the
+// server's last segment; the next recv or send then fails with ECONNABORTED ("Server lost",
+// dw_logic.h). No reply timeout: some DriveWire commands get no reply. The abort fires with
+// sent data still unacked too: lwIP 2.1's tcp_slowtmr (and ESP-IDF 4.4's fork) checks only
+// SOF_KEEPALIVE, the state (ESTABLISHED or CLOSE_WAIT) and tcp_ticks - pcb->tmr, and pcb->tmr
+// moves only when a segment comes in (tcp_input), not on a send or a retransmission. A live
+// server's TCP answers the probes itself, so a slow reply is not a loss.
+constexpr int kKeepIdleS = 5, kKeepIntvlS = 2, kKeepCnt = 3;
 
 DwLink s_link;
 SemaphoreHandle_t s_lock;
@@ -59,6 +69,7 @@ TaskHandle_t s_task;
 std::atomic<bool> s_shutdownReq{false}, s_shutdownDone{false};
 std::atomic<uint32_t> s_resyncs{0}, s_resyncDiscarded{0};
 std::atomic<uint32_t> s_toServer{0}, s_fromServer{0}, s_maxReplyMs{0}, s_slowReplies{0};
+std::atomic<int> s_keepaliveErr{0};     // a keepalive setsockopt's errno, for dwTick to log once
 // The socket buffers, off the stack and taken from the heap only when DriveWire is on, so
 // Network Off and DriveWire off don't pay for them in static DRAM.
 constexpr size_t kBufSize = 512;
@@ -135,6 +146,14 @@ int openSocket(int* err)
     }
     const int one = 1;
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    const int idle = kKeepIdleS, intvl = kKeepIntvlS, cnt = kKeepCnt;
+    if (setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof one) != 0
+        || setsockopt(s, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof idle) != 0
+        || setsockopt(s, IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof intvl) != 0
+        || setsockopt(s, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof cnt) != 0) {
+        int none = 0;
+        s_keepaliveErr.compare_exchange_strong(none, errno ? errno : -1, std::memory_order_relaxed);
+    }
     return s;
 }
 
@@ -439,12 +458,21 @@ void dwStats(DwStats* out)
     out->resyncDiscarded = s_resyncDiscarded.load(std::memory_order_relaxed);
     Lock lock;
     out->connects = s_link.connects();
+    out->lost = s_link.lost();
 }
 
 void dwTick()
 {
     if (!s_enabled) return;
     static uint32_t logged = 0;
+    static bool keepaliveLogged = false;
+    if (!keepaliveLogged) {
+        const int e = s_keepaliveErr.load(std::memory_order_relaxed);
+        if (e) {
+            keepaliveLogged = true;
+            Serial.printf("dw: TCP keepalive not set (%d), a lost server goes unnoticed\n", e);
+        }
+    }
     char text[80];
     uint32_t changes;
     DwState st;
@@ -467,10 +495,10 @@ void dwTick()
 #endif
     DwStats d;
     dwStats(&d);
-    Serial.printf("dw: to server=%u from server=%u coco read=%u wrote=%u txDropped=%u underruns=%u connects=%u "
+    Serial.printf("dw: to server=%u from server=%u coco read=%u wrote=%u txDropped=%u underruns=%u connects=%u lost=%u "
                   "maxReplyMs=%u slow=%u resets=%u discarded=%u",
                   unsigned(d.toServer), unsigned(d.fromServer), unsigned(d.cocoRead), unsigned(d.cocoWrote),
-                  unsigned(d.txDropped), unsigned(d.underruns), unsigned(d.connects), unsigned(d.maxReplyMs),
+                  unsigned(d.txDropped), unsigned(d.underruns), unsigned(d.connects), unsigned(d.lost), unsigned(d.maxReplyMs),
                   unsigned(s_slowReplies.load(std::memory_order_relaxed)), unsigned(d.resyncs),
                   unsigned(d.resyncDiscarded));
 #ifdef VGA_STATS

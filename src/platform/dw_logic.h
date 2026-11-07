@@ -12,7 +12,10 @@
 //   Failed       the resolve, the connect or the link failed with an errno (0: the name did
 //                not resolve), and a new try is due: 1 s after the first failure, then 2,
 //                4, 8, 16, and 30 s from then on. A connection sets it back to 1 s.
+//                ECONNABORTED shows as "Server lost": lwIP aborted the connection, after the
+//                keepalive probes (dw_client.cpp) or the retransmissions went unanswered.
 #pragma once
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -24,6 +27,7 @@ enum class DwState : uint8_t { Off, NoHost, BadConfig, WaitWifi, Connecting, Con
 class DwLink {
 public:
     static constexpr uint32_t kFirstRetryMs = 1000, kMaxRetryMs = 30000;
+    static constexpr int kErrLost = ECONNABORTED;   // lwIP gave up on the server (ERR_ABRT)
 
     // At boot: what network.cfg gave (only Ok and Network On makes it WaitWifi).
     void configure(bool network, DwCfg cfg, const char* host, uint16_t port)
@@ -52,8 +56,10 @@ public:
     // dwShutdown closed the connection for a restart: Off from here.
     void shutDown() { set(DwState::Off); }
     // A failure (err 0: no address for the name): the next try in delayMs.
+    // A lost server while Connected counts in lost().
     void failed(int err, uint32_t nowMs)
     {
+        if (state_ == DwState::Connected && err == kErrLost) lost_++;
         err_ = err;
         retryAt_ = nowMs + delayMs_;
         lastDelayMs_ = delayMs_;
@@ -67,10 +73,11 @@ public:
     int err() const { return err_; }
     uint32_t lastRetryDelayMs() const { return lastDelayMs_; }
     uint32_t connects() const { return connects_; }
+    uint32_t lost() const { return lost_; }         // connections lwIP aborted (kErrLost)
     uint32_t changes() const { return changes_; }   // up on every change, for the log
 
     // The WiFi panel's DriveWire line: Off, No host, Bad network.cfg, Waiting for WiFi,
-    // Connecting host:port, Connected host:port, Failed (errno), Failed (DNS).
+    // Connecting host:port, Connected host:port, Server lost, Failed (errno), Failed (DNS).
     void text(char* out, size_t n) const
     {
         switch (state_) {
@@ -81,7 +88,8 @@ public:
         case DwState::Connecting: snprintf(out, n, "Connecting %s:%u", host_, unsigned(port_)); break;
         case DwState::Connected:  snprintf(out, n, "Connected %s:%u", host_, unsigned(port_)); break;
         default:
-            if (err_) snprintf(out, n, "Failed (%d)", err_);
+            if (err_ == kErrLost) snprintf(out, n, "Server lost");
+            else if (err_) snprintf(out, n, "Failed (%d)", err_);
             else snprintf(out, n, "Failed (DNS)");
             break;
         }
@@ -98,7 +106,7 @@ private:
     char host_[kDwHostMax + 1] = {};
     uint16_t port_ = kDwDefaultPort;
     int err_ = 0;
-    uint32_t retryAt_ = 0, delayMs_ = kFirstRetryMs, lastDelayMs_ = 0, connects_ = 0, changes_ = 0;
+    uint32_t retryAt_ = 0, delayMs_ = kFirstRetryMs, lastDelayMs_ = 0, connects_ = 0, lost_ = 0, changes_ = 0;
 };
 
 // How the client waits while connected (dw_client.cpp). Idle: no lwIP call but a recv every

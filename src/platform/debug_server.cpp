@@ -872,7 +872,8 @@ void dwCountersJson(DbgJson& j, const DwStats& k)
     // to_coco/from_coco: through $FF41-$FF42, as TTGO's Becker counters.
     j.key("to_coco").u(k.cocoRead).key("from_coco").u(k.cocoWrote);
     j.key("connects").u(k.connects).key("max_reply_ms").u(k.maxReplyMs);
-    // Ours.
+    // Ours. server_lost: connections lwIP aborted, the server gone (not the trace's "lost").
+    j.key("server_lost").u(k.lost);
     j.key("to_server").u(k.toServer).key("from_server").u(k.fromServer);
     j.key("underruns").u(k.underruns).key("tx_dropped").u(k.txDropped);
     j.key("resyncs").u(k.resyncs).key("resync_discarded").u(k.resyncDiscarded);

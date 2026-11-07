@@ -127,8 +127,11 @@ board sends no FIN, so the server keeps waiting on the dead connection and the b
 one times out (`Failed (116)`): **restart the server after a power cycle of the board.** A
 restart from the menu closes the connection properly first. The WiFi screen's panel
 has a `DriveWire` line: `Off`, `No host`, `Bad network.cfg`, `Waiting for WiFi`,
-`Connecting host:port`, `Connected host:port`, or `Failed (errno)` (`Failed (DNS)` when the
-name does not resolve), with retries after 1, 2, 4, 8, 16, then every 30 s.
+`Connecting host:port`, `Connected host:port`, `Server lost`, or `Failed (errno)` (`Failed
+(DNS)` when the name does not resolve), with retries after 1, 2, 4, 8, 16, then every 30 s.
+**A server that vanishes** (powered off, off the network) is noticed by TCP keepalive: about
+11 s after its last packet the line shows `Server lost` and the board reconnects as above
+(`lost=` on the serial counters line, `server_lost` in the debug API).
 
 **Setup > Network > DriveWire** (F3 menu) edits these keys: a panel with the link, the bytes to and
 from the server and `Restart to apply` when the file differs from what this boot runs, then
