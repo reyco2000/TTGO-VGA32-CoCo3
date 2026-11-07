@@ -30,13 +30,17 @@ static_assert(kVgaPixelWidth == menudraw::DISPLAY_WIDTH && kVgaPixelHeight == me
               "the menu is drawn on the pixel overlay");
 static_assert(std::char_traits<char>::length(kSdMountPath) + kMenuPathSize == 128, "sd_disk.cpp's kMaxPath");
 
-// The list's block: 256 names of 37 characters. RAM a byte can be stored to, as plain
-// MALLOC_CAP_INTERNAL also means the IRAM left over, which takes 32-bit accesses only.
+// The list's block: 256 names of 37 characters. It lives in PSRAM: it is held for as long as
+// the browser is on screen, and 10 KB of internal RAM taken for that took the WiFi and the
+// server's headroom (Task 55). RAM a byte can be stored to: plain MALLOC_CAP_INTERNAL also
+// means the IRAM left over, which takes 32-bit accesses only.
 constexpr size_t kListBlock = 10 * 1024;
-constexpr uint32_t kListCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-// What the list leaves of that heap while it exists. A mount asks for no more:
-// FATFS allocates its file buffers for kSdMaxFiles at card mount.
-constexpr size_t kHeapFloor = 6 * 1024;
+constexpr uint32_t kListCaps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+// Internal RAM, for the heap log and as the fallback when PSRAM has no block.
+constexpr uint32_t kIntCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+// What the fallback list leaves of internal RAM while it exists: the owner's 20 KB floor with
+// the server on. A mount asks for no more (FATFS allocates its file buffers at card mount).
+constexpr size_t kIntHeapFloor = 20 * 1024;
 constexpr int kBlankTracks = 35, kBlankSides = 1;
 
 // The pixel overlay's buffer (PSRAM, vgaPixelBuffer) and the canvas on it, set up at the
@@ -57,9 +61,9 @@ void show() { s_model.render(s_canvas); }
 void logHeap(const char* what)
 {
     Serial.printf("menu: %s, internal free=%u low-water=%u largest=%u\n", what,
-                  unsigned(heap_caps_get_free_size(kListCaps)),
-                  unsigned(heap_caps_get_minimum_free_size(kListCaps)),
-                  unsigned(heap_caps_get_largest_free_block(kListCaps)));
+                  unsigned(heap_caps_get_free_size(kIntCaps)),
+                  unsigned(heap_caps_get_minimum_free_size(kIntCaps)),
+                  unsigned(heap_caps_get_largest_free_block(kIntCaps)));
 }
 
 // A binding changed in the Key Mapper: kept on the card.
@@ -110,10 +114,14 @@ void readFolder()
     s_model.setStatus("Reading the card...");
     show();
     freeList();
-    const size_t heap = heap_caps_get_free_size(kListCaps);
-    size_t size = std::min({kListBlock, heap_caps_get_largest_free_block(kListCaps),
-                            heap > kHeapFloor ? heap - kHeapFloor : size_t(0)});
-    void* block = size ? heap_caps_malloc(size, kListCaps) : nullptr;
+    size_t size = kListBlock;
+    void* block = heap_caps_malloc(size, kListCaps);        // PSRAM first
+    if (!block) {
+        const size_t heap = heap_caps_get_free_size(kIntCaps);
+        size = std::min({kListBlock, heap_caps_get_largest_free_block(kIntCaps),
+                         heap > kIntHeapFloor ? heap - kIntHeapFloor : size_t(0)});
+        block = size ? heap_caps_malloc(size, kIntCaps) : nullptr;
+    }
     if (!block) size = 0;       // the list says it is full, and .. still works
     const uint32_t t0 = millis();
     s_model.readFolder(kSdMountPath, block, size);
@@ -808,7 +816,7 @@ void menuOpen()
     s_polledAt = millis();
     s_model.setRemap(&inputRemap());
     s_model.setKeyNamer(inputKeyName);
-    s_model.setAboutStats(heap_caps_get_free_size(kListCaps), ESP.getFreePsram());
+    s_model.setAboutStats(heap_caps_get_free_size(kIntCaps), ESP.getFreePsram());
     s_model.setBuildDate(firmwareBuildDateRaw());
     s_model.reopen();
     show();     // the whole screen, before it goes up
