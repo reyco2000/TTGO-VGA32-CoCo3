@@ -229,16 +229,17 @@ const char* networkSavedSsid();
 // The Debug Server row's save: debug= replaced, every other line kept; false on any failure,
 // and then the saved value stays as it was. From inputTask, blocking it on the card.
 bool networkConfigSaveDebug(bool on);
-// The debug API's DriveWire save: drivewire=, dw_host=, dw_port=, dw_rom= replaced
-// (netCfgSerializeDw), every other line kept, for the next boot. False on any failure, with
-// why a short reason; the file is then as it was. From a core 0 task, blocking it on the card.
-bool networkConfigSaveDw(bool on, const NetDw& dw, char* why, size_t whyLen);
-// DriveWire as network.cfg has it now (netCfgDwSaved, as of the boot's load and the DriveWire
-// saves since): true for drivewire=on, and *dw the host ("" for none), port and ROM variant.
-// Setup's DriveWire screen shows it and saves from it. Takes the file's lock: inputTask.
-bool networkDwSaved(NetDw* dw);
-// drivewire= as this boot read it (with dwConfig(), what this boot runs).
-bool networkDwBootOn();
+// The DriveWire save: the keys in fields (kDwFieldOn...: Setup's DriveWire screen the one the
+// user changed, /api/bus all four) replaced (netCfgSerializeDw), every other line kept, the
+// other DriveWire lines too, bad or not, for the next boot. False on any failure, with why a
+// short reason; the file is then as it was. From a core 0 task, blocking it on the card.
+bool networkConfigSaveDw(uint8_t fields, bool on, const NetDw& dw, char* why, size_t whyLen);
+// DriveWire as network.cfg has it now (netCfgDwFile, as of the boot's load and the DriveWire
+// saves since). Setup's DriveWire screen shows it and saves from it. Takes the file's lock:
+// inputTask.
+void networkDwSaved(NetDwFile* dw);
+// The same as this boot read it: what this boot runs (dwConfig() is its netCfgDw side).
+const NetDwFile& networkDwBoot();
 bool networkDebugSaved();       // debug= as of the boot's load and the saves since
 bool networkRunning();          // the layout this boot has
 bool networkSaved();            // what the next boot will read

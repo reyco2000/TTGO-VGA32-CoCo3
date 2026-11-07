@@ -137,10 +137,12 @@ has a `DriveWire` line: `Off`, `No host`, `Bad network.cfg`, `Waiting for WiFi`,
 from the server and `Restart to apply` when the file differs from what this boot runs, then
 the rows **DriveWire** (On / Off), **Server** (the host, or `none`), **Port** and **Restart
 now** (asks Yes / No, then restarts the board). Each change is saved to `network.cfg` at once
-(the toggle at once, host and port on Enter), every other line kept; a bad host or port gives
-the reason on the status line and saves nothing. The new values apply after the restart.
-`dw_rom=` stays file-only. The DriveWire row shows `On`, `Off`, `On (no host)` or
-`On (Network Off)`.
+(the toggle at once, host and port on Enter): only the key changed is written, every other
+line kept as it is, the other DriveWire keys too; a bad host or port typed gives the reason
+on the status line and saves nothing. A bad `dw_host=` or `dw_port=` typed into the file by
+hand shows on its row as `bad: ` and its first 12 characters, until it is replaced there.
+The new values apply after the restart. `dw_rom=` stays file-only. The DriveWire row shows
+`On`, `Off`, `On (no host)`, `On (bad host)`, `On (bad port)` or `On (Network Off)`.
 
 **pyDriveWire over WiFi needs `dw server timeout 5`**: with a shorter timeout it drops the
 status byte after a TCP retransmission (`cmdReadEx timeout getting crc` in its log).
@@ -169,7 +171,8 @@ hard-resets the CoCo with it. Machine's COMPOSITE-RGB Artifact row picks the art
 
 Setup has four rows: Joystick, Keyboard, Perf overlay and Network. Keyboard and Network open
 menus of their own (Esc comes back to their row); Setup's row shows a summary of each
-(`Symbol, English (US)`; `On`, `Off`, or `On` and the IP when connected).
+(`Symbol, English (US)`; for Network what runs: `On 192.168.8.190` when connected,
+`On (connecting)`, `On` or `Off`, then ` (restart)` when the saved setting differs).
 
 - **Setup > Keyboard**: Keyboard Mode (Symbol or Positional), Keyboard Language and Key
   Mapper. Key Mapper shows the CoCo 3 keyboard: Enter on a key binds a PC key to it (Delete

@@ -259,7 +259,7 @@ bool pollWifiState()
     WifiPanel panel;
     wifiPanel(&panel);
     dwStatusText(panel.dw, sizeof panel.dw);
-    const bool row = s_model.setWifi(wifi);
+    const bool row = s_model.setWifi(wifi, wifiState());
     return s_model.setWifiPanel(panel) || row;
 }
 
@@ -290,7 +290,15 @@ void dwSave()
     NetDw dw;
     s_model.dwPending(&on, &dw);
     char why[48];
-    s_model.dwSaveResult(networkConfigSaveDw(on, dw, why, sizeof why));
+    const bool ok = networkConfigSaveDw(s_model.dwPendingFields(), on, dw, why, sizeof why);
+    s_model.dwSaveResult(ok);
+    if (ok) {
+        // The file as written (its other keys as they were): the same as the model's own
+        // update, unless /api/bus wrote in between.
+        NetDwFile f;
+        networkDwSaved(&f);
+        s_model.setDwSaved(f);
+    }
 }
 
 // Restart now, Yes: as /api/bus, the disks flushed and the server's connection closed with
@@ -402,10 +410,10 @@ void menuOpen()
     s_model.setLanguage(uint8_t(inputLanguage()));
     s_model.setNetwork(networkSaved(), networkRunning());
     {
-        NetDw dw;
-        const bool on = networkDwSaved(&dw);
-        s_model.setDwSaved(on, dw);
-        s_model.setDwRunning(networkDwBootOn(), dwConfig());
+        NetDwFile f;
+        networkDwSaved(&f);
+        s_model.setDwSaved(f);
+        s_model.setDwRunning(networkDwBoot());
         pollDw();
     }
     pollWifiState();

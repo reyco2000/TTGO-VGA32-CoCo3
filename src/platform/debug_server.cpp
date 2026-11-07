@@ -1035,7 +1035,7 @@ esp_err_t hPostBus(httpd_req_t* req)
     }
     if (mode == 1 && !dw.host[0]) return sendErr(req, HTTPD_400, "External mode needs host");
     char why[48];
-    if (!networkConfigSaveDw(mode == 1, dw, why, sizeof why)) {
+    if (!networkConfigSaveDw(kDwFieldAll, mode == 1, dw, why, sizeof why)) {
         char msg[80];
         snprintf(msg, sizeof msg, "save failed: %s", why);
         return sendErr(req, HTTPD_400, msg);

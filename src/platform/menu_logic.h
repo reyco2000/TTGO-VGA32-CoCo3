@@ -458,17 +458,20 @@ public:
         setStatus("Cannot save network setting");
     }
 
-    // The WiFi row's value, WifiLink::text's (Off, Connecting, the IP...). It changes on its
-    // own while the menu is open: the caller passes it now and then, and only a new text
-    // marks the row, so the next render repaints that row alone. True if it changed.
-    bool setWifi(const char* text)
+    // The WiFi row's value, WifiLink::text's (Off, Connecting, the IP...), and the station's
+    // state (wifiState()), which Setup's Network summary goes by. They change on their own
+    // while the menu is open: the caller passes them now and then, and only a change marks
+    // the rows, so the next render repaints them alone. True if either changed.
+    bool setWifi(const char* text, WifiState state)
     {
-        if (strncmp(wifi_, text, sizeof wifi_ - 1) == 0) return false;
-        const bool wasIp = wifiIsIp();
+        if (strncmp(wifi_, text, sizeof wifi_ - 1) == 0 && state == wifiState_) return false;
+        const WifiSummary was = wifiSummary();
         strncpy(wifi_, text, sizeof wifi_ - 1);
         wifi_[sizeof wifi_ - 1] = 0;
+        wifiState_ = state;
         markRow(MenuScreen::Network, int(NetworkRow::Wifi));
-        if (wasIp || wifiIsIp()) markRow(MenuScreen::Setup, int(SetupRow::Network));    // its summary
+        // Its summary: the IP changes with the text, the rest with the state.
+        if (was != wifiSummary() || state == WifiState::Connected) markRow(MenuScreen::Setup, int(SetupRow::Network));
         return true;
     }
 
@@ -611,24 +614,26 @@ public:
 
     // --- the DriveWire screen (Task 46) -----------------------------------------------
     // What network.cfg holds now (networkDwSaved: drivewire=, a good host or "", the port, the
-    // ROM variant): the Network screen's DriveWire row and this screen's rows show it, and the saves start from it.
-    void setDwSaved(bool on, const NetDw& dw)
+    // ROM variant, and a bad host or port as the file has it): the Network screen's DriveWire
+    // row and this screen's rows show it, and the saves start from it.
+    void setDwSaved(const NetDwFile& f)
     {
-        dwSavedOn_ = on;
-        dwSaved_ = dw;
-        dwSaved_.host[kDwHostMax] = 0;
+        dwSaved_ = f;
+        dwSaved_.dw.host[kDwHostMax] = 0;
+        dwSaved_.badHost[kDwBadShown] = dwSaved_.badPort[kDwBadShown] = 0;
         markRow(MenuScreen::Network, int(NetworkRow::DriveWire));
         dwRowsDirty_ = dwPanelDirty_ = true;
     }
-    // What this boot runs (drivewire= as the boot read it, and dwConfig()'s host and port):
-    // the panel says "Restart to apply" while the saved values differ.
-    void setDwRunning(bool on, const NetDw& dw)
+    // The same with good values only (for the tests).
+    void setDwSaved(bool on, const NetDw& dw) { setDwSaved(dwFile(on, dw)); }
+    // What this boot runs (networkDwBoot: the boot's text, read as the saved one is): the
+    // panel says "Restart to apply" while the saved file would run otherwise.
+    void setDwRunning(const NetDwFile& f)
     {
-        dwRunOn_ = on;
-        dwRun_ = dw;
-        dwRun_.host[kDwHostMax] = 0;
+        dwRun_ = f;
         dwPanelDirty_ = true;
     }
+    void setDwRunning(bool on, const NetDw& dw) { setDwRunning(dwFile(on, dw)); }
     // The panel's link line (dwStatusText) and the bytes to and from the server (dwStats).
     // True if the text changed (the panel repaints at the next render), as setWifiPanel.
     bool setDwPanel(const char* link, uint32_t toServer, uint32_t fromServer)
@@ -640,30 +645,44 @@ public:
         dwPanelDirty_ = true;
         return true;
     }
-    bool dwNeedsRestart() const
-    {
-        if (dwSavedOn_ != dwRunOn_) return true;
-        return dwSavedOn_ && (strcmp(dwSaved_.host, dwRun_.host) != 0 || dwSaved_.port != dwRun_.port);
-    }
-    // After DwToggle or DwSave: what to write (networkConfigSaveDw).
+    // Both sides through the same check (netCfgDwSameRun): a file bad at boot and still bad
+    // the same way runs the same, so no mark.
+    bool dwNeedsRestart() const { return !netCfgDwSameRun(dwSaved_, dwRun_); }
+    // After DwToggle or DwSave: what to write (networkConfigSaveDw), and which key: the one
+    // the user changed (dwPendingFields), the other lines of the file stay as they are.
     void dwPending(bool* on, NetDw* dw) const
     {
         *on = dwPendOn_;
         *dw = dwPend_;
     }
-    // The save's end. Saved: the screen shows the new values. Not: the old ones stay, and the
-    // status line says so.
+    uint8_t dwPendingFields() const { return dwPendFields_; }
+    // The save's end. Saved: the screen shows the new value, the others as the file has them.
+    // Not: the old ones stay, and the status line says so.
     void dwSaveResult(bool ok)
     {
-        if (ok) setDwSaved(dwPendOn_, dwPend_);
-        else setStatus("cannot write the card");
+        if (!ok) {
+            setStatus("cannot write the card");
+            return;
+        }
+        NetDwFile f = dwSaved_;
+        if (dwPendFields_ & kDwFieldOn) f.on = dwPendOn_;
+        if (dwPendFields_ & kDwFieldHost) {
+            memcpy(f.dw.host, dwPend_.host, sizeof f.dw.host);
+            f.badHost[0] = 0;
+        }
+        if (dwPendFields_ & kDwFieldPort) {
+            f.dw.port = dwPend_.port;
+            f.badPort[0] = 0;
+        }
+        if (dwPendFields_ & kDwFieldRom) f.dw.romTimeout = dwPend_.romTimeout;
+        setDwSaved(f);
     }
     // Where the user is, for the tests.
     int dwRow() const { return dwRow_; }
     DwEdit dwEditing() const { return dwEdit_; }
     bool dwConfirming() const { return dwConfirm_; }
     int dwPopupCursor() const { return dwPopSel_; }
-    bool dwSavedOn() const { return dwSavedOn_; }
+    bool dwSavedOn() const { return dwSaved_.on; }
 
     void setPerfOn(bool on)
     {
@@ -1106,8 +1125,19 @@ private:
         markRow(MenuScreen::Network, int(NetworkRow::DriveWire));
         markRow(MenuScreen::Setup, int(SetupRow::Network));
     }
-    // The WiFi text is the IP only when connected (WifiLink::text).
-    bool wifiIsIp() const { return wifi_[0] >= '0' && wifi_[0] <= '9'; }
+    // What Setup's Network summary says of the station: its IP (Connected: WifiLink::text is
+    // the IP then), connecting (Connecting, or Failed: a retry to come; also, rarely, a driver
+    // that never started, which the WiFi row names), or nothing (no SSID, stopped, Off).
+    enum class WifiSummary : uint8_t { None, Connecting, Ip };
+    WifiSummary wifiSummary() const
+    {
+        switch (wifiState_) {
+        case WifiState::Connected:  return WifiSummary::Ip;
+        case WifiState::Connecting:
+        case WifiState::Failed:     return WifiSummary::Connecting;
+        default:                    return WifiSummary::None;
+        }
+    }
 
     // The two strings in one line of the status's width.
     static void join(char* out, const char* a, const char* b)
@@ -1857,9 +1887,22 @@ private:
     const char* keyModeName() const { return settings_.positional ? "Positional" : "Symbol"; }
     const char* dwSetupText() const
     {
-        if (!dwSavedOn_) return "Off";
+        if (!dwSaved_.on) return "Off";
         if (!settings_.network) return "On (Network Off)";
-        return dwSaved_.host[0] ? "On" : "On (no host)";
+        switch (netCfgDwCfg(dwSaved_)) {
+        case DwCfg::BadHost: return "On (bad host)";
+        case DwCfg::NoHost:  return "On (no host)";
+        case DwCfg::BadPort: return "On (bad port)";
+        default:             return "On";
+        }
+    }
+    static NetDwFile dwFile(bool on, const NetDw& dw)
+    {
+        NetDwFile f = {};
+        f.on = on;
+        f.dw = dw;
+        f.dw.host[kDwHostMax] = 0;
+        return f;
     }
     void dwInvalidate()
     {
@@ -1883,8 +1926,9 @@ private:
     void dwBeginEdit(DwEdit e)
     {
         wipeText();
-        if (e == DwEdit::Host) snprintf(wfText_, sizeof wfText_, "%s", dwSaved_.host);
-        else snprintf(wfText_, sizeof wfText_, "%u", unsigned(dwSaved_.port));
+        // A bad value is not offered back: the box starts empty.
+        if (e == DwEdit::Host) snprintf(wfText_, sizeof wfText_, "%s", dwSaved_.dw.host);
+        else if (!dwSaved_.badPort[0]) snprintf(wfText_, sizeof wfText_, "%u", unsigned(dwSaved_.dw.port));
         dwEdit_ = e;
         dwTextDrawn_ = false;
     }
@@ -1933,8 +1977,9 @@ private:
         }
         switch (DwRow(dwRow_)) {
         case DwRow::Enable:
-            dwPendOn_ = !dwSavedOn_;
-            dwPend_ = dwSaved_;
+            dwPendOn_ = !dwSaved_.on;
+            dwPend_ = dwSaved_.dw;
+            dwPendFields_ = kDwFieldOn;
             return MenuAct::DwToggle;
         case DwRow::Server:
             if (k == MenuKey::Enter) dwBeginEdit(DwEdit::Host);
@@ -1965,7 +2010,7 @@ private:
             return MenuAct::None;
         case TextKey::Enter: {
             if (!first) return MenuAct::None;
-            NetDw dw = dwSaved_;
+            NetDw dw = dwSaved_.dw;
             if (host) {
                 if (!netCfgDwHostOk(wfText_)) {
                     setStatus("Host: letters, digits, . and - only");
@@ -1978,8 +2023,9 @@ private:
                 return MenuAct::None;
             }
             status_[0] = 0;
-            dwPendOn_ = dwSavedOn_;
+            dwPendOn_ = dwSaved_.on;
             dwPend_ = dw;
+            dwPendFields_ = host ? kDwFieldHost : kDwFieldPort;
             dwEndEdit();
             return MenuAct::DwSave;
         }
@@ -2076,14 +2122,19 @@ private:
         static const char* const kLabel[] = {"DriveWire", "Server", "Port", "Restart now"};
         static const uint8_t kIcon[] = {ROW_ICON_CHECK, ROW_ICON_WIFI, ROW_ICON_PAGE, ROW_ICON_STOP};
         static_assert(sizeof kIcon == size_t(DwRow::Count), "an icon a row");
-        char port[8];
+        char buf[8 + kDwBadShown];
         const char* value = nullptr;
         switch (DwRow(i)) {
-        case DwRow::Enable: value = dwSavedOn_ ? "On" : "Off"; break;
-        case DwRow::Server: value = dwSaved_.host[0] ? dwSaved_.host : "none"; break;
+        case DwRow::Enable: value = dwSaved_.on ? "On" : "Off"; break;
+        case DwRow::Server:
+            // A bad dw_host= as the file has it (its first 12 bytes), so the user sees why.
+            if (dwSaved_.badHost[0]) snprintf(buf, sizeof buf, "bad: %s", dwSaved_.badHost);
+            value = dwSaved_.badHost[0] ? buf : dwSaved_.dw.host[0] ? dwSaved_.dw.host : "none";
+            break;
         case DwRow::Port:
-            snprintf(port, sizeof port, "%u", unsigned(dwSaved_.port));
-            value = port;
+            if (dwSaved_.badPort[0]) snprintf(buf, sizeof buf, "bad: %s", dwSaved_.badPort);
+            else snprintf(buf, sizeof buf, "%u", unsigned(dwSaved_.dw.port));
+            value = buf;
             break;
         default: break;
         }
@@ -2250,7 +2301,7 @@ private:
         static const char* const kArtifact[3] = {"Off", "A", "B"};
         const char* label = "";
         const char* value = nullptr;
-        char buf[kMenuNameCols + 1];
+        char buf[48];           // a value: up to kMenuNameCols, or Setup's Network summary
         int icon = ROW_ICON_PAGE;
         if (screen_ == MenuScreen::Disks) {
             static const char* const kLabel[] = {"Drive 0", "Drive 1", "Hard disk 0", "Hard disk 1", "Eject", "New blank disk"};
@@ -2330,12 +2381,17 @@ private:
                 snprintf(buf, sizeof buf, "%s, %s", keyModeName(), emu::kbdLangName(emu::KbdLang(settings_.lang)));
                 value = buf;
                 break;
-            case SetupRow::Network:
-                // The saved setting, and the IP when connected: "On 192.168.8.190".
-                snprintf(buf, sizeof buf, "%s%s%.15s", settings_.network ? "On" : "Off", wifiIsIp() ? " " : "",
-                         wifiIsIp() ? wifi_ : "");
+            case SetupRow::Network: {
+                // What runs: "On 192.168.8.190", "On (connecting)", "On" or "Off", then
+                // " (restart)" as on the Network row when the saved setting differs (the
+                // widest, "On 255.255.255.255 (restart)", fits: test_setup_network_summary_*).
+                const WifiSummary w = netRunning_ ? wifiSummary() : WifiSummary::None;
+                snprintf(buf, sizeof buf, "%s%s%.15s%s", netRunning_ ? "On" : "Off",
+                         w == WifiSummary::Ip ? " " : w == WifiSummary::Connecting ? " (connecting)" : "",
+                         w == WifiSummary::Ip ? wifi_ : "", settings_.network != netRunning_ ? " (restart)" : "");
                 value = buf;
                 break;
+            }
             default:                 value = settings_.perfOn ? "On" : "Off"; break;
             }
         }
@@ -2493,6 +2549,7 @@ private:
     bool cpu6309Applied_ = false;          // and the same for the CPU
     bool netRunning_ = false;              // the memory layout of this boot: network on
     char wifi_[kMenuNameCols + 1] = "Off"; // the WiFi row's value
+    WifiState wifiState_ = WifiState::Off; // the station's, for Setup's Network summary
     char debugText_[24] = {};              // the Debug Server row's value
     int rowsTop_ = 0, drawnRowsTop_ = 0;   // the list window's first row, and as painted
     // The WiFi screen: where the user is, the scan's list (the caller's block), the entry.
@@ -2515,8 +2572,10 @@ private:
     char wfDrawnStatus_[kMenuCols + 1] = {};
     // The DriveWire screen: the file's values and this boot's, the save asked for, the panel,
     // where the user is, and what is painted (dwDrawn_ -1 = all of it).
-    bool dwSavedOn_ = false, dwRunOn_ = false, dwPendOn_ = false;
-    NetDw dwSaved_ = {"", kDwDefaultPort, false}, dwRun_ = {"", kDwDefaultPort, false}, dwPend_ = {};
+    NetDwFile dwSaved_ = {false, {"", kDwDefaultPort, false}, "", ""}, dwRun_ = dwSaved_;
+    bool dwPendOn_ = false;
+    NetDw dwPend_ = {};
+    uint8_t dwPendFields_ = 0;
     char dwLink_[64] = "Off";
     uint32_t dwTo_ = 0, dwFrom_ = 0;
     int dwRow_ = 0, dwPopSel_ = 0, dwDrawn_ = -1, dwPopDrawn_ = -1;

@@ -1259,20 +1259,18 @@ void test_keyboard_and_network_rows_show_a_summary()
     TEST_ASSERT_EQUAL_STRING("On", rowValue(m, int(SetupRow::Network), "Network").c_str());
     // Connected: the IP after On; a new IP repaints the Network row alone.
     memcpy(g_before, g_fb, sizeof g_fb);
-    TEST_ASSERT_TRUE(m.setWifi("192.168.8.190"));
+    TEST_ASSERT_TRUE(m.setWifi("192.168.8.190", WifiState::Connected));
     renderChanges(m);
     assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(SetupRow::Network)), SVW_LIST_W, SVW_ROW_H}}, "network summary");
     TEST_ASSERT_TRUE(drawnAt("On 192.168.8.190", m.rowY(int(SetupRow::Network)) + 1));
-    // Not connected: no IP.
-    for (const char* s : {"Connecting", "Failed (201)", "No SSID", "Off"}) {
-        m.setWifi(s);
-        TEST_ASSERT_EQUAL_STRING_MESSAGE("On", rowValue(m, int(SetupRow::Network), "Network").c_str(), s);
+    // Not connected: no IP (the state says so, not the text).
+    const std::pair<const char*, WifiState> notUp[] = {{"No SSID", WifiState::NoConfig}, {"Disconnected", WifiState::Stopped}};
+    for (const auto& w : notUp) {
+        m.setWifi(w.first, w.second);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE("On", rowValue(m, int(SetupRow::Network), "Network").c_str(), w.first);
     }
-    // The saved value, as the Network row has it, with the board's widest values in the column.
-    m.setNetwork(false, true);
-    TEST_ASSERT_EQUAL_STRING("Off", rowValue(m, int(SetupRow::Network), "Network").c_str());
     m.setNetwork(true, true);
-    m.setWifi("255.255.255.255");
+    m.setWifi("255.255.255.255", WifiState::Connected);
     TEST_ASSERT_EQUAL_STRING("On 255.255.255.255", rowValue(m, int(SetupRow::Network), "Network").c_str());
     // Changed on the Keyboard screen: Setup's row shows it on the way back.
     m.key(MenuKey::Up, true);
@@ -2693,12 +2691,12 @@ void test_wifi_row_shows_the_state_and_repaints_alone()
     render(m);
     // A new state repaints that row only; the same one again paints nothing.
     memcpy(g_before, g_fb, sizeof g_fb);
-    TEST_ASSERT_TRUE(m.setWifi("Connecting"));
+    TEST_ASSERT_TRUE(m.setWifi("Connecting", WifiState::Connecting));
     renderChanges(m);
     assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(NetworkRow::Wifi)), SVW_LIST_W, SVW_ROW_H}}, "wifi");
     TEST_ASSERT_TRUE(drawnAt("Connecting", m.rowY(int(NetworkRow::Wifi)) + 1));
     memcpy(g_before, g_fb, sizeof g_fb);
-    TEST_ASSERT_FALSE(m.setWifi("Connecting"));
+    TEST_ASSERT_FALSE(m.setWifi("Connecting", WifiState::Connecting));
     renderChanges(m);
     TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
     // Off the Network and Setup screens the text is kept for the next time it shows, and
@@ -2708,12 +2706,81 @@ void test_wifi_row_shows_the_state_and_repaints_alone()
     TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
     render(m);
     memcpy(g_before, g_fb, sizeof g_fb);
-    TEST_ASSERT_TRUE(m.setWifi("192.168.1.50"));
+    TEST_ASSERT_TRUE(m.setWifi("192.168.1.50", WifiState::Connected));
     renderChanges(m);
     TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
     openNetworkRow(m, NetworkRow::Wifi);
     render(m);
     TEST_ASSERT_TRUE(drawnAt("192.168.1.50", m.rowY(int(NetworkRow::Wifi)) + 1));
+}
+
+// Task 50: Setup's Network summary says what runs, with " (restart)" when the saved setting
+// differs; the station's state, not its text, says connected.
+void test_setup_network_summary_shows_what_runs()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Setup);
+    auto value = [&] { return rowValue(m, int(SetupRow::Network), "Network"); };
+    // Saved == running.
+    m.setNetwork(false, false);
+    TEST_ASSERT_EQUAL_STRING("Off", value().c_str());
+    m.setNetwork(true, true);
+    TEST_ASSERT_EQUAL_STRING("On", value().c_str());
+    m.setWifi("Connecting", WifiState::Connecting);
+    TEST_ASSERT_EQUAL_STRING("On (connecting)", value().c_str());
+    m.setWifi("Failed (201)", WifiState::Failed);       // a retry to come
+    TEST_ASSERT_EQUAL_STRING("On (connecting)", value().c_str());
+    m.setWifi("192.168.8.190", WifiState::Connected);
+    TEST_ASSERT_EQUAL_STRING("On 192.168.8.190", value().c_str());
+    // A text that starts with a digit is not an IP unless the state says Connected.
+    m.setWifi("1 2 3", WifiState::NoConfig);
+    TEST_ASSERT_EQUAL_STRING("On", value().c_str());
+    // Saved Off, running On: what runs, and the mark.
+    m.setWifi("192.168.8.190", WifiState::Connected);
+    m.setNetwork(false, true);
+    TEST_ASSERT_EQUAL_STRING("On 192.168.8.190 (restart)", value().c_str());
+    m.setWifi("Connecting", WifiState::Connecting);
+    TEST_ASSERT_EQUAL_STRING("On (connecting) (restart)", value().c_str());
+    // Saved On, running Off: no station (its state is Off then anyway).
+    m.setWifi("Off", WifiState::Off);
+    m.setNetwork(true, false);
+    TEST_ASSERT_EQUAL_STRING("Off (restart)", value().c_str());
+    m.setWifi("192.168.8.190", WifiState::Connected);  // can't be, but the layout rules
+    TEST_ASSERT_EQUAL_STRING("Off (restart)", value().c_str());
+    // A state change alone (the same text) repaints the summary row only.
+    m.setNetwork(true, true);
+    m.setWifi("Failed (201)", WifiState::Failed);
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_TRUE(m.setWifi("Failed (201)", WifiState::Stopped));
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(SetupRow::Network)), SVW_LIST_W, SVW_ROW_H}}, "network summary");
+    TEST_ASSERT_TRUE(drawnAt("On", m.rowY(int(SetupRow::Network)) + 1));
+    TEST_ASSERT_FALSE(m.setWifi("Failed (201)", WifiState::Stopped));
+}
+
+// Task 50: the widest summaries fit the row in font 2 (8 px a character), right of the label
+// with a 16 px gap and inside the row's right margin.
+void test_setup_network_summary_widest_fits_the_row()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Setup);
+    m.setNetwork(false, true);
+    for (const auto& w : {std::make_pair("255.255.255.255", WifiState::Connected), std::make_pair("Connecting", WifiState::Connecting)}) {
+        m.setWifi(w.first, w.second);
+        const std::string v = rowValue(m, int(SetupRow::Network), "Network");
+        TEST_ASSERT_TRUE(v == "On 255.255.255.255 (restart)" || v == "On (connecting) (restart)");
+        const int y = m.rowY(int(SetupRow::Network)) + 1;
+        const Text* label = nullptr;
+        const Text* value = nullptr;
+        for (const Text& t : g_canvas.texts)
+            if (t.y == y) (t.s == "Network" ? label : value) = &t;
+        TEST_ASSERT_NOT_NULL(label);
+        TEST_ASSERT_NOT_NULL(value);
+        TEST_ASSERT_EQUAL_INT(8 * int(v.size()), g_canvas.textWidth(value->s.c_str()));
+        TEST_ASSERT_TRUE(label->x + g_canvas.textWidth(label->s.c_str()) + 16 <= value->x - g_canvas.textWidth(value->s.c_str()));
+        TEST_ASSERT_TRUE(value->x <= SVW_LIST_X + SVW_LIST_W - 12);
+    }
 }
 
 void test_network_cfg_wifi_keys()
@@ -3771,7 +3838,8 @@ void test_netcfg_dw_serialize()
     strcpy(dw.host, "192.168.8.137");
     dw.port = 6800;
     dw.romTimeout = true;
-    TEST_ASSERT_TRUE(netCfgSerializeDw(true, dw, old, out, sizeof out));
+    // All four (/api/bus).
+    TEST_ASSERT_TRUE(netCfgSerializeDw(kDwFieldAll, true, dw, old, out, sizeof out));
     TEST_ASSERT_EQUAL_STRING("network=on\nssid=Net\ndebug=on\ndrivewire=on\ndw_host=192.168.8.137\ndw_port=6800\ndw_rom=timeout\n", out);
     NetDw back;
     TEST_ASSERT_TRUE(netCfgDw(out, &back) == DwCfg::Ok);
@@ -3782,28 +3850,90 @@ void test_netcfg_dw_serialize()
     TEST_ASSERT_TRUE(netCfgParse(out));
     // Idempotent.
     char again[sizeof out];
-    TEST_ASSERT_TRUE(netCfgSerializeDw(true, back, out, again, sizeof again));
+    TEST_ASSERT_TRUE(netCfgSerializeDw(kDwFieldAll, true, back, out, again, sizeof again));
     TEST_ASSERT_EQUAL_STRING(out, again);
-    // Off keeps the host (and the rest) for the next time.
-    TEST_ASSERT_TRUE(netCfgSerializeDw(false, back, out, again, sizeof again));
-    TEST_ASSERT_TRUE(strstr(again, "drivewire=off\n") != nullptr);
+    // Off alone: the host and the rest stay as they were, for the next time.
+    TEST_ASSERT_TRUE(netCfgSerializeDw(kDwFieldOn, false, back, out, again, sizeof again));
+    TEST_ASSERT_EQUAL_STRING("network=on\nssid=Net\ndebug=on\ndw_host=192.168.8.137\ndw_port=6800\ndw_rom=timeout\ndrivewire=off\n", again);
     TEST_ASSERT_TRUE(netCfgDw(again, &back) == DwCfg::Off);
-    TEST_ASSERT_TRUE(strstr(again, "dw_host=192.168.8.137\n") != nullptr);
-    TEST_ASSERT_TRUE(strstr(again, "dw_port=6800\n") != nullptr);
-    // No host: no dw_host line; the standard ROM.
+    // No host, all four: no dw_host line; the standard ROM.
     memset(&dw, 0, sizeof dw);
     dw.port = kDwDefaultPort;
-    TEST_ASSERT_TRUE(netCfgSerializeDw(true, dw, nullptr, out, sizeof out));
+    TEST_ASSERT_TRUE(netCfgSerializeDw(kDwFieldAll, true, dw, nullptr, out, sizeof out));
     TEST_ASSERT_EQUAL_STRING("drivewire=on\ndw_port=65504\ndw_rom=standard\n", out);
     TEST_ASSERT_TRUE(netCfgDw(out, &back) == DwCfg::NoHost);
     // Values that would not read back, and a too small buffer.
     strcpy(dw.host, "bad host");
-    TEST_ASSERT_FALSE(netCfgSerializeDw(true, dw, nullptr, out, sizeof out));
+    TEST_ASSERT_FALSE(netCfgSerializeDw(kDwFieldAll, true, dw, nullptr, out, sizeof out));
+    TEST_ASSERT_FALSE(netCfgSerializeDw(kDwFieldHost, true, dw, nullptr, out, sizeof out));
     strcpy(dw.host, "h");
     dw.port = 0;
-    TEST_ASSERT_FALSE(netCfgSerializeDw(true, dw, nullptr, out, sizeof out));
+    TEST_ASSERT_FALSE(netCfgSerializeDw(kDwFieldAll, true, dw, nullptr, out, sizeof out));
+    TEST_ASSERT_FALSE(netCfgSerializeDw(kDwFieldPort, true, dw, nullptr, out, sizeof out));
     dw.port = 1;
-    TEST_ASSERT_FALSE(netCfgSerializeDw(true, dw, nullptr, out, 10));
+    TEST_ASSERT_FALSE(netCfgSerializeDw(kDwFieldAll, true, dw, nullptr, out, 10));
+}
+
+// Task 50: a save from the DriveWire screen writes the one key the user changed; the other
+// DriveWire lines keep their text, bad or not.
+void test_netcfg_dw_serialize_writes_only_the_field_changed()
+{
+    char out[kNetCfgMax + kNetCfgDwSlack];
+    const char* old = "network=on\ndrivewire=on\ndw_host=my pc\ndw_port=0\ndw_rom=timeout\n";
+    NetDw dw;
+    memset(&dw, 0, sizeof dw);
+    strcpy(dw.host, "ignored");     // not written: the field is not in the mask
+    dw.port = 6800;
+    TEST_ASSERT_TRUE(netCfgSerializeDw(kDwFieldPort, true, dw, old, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("network=on\ndrivewire=on\ndw_host=my pc\ndw_rom=timeout\ndw_port=6800\n", out);
+    // The toggle keeps both bad lines as they are (the base's host and port are not used).
+    strcpy(dw.host, "bad host");
+    dw.port = 0;
+    TEST_ASSERT_TRUE(netCfgSerializeDw(kDwFieldOn, false, dw, old, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("network=on\ndw_host=my pc\ndw_port=0\ndw_rom=timeout\ndrivewire=off\n", out);
+    // A host: the bad port stays.
+    strcpy(dw.host, "pc.lan");
+    TEST_ASSERT_TRUE(netCfgSerializeDw(kDwFieldHost, true, dw, old, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("network=on\ndrivewire=on\ndw_port=0\ndw_rom=timeout\ndw_host=pc.lan\n", out);
+    NetDwFile f;
+    netCfgDwFile(out, &f);
+    TEST_ASSERT_EQUAL_STRING("pc.lan", f.dw.host);
+    TEST_ASSERT_EQUAL_STRING("", f.badHost);
+    TEST_ASSERT_EQUAL_STRING("0", f.badPort);
+    // An empty host: the line goes, nothing in its place.
+    dw.host[0] = 0;
+    TEST_ASSERT_TRUE(netCfgSerializeDw(kDwFieldHost, true, dw, old, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("network=on\ndrivewire=on\ndw_port=0\ndw_rom=timeout\n", out);
+}
+
+// Task 50: a bad dw_host= or dw_port= kept as its first 12 bytes, and netCfgDwCfg giving
+// netCfgDw's verdict on the same text.
+void test_netcfg_dw_file_keeps_bad_values()
+{
+    NetDwFile f;
+    netCfgDwFile("drivewire=on\ndw_host=a host with spaces in it\ndw_port=70000\n", &f);
+    TEST_ASSERT_EQUAL_STRING("", f.dw.host);
+    TEST_ASSERT_EQUAL_STRING("a host with ", f.badHost);
+    TEST_ASSERT_EQUAL_STRING("70000", f.badPort);
+    TEST_ASSERT_EQUAL_UINT(65504, f.dw.port);
+    netCfgDwFile(("drivewire=on\ndw_host=" + std::string(64, 'h') + "\ndw_port=6800\n").c_str(), &f);
+    TEST_ASSERT_EQUAL_STRING("hhhhhhhhhhhh", f.badHost);     // too long: bad too
+    TEST_ASSERT_EQUAL_STRING("", f.badPort);
+    netCfgDwFile("drivewire=on\ndw_host=pc\ndw_port=\n", &f);  // empty: the default, not bad
+    TEST_ASSERT_EQUAL_STRING("", f.badPort);
+    TEST_ASSERT_EQUAL_UINT(65504, f.dw.port);
+    const char* const texts[] = {
+        nullptr, "", "drivewire=off\ndw_host=my pc\n", "drivewire=on\n", "drivewire=on\ndw_host=\n",
+        "drivewire=on\ndw_host=my pc\n", "drivewire=on\ndw_host=my pc\ndw_port=0\n", "drivewire=on\ndw_host=pc\ndw_port=0\n",
+        "drivewire=on\ndw_host=pc\ndw_port=6800\n", "drivewire=on\ndw_port=abc\n", "drivewire=on\ndw_host=pc\ndw_host=my pc\n",
+    };
+    for (const char* t : texts) {
+        NetDw d;
+        netCfgDwFile(t, &f);
+        TEST_ASSERT_TRUE_MESSAGE(netCfgDwCfg(f) == netCfgDw(t, &d), t ? t : "(null)");
+        if (netCfgDwCfg(f) == DwCfg::Ok) TEST_ASSERT_EQUAL_STRING(d.host, f.dw.host);
+        TEST_ASSERT_EQUAL_UINT(d.port, f.dw.port);
+    }
 }
 
 void test_menu_route_text_entry_and_the_key_mapper()
@@ -3989,19 +4119,24 @@ static void toDwRow(MenuModel& m, DwRow r)
 
 void test_netcfg_dw_saved_keeps_the_host_when_off()
 {
-    NetDw d;
-    TEST_ASSERT_FALSE(netCfgDwSaved(nullptr, &d));
-    TEST_ASSERT_EQUAL_STRING("", d.host);
-    TEST_ASSERT_EQUAL_UINT(65504, d.port);
-    TEST_ASSERT_FALSE(netCfgDwSaved("drivewire=off\ndw_host=pc.lan\ndw_port=6800\ndw_rom=timeout\n", &d));
-    TEST_ASSERT_EQUAL_STRING("pc.lan", d.host);
-    TEST_ASSERT_EQUAL_UINT(6800, d.port);
-    TEST_ASSERT_TRUE(d.romTimeout);
-    TEST_ASSERT_TRUE(netCfgDwSaved("drivewire=on\n", &d));
-    TEST_ASSERT_EQUAL_STRING("", d.host);
-    // A bad host is not shown as saved.
-    TEST_ASSERT_TRUE(netCfgDwSaved("drivewire=on\ndw_host=my pc\n", &d));
-    TEST_ASSERT_EQUAL_STRING("", d.host);
+    NetDwFile f;
+    netCfgDwFile(nullptr, &f);
+    TEST_ASSERT_FALSE(f.on);
+    TEST_ASSERT_EQUAL_STRING("", f.dw.host);
+    TEST_ASSERT_EQUAL_UINT(65504, f.dw.port);
+    netCfgDwFile("drivewire=off\ndw_host=pc.lan\ndw_port=6800\ndw_rom=timeout\n", &f);
+    TEST_ASSERT_FALSE(f.on);
+    TEST_ASSERT_EQUAL_STRING("pc.lan", f.dw.host);
+    TEST_ASSERT_EQUAL_UINT(6800, f.dw.port);
+    TEST_ASSERT_TRUE(f.dw.romTimeout);
+    netCfgDwFile("drivewire=on\n", &f);
+    TEST_ASSERT_TRUE(f.on);
+    TEST_ASSERT_EQUAL_STRING("", f.dw.host);
+    // A bad host is not shown as saved, but as bad.
+    netCfgDwFile("drivewire=on\ndw_host=my pc\n", &f);
+    TEST_ASSERT_TRUE(f.on);
+    TEST_ASSERT_EQUAL_STRING("", f.dw.host);
+    TEST_ASSERT_EQUAL_STRING("my pc", f.badHost);
     // The screen's checks are the file's.
     TEST_ASSERT_TRUE(netCfgDwHostOk(""));
     TEST_ASSERT_TRUE(netCfgDwHostOk("192.168.8.137"));
@@ -4217,6 +4352,88 @@ void test_dw_port_entry_digits_only_and_range()
     TEST_ASSERT_TRUE(m.dwEditing() == DwEdit::None);
 }
 
+// Task 50: the restart mark compares both sides through the same check: a file bad at boot
+// and still bad is no restart; fixing it is.
+void test_dw_restart_mark_with_a_bad_file()
+{
+    MenuModel m;
+    NetDwFile boot, saved;
+    // drivewire=on, a good host, a bad port: no mark at boot.
+    netCfgDwFile("drivewire=on\ndw_host=pc\ndw_port=0\n", &boot);
+    m.setDwRunning(boot);
+    m.setDwSaved(boot);
+    TEST_ASSERT_FALSE(m.dwNeedsRestart());
+    // Still bad after a toggle there and back (the file's bad line kept): no mark.
+    netCfgDwFile("dw_host=pc\ndw_port=0\ndrivewire=on\n", &saved);
+    m.setDwSaved(saved);
+    TEST_ASSERT_FALSE(m.dwNeedsRestart());
+    // The port fixed: DriveWire would now run.
+    netCfgDwFile("drivewire=on\ndw_host=pc\ndw_port=6800\n", &saved);
+    m.setDwSaved(saved);
+    TEST_ASSERT_TRUE(m.dwNeedsRestart());
+    // A bad host at boot, still bad (another port does not matter): no mark.
+    netCfgDwFile("drivewire=on\ndw_host=my pc\n", &boot);
+    m.setDwRunning(boot);
+    netCfgDwFile("drivewire=on\ndw_host=my pc\ndw_port=6800\n", &saved);
+    m.setDwSaved(saved);
+    TEST_ASSERT_FALSE(m.dwNeedsRestart());
+    // Fixed through the screen's own save: the mark.
+    m.setNetwork(true, true);
+    openNetworkRow(m, NetworkRow::DriveWire);
+    m.key(MenuKey::Enter, true);
+    toDwRow(m, DwRow::Server);
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_EQUAL_STRING("", m.wifiText());         // a bad host is not offered back
+    type(m, "pc");
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::DwSave);
+    TEST_ASSERT_EQUAL_UINT8(kDwFieldHost, m.dwPendingFields());
+    m.dwSaveResult(true);
+    TEST_ASSERT_TRUE(m.dwNeedsRestart());
+}
+
+// Task 50: a bad saved host or port shows as "bad: <first 12 chars>", and a save of another
+// field keeps it.
+void test_dw_rows_show_bad_saved_values()
+{
+    MenuModel m;
+    m.setNetwork(true, true);
+    NetDwFile f;
+    netCfgDwFile("drivewire=on\ndw_host=a host with spaces\ndw_port=70000\n", &f);
+    m.setDwSaved(f);
+    m.setDwRunning(f);
+    openNetworkRow(m, NetworkRow::DriveWire);
+    TEST_ASSERT_EQUAL_STRING("On (bad host)", rowValue(m, int(NetworkRow::DriveWire), "DriveWire").c_str());
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::DriveWire);
+    render(m);
+    TEST_ASSERT_TRUE(shown("bad: a host with "));
+    TEST_ASSERT_TRUE(shown("bad: 70000"));
+    // Each save says which field: the toggle On, the port Port.
+    toDwRow(m, DwRow::Enable);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::DwToggle);
+    TEST_ASSERT_EQUAL_UINT8(kDwFieldOn, m.dwPendingFields());
+    m.dwSaveResult(true);
+    render(m);
+    TEST_ASSERT_TRUE(shown("bad: a host with "));
+    TEST_ASSERT_TRUE(shown("bad: 70000"));
+    toDwRow(m, DwRow::Port);
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_EQUAL_STRING("", m.wifiText());         // a bad port is not offered back
+    type(m, "6800");
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::DwSave);
+    TEST_ASSERT_EQUAL_UINT8(kDwFieldPort, m.dwPendingFields());
+    m.dwSaveResult(true);
+    render(m);
+    TEST_ASSERT_TRUE(shown("bad: a host with "));
+    TEST_ASSERT_TRUE(shown("6800"));
+    TEST_ASSERT_FALSE(shown("bad: 70000"));
+    // A bad port with a good host: the Network row says so.
+    netCfgDwFile("drivewire=on\ndw_host=pc\ndw_port=x\n", &f);
+    m.setDwSaved(f);
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_EQUAL_STRING("On (bad port)", rowValue(m, int(NetworkRow::DriveWire), "DriveWire").c_str());
+}
+
 void test_dw_restart_to_apply_only_when_saved_differs()
 {
     MenuModel m;
@@ -4397,6 +4614,8 @@ int main(int, char**)
     RUN_TEST(test_setup_has_four_rows_in_order);
     RUN_TEST(test_keyboard_and_network_screens_open_and_esc_back);
     RUN_TEST(test_keyboard_and_network_rows_show_a_summary);
+    RUN_TEST(test_setup_network_summary_shows_what_runs);
+    RUN_TEST(test_setup_network_summary_widest_fits_the_row);
     RUN_TEST(test_setup_debug_row);
     RUN_TEST(test_language_cycles_both_ways_and_wraps);
     RUN_TEST(test_language_in_positional_mode_says_so);
@@ -4484,6 +4703,8 @@ int main(int, char**)
     RUN_TEST(test_network_cfg_wifi_file_round_trip);
     RUN_TEST(test_netcfg_debug);
     RUN_TEST(test_netcfg_dw_serialize);
+    RUN_TEST(test_netcfg_dw_serialize_writes_only_the_field_changed);
+    RUN_TEST(test_netcfg_dw_file_keeps_bad_values);
     RUN_TEST(test_menu_route_text_entry_and_the_key_mapper);
     RUN_TEST(test_wifi_link_stop_and_its_leave_event);
     RUN_TEST(test_wifi_link_leave_event_expires);
@@ -4494,6 +4715,8 @@ int main(int, char**)
     RUN_TEST(test_dw_server_entry_accept_cancel_reject);
     RUN_TEST(test_dw_port_entry_digits_only_and_range);
     RUN_TEST(test_dw_restart_to_apply_only_when_saved_differs);
+    RUN_TEST(test_dw_restart_mark_with_a_bad_file);
+    RUN_TEST(test_dw_rows_show_bad_saved_values);
     RUN_TEST(test_dw_restart_now_asks_first);
     RUN_TEST(test_every_dw_view_paints_inside_the_box);
     return UNITY_END();
