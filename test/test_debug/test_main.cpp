@@ -576,6 +576,47 @@ void test_cfg_json()
     TEST_ASSERT_EQUAL_STRING("{}", buf);
 }
 
+// --- the screenshot's send guard ---
+
+void test_send_guard_progress_and_timeouts()
+{
+    DbgSendGuard g(1000, 30000, 2);
+    TEST_ASSERT_TRUE(g.onSend(100, false) == DbgSendGuard::Act::Sent);
+    TEST_ASSERT_TRUE(g.onSend(-1, true) == DbgSendGuard::Act::Retry);
+    TEST_ASSERT_TRUE(g.onSend(-1, true) == DbgSendGuard::Act::Retry);
+    TEST_ASSERT_TRUE(g.onSend(-1, true) == DbgSendGuard::Act::Fail);      // the third in a row
+    TEST_ASSERT_FALSE(g.live(1001, true));                                // and it stays failed
+    TEST_ASSERT_TRUE(g.onSend(100, false) == DbgSendGuard::Act::Fail);
+}
+
+void test_send_guard_progress_resets_timeouts()
+{
+    DbgSendGuard g(0, 30000, 2);
+    TEST_ASSERT_TRUE(g.onSend(-1, true) == DbgSendGuard::Act::Retry);
+    TEST_ASSERT_TRUE(g.onSend(-1, true) == DbgSendGuard::Act::Retry);
+    TEST_ASSERT_TRUE(g.onSend(10, false) == DbgSendGuard::Act::Sent);
+    TEST_ASSERT_TRUE(g.onSend(-1, true) == DbgSendGuard::Act::Retry);
+    TEST_ASSERT_TRUE(g.live(5, true));
+}
+
+void test_send_guard_error_zero_and_limits()
+{
+    DbgSendGuard a(0, 30000, 2);
+    TEST_ASSERT_TRUE(a.onSend(-2, false) == DbgSendGuard::Act::Fail);     // a socket error
+    DbgSendGuard b(0, 30000, 2);
+    TEST_ASSERT_TRUE(b.onSend(0, false) == DbgSendGuard::Act::Fail);      // closed
+    DbgSendGuard c(0, 30000, 0);
+    TEST_ASSERT_TRUE(c.onSend(-1, true) == DbgSendGuard::Act::Fail);      // no retries at all
+    // The whole stream's time, across the millis() wrap; and the server going away.
+    DbgSendGuard d(0xFFFFF000u, 30000, 2);
+    TEST_ASSERT_TRUE(d.live(0xFFFFF000u + 29999u, true));
+    TEST_ASSERT_FALSE(d.live(0xFFFFF000u + 30000u, true));
+    TEST_ASSERT_TRUE(d.onSend(5, false) == DbgSendGuard::Act::Fail);      // expired is failed
+    DbgSendGuard e(0, 30000, 2);
+    TEST_ASSERT_FALSE(e.live(10, false));
+    TEST_ASSERT_TRUE(e.failed());
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -597,5 +638,8 @@ int main()
     RUN_TEST(test_reg_write);
     RUN_TEST(test_regs_json);
     RUN_TEST(test_cfg_json);
+    RUN_TEST(test_send_guard_progress_and_timeouts);
+    RUN_TEST(test_send_guard_progress_resets_timeouts);
+    RUN_TEST(test_send_guard_error_zero_and_limits);
     return UNITY_END();
 }

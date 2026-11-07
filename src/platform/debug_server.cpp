@@ -43,12 +43,14 @@ constexpr uint32_t kApiVersion = 1;
 constexpr int kFloppies = kMenuHardDisk0;      // drives 0-1 here, as the menu has them
 constexpr int kHardDisks = kMenuDrives - kMenuHardDisk0;
 constexpr uint32_t kKeyToggleWaitMs = 500;
-constexpr uint8_t kHidF3 = 0x3C;
+constexpr uint32_t kHidToggle = 0xFF;            // TTGO's DBG_KEY_TOGGLE, what toggle=1 replies as hid
 // The screenshot goes out in pieces this big with a yield between them: one large write lets
 // lwIP queue more internal-RAM pbufs than the heap can spare (TTGO's finding). 1460 (one
 // segment) if the internal heap's low-water says so.
 constexpr size_t kShotChunk = 4096;
 constexpr uint16_t kShotW = 640, kShotH = 240;
+constexpr uint32_t kShotLimitMs = 30000;        // the whole stream, then it is cut
+constexpr int kShotTimeouts = 2;                // httpd's 5 s send timeout, retried this often in a row
 
 constexpr size_t kQueryMax = HTTPD_MAX_URI_LEN;
 constexpr size_t kBodyMax = 2 * kDbgMaxXfer + 512;     // data= as hex, and the other fields
@@ -538,6 +540,7 @@ esp_err_t hNvram(httpd_req_t* req)
 // (httpd_resp_send_chunk would make it chunked). Buffered into s_work->out.
 struct ShotSink {
     httpd_req_t* req;
+    DbgSendGuard guard;
     size_t fill = 0;
     bool failed = false;
 #ifdef VGA_STATS
@@ -545,12 +548,22 @@ struct ShotSink {
 #endif
 };
 
-bool sendAll(httpd_req_t* req, const char* p, size_t n)
+// The server is to stop (turned off, or WiFi gone): httpd_stop waits for this handler, so a
+// stream ends at the next piece instead of holding it up.
+bool serverWanted()
+{
+    return s_enabled.load(std::memory_order_relaxed) && wifiState() == WifiState::Connected;
+}
+
+// All of p, within the guard's bounds (httpd's own httpd_send_all gives up on any error).
+bool sendAll(httpd_req_t* req, DbgSendGuard& g, const char* p, size_t n)
 {
     while (n) {
+        if (!g.live(millis(), serverWanted())) return false;
         const int r = httpd_send(req, p, n);
-        if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
-        if (r <= 0) return false;
+        const DbgSendGuard::Act a = g.onSend(r, r == HTTPD_SOCK_ERR_TIMEOUT);
+        if (a == DbgSendGuard::Act::Fail) return false;
+        if (a == DbgSendGuard::Act::Retry) continue;
         p += r;
         n -= size_t(r);
     }
@@ -560,7 +573,7 @@ bool sendAll(httpd_req_t* req, const char* p, size_t n)
 bool shotFlush(ShotSink& k)
 {
     if (k.failed || !k.fill) return !k.failed;
-    k.failed = !sendAll(k.req, s_work->out, k.fill);
+    k.failed = !sendAll(k.req, k.guard, s_work->out, k.fill);
     k.fill = 0;
 #ifdef VGA_STATS
     const uint32_t f = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -633,9 +646,9 @@ esp_err_t hScreenshot(httpd_req_t* req)
     char hdr[128];
     const int hl = snprintf(hdr, sizeof hdr,
                             "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: %u\r\n\r\n", unsigned(size));
-    ShotSink sink{req};
+    ShotSink sink{req, DbgSendGuard(millis(), kShotLimitMs, kShotTimeouts)};
     PngIndexed png;
-    bool sent = sendAll(req, hdr, size_t(hl)) && png.begin(kShotW, kShotH, rgb, 64, shotPut, &sink);
+    bool sent = sendAll(req, sink.guard, hdr, size_t(hl)) && png.begin(kShotW, kShotH, rgb, 64, shotPut, &sink);
     for (int y = 0; sent && y < kShotH; y++) {
         const uint8_t* raw = frame ? frame + size_t(y) * kShotW : line;
         if (!frame && y > 0) sent = vgaRenderLine(y, line);
@@ -665,7 +678,7 @@ esp_err_t hKey(httpd_req_t* req)
     if (!readArgs(req, &a)) return ESP_OK;
     const bool toggle = a.flag("toggle");
     DbgKey k{kVkF3, false};
-    uint32_t hid = kHidF3;
+    uint32_t hid = kHidToggle;
     if (!toggle) {
         hid = 0;
         if (!argU32(req, a, "hid", &hid, 0xFF)) return ESP_OK;
@@ -700,7 +713,7 @@ esp_err_t hGetDisk(httpd_req_t* req)
     DbgJson j(w.out, kOutMax);
     j.open('{').key("drives").open('[');
     for (int d = 0; d < kFloppies; d++) {
-        const bool on = diskInfo(d, path, kValMax + 1, &bytes, &ro, &dirty);
+        const bool on = diskInfo(d, path, kValMax + 1, &bytes, &ro, &dirty) == DiskQuery::Mounted;
         j.open('{').key("drive").u(uint32_t(d)).key("mounted").b(on);
         if (on) j.key("path").s(path).key("bytes").u(bytes).key("read_only").b(ro).key("dirty").b(dirty);
         j.close('}');
@@ -708,7 +721,7 @@ esp_err_t hGetDisk(httpd_req_t* req)
     // MAME's coco3 always has the hard disk interface fitted.
     j.close(']').key("hd_enabled").b(true).key("hard_disks").open('[');
     for (int u = 0; u < kHardDisks; u++) {
-        const bool on = vhdInfo(u, path, kValMax + 1, &bytes, &ro, &dirty);
+        const bool on = vhdInfo(u, path, kValMax + 1, &bytes, &ro, &dirty) == DiskQuery::Mounted;
         char name[4] = {'h', 'd', char('0' + u), 0};
         j.open('{').key("drive").s(name).key("mounted").b(on);
         if (on) j.key("path").s(path).key("bytes").u(bytes).key("read_only").b(ro).key("dirty").b(dirty);
@@ -726,16 +739,25 @@ esp_err_t hPostDisk(httpd_req_t* req)
     if (a.get("op", op, sizeof op) != DbgArg::Ok) op[0] = 0;
     const bool mount = strcmp(op, "mount") == 0, eject = strcmp(op, "eject") == 0, flush = strcmp(op, "flush") == 0;
     if (!mount && !eject && !flush) return sendErr(req, HTTPD_400, "op must be mount|eject|flush");
-    // drive= 0-1 for the floppies, hd0 or hd1 for the hard disks.
-    int floppy = -1, hd = -1;
-    if (a.get("drive", drive, sizeof drive) == DbgArg::Ok) {
-        uint32_t n;
-        if (drive[0] == 'h' && drive[1] == 'd' && drive[2] >= '0' && drive[2] < char('0' + kHardDisks) && !drive[3])
-            hd = drive[2] - '0';
-        else if (dbgParseU32(drive, &n) && n < uint32_t(kFloppies))
-            floppy = int(n);
+    // As TTGO's h_post_disk: drive= hdN is hard disk N, which is drive number kFloppies + N
+    // (TTGO's SV_DISK_MAX_DRIVES + n; 2 and 3 here, with two floppies); otherwise a number
+    // (decimal or 0x, dbgParseU32), 0 when absent. 0-1 are the floppies, 2-3 the hard disks;
+    // the reply's drive is that number.
+    uint32_t n = 0;
+    const DbgArg da = a.get("drive", drive, sizeof drive);
+    if (da == DbgArg::Bad) return sendErr(req, HTTPD_400, "bad drive");
+    if (da == DbgArg::Ok) {
+        if (drive[0] == 'h' && drive[1] == 'd') {
+            uint32_t u;
+            if (!dbgParseU32(drive + 2, &u) || u >= uint32_t(kHardDisks)) return sendErr(req, HTTPD_400, "bad drive");
+            n = uint32_t(kFloppies) + u;
+        } else if (!dbgParseU32(drive, &n)) {
+            return sendErr(req, HTTPD_400, "bad drive");
+        }
     }
-    if (floppy < 0 && hd < 0) return sendErr(req, HTTPD_400, "bad drive (0-1, hd0 or hd1)");
+    if (n >= uint32_t(kFloppies + kHardDisks)) return sendErr(req, HTTPD_400, "bad drive");
+    const int hd = n >= uint32_t(kFloppies) ? int(n) - kFloppies : -1;
+    const int floppy = hd < 0 ? int(n) : -1;
     Work& w = *s_work;
     if (mount) {
         // The path on the card, as list_disks gives it ("/DISKS/A.DSK"); a leading /sdcard is
@@ -763,10 +785,7 @@ esp_err_t hPostDisk(httpd_req_t* req)
     }
     char b[80];
     DbgJson j(b, sizeof b);
-    j.open('{').key("ok").b(true).key("op").s(op).key("drive");
-    if (hd >= 0) j.s(drive);
-    else j.u(uint32_t(floppy));
-    j.close('}');
+    j.open('{').key("ok").b(true).key("op").s(op).key("drive").u(n).close('}');
     return sendOut(req, j);
 }
 

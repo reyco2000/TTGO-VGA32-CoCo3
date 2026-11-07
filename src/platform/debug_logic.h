@@ -504,6 +504,53 @@ inline void dbgCfgJson(const char* text, DbgJson& j)
     j.close('}');
 }
 
+// --- The screenshot's send -------------------------------------------------------------
+// One stream's bounds: each send's result (onSend) and, between pieces, the stream as a
+// whole (live: the time it may take, and the server still up). A timeout is retried at most
+// maxTimeouts times in a row, progress starting the count again; any other error, or 0 (the
+// peer gone), fails it. Once failed it stays failed, so a stalled client or a WiFi drop can
+// hold the server's one task, and the pause, only so long.
+class DbgSendGuard {
+public:
+    enum class Act : uint8_t { Sent, Retry, Fail };
+
+    DbgSendGuard(uint32_t startMs, uint32_t limitMs, int maxTimeouts)
+        : start_(startMs), limit_(limitMs), maxTimeouts_(maxTimeouts)
+    {
+    }
+
+    // r: what the send returned, bytes when > 0; timeout: it was the socket's send timeout.
+    Act onSend(int r, bool timeout)
+    {
+        if (failed_) return Act::Fail;
+        if (r > 0) {
+            timeouts_ = 0;
+            return Act::Sent;
+        }
+        if (timeout && timeouts_ < maxTimeouts_) {
+            timeouts_++;
+            return Act::Retry;
+        }
+        failed_ = true;
+        return Act::Fail;
+    }
+
+    // Wrap-safe in millis().
+    bool live(uint32_t nowMs, bool serverUp)
+    {
+        if (!serverUp || nowMs - start_ >= limit_) failed_ = true;
+        return !failed_;
+    }
+
+    bool failed() const { return failed_; }
+
+private:
+    uint32_t start_, limit_;
+    int maxTimeouts_;
+    int timeouts_ = 0;
+    bool failed_ = false;
+};
+
 // --- Keys -------------------------------------------------------------------------------
 // FabGL 1.0.9's VirtualKey numbers (enum VirtualKey in fabutils.h; VK_NONE is 0). Task 45d
 // static_asserts each against fabgl::VK_* in input_ps2.cpp, so a FabGL update cannot move

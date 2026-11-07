@@ -542,22 +542,32 @@ bool info(const char* full, const SdDiskBackend& b, char* path, size_t pathLen, 
 
 } // namespace
 
-bool diskInfo(int drive, char* path, size_t pathLen, uint32_t* bytes, bool* readOnly, bool* dirty)
+namespace {
+
+bool takeCallers(uint32_t waitMs)
 {
-    if (drive < 0 || drive >= kDrives) return false;
-    xSemaphoreTake(s_callers, portMAX_DELAY);
-    const bool on = info(s_paths[drive], s_backends[drive], path, pathLen, bytes, readOnly, dirty);
-    xSemaphoreGive(s_callers);
-    return on;
+    const TickType_t t = waitMs == kDiskWaitForever ? portMAX_DELAY : pdMS_TO_TICKS(waitMs);
+    return xSemaphoreTake(s_callers, t) == pdTRUE;
 }
 
-bool vhdInfo(int unit, char* path, size_t pathLen, uint32_t* bytes, bool* readOnly, bool* dirty)
+} // namespace
+
+DiskQuery diskInfo(int drive, char* path, size_t pathLen, uint32_t* bytes, bool* readOnly, bool* dirty, uint32_t waitMs)
 {
-    if (unit < 0 || unit >= kVhdUnits) return false;
-    xSemaphoreTake(s_callers, portMAX_DELAY);
+    if (drive < 0 || drive >= kDrives) return DiskQuery::Empty;
+    if (!takeCallers(waitMs)) return DiskQuery::Busy;
+    const bool on = info(s_paths[drive], s_backends[drive], path, pathLen, bytes, readOnly, dirty);
+    xSemaphoreGive(s_callers);
+    return on ? DiskQuery::Mounted : DiskQuery::Empty;
+}
+
+DiskQuery vhdInfo(int unit, char* path, size_t pathLen, uint32_t* bytes, bool* readOnly, bool* dirty, uint32_t waitMs)
+{
+    if (unit < 0 || unit >= kVhdUnits) return DiskQuery::Empty;
+    if (!takeCallers(waitMs)) return DiskQuery::Busy;
     const bool on = info(s_vhdPaths[unit], s_vhdBackends[unit], path, pathLen, bytes, readOnly, dirty);
     xSemaphoreGive(s_callers);
-    return on;
+    return on ? DiskQuery::Mounted : DiskQuery::Empty;
 }
 
 #ifdef VGA_STATS

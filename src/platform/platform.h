@@ -163,11 +163,16 @@ bool vhdMount(int unit, const char* path, char* errMsg, size_t errLen);
 void vhdUnmount(int unit);      // flush + close
 // Writes are flushed within 500 ms of the first one since the last flush.
 void diskFlushAll();
-// What a drive holds now, for the debug API and the menu: false if empty; else its path on
+// What a drive holds now, for the debug API and the menu: Empty, or Mounted with its path on
 // the volume (as diskMount takes it), size in bytes, read-only, and written but not yet
-// flushed. Any core 0 task but diskTask; waits for a mount or flush in progress.
-bool diskInfo(int drive, char* path, size_t pathLen, uint32_t* bytes, bool* readOnly, bool* dirty);
-bool vhdInfo(int unit, char* path, size_t pathLen, uint32_t* bytes, bool* readOnly, bool* dirty);
+// flushed. Any core 0 task but diskTask. A mount, unmount or flush in progress is waited
+// for, up to waitMs (forever by default): Busy, and nothing filled in, if it is still going.
+enum class DiskQuery : uint8_t { Empty, Mounted, Busy };
+constexpr uint32_t kDiskWaitForever = UINT32_MAX;
+DiskQuery diskInfo(int drive, char* path, size_t pathLen, uint32_t* bytes, bool* readOnly, bool* dirty,
+                   uint32_t waitMs = kDiskWaitForever);
+DiskQuery vhdInfo(int unit, char* path, size_t pathLen, uint32_t* bytes, bool* readOnly, bool* dirty,
+                  uint32_t waitMs = kDiskWaitForever);
 #ifdef VGA_STATS
 void diskPrintStats();          // one line to Serial per call
 #endif

@@ -46,6 +46,7 @@ uint32_t s_openedAt;
 uint32_t s_polledAt;
 // How often an open menu looks at the WiFi state, which changes on its own.
 constexpr uint32_t kPollWifiMs = 250;
+constexpr uint32_t kSyncWaitMs = 200;       // menuOpen's wait for the disk layer (syncDrives)
 
 void show() { s_model.render(s_canvas); }
 
@@ -131,17 +132,30 @@ void mountPath(int drive, const char* path, const char* name)
     }
 }
 
-// What the drives hold now, mounts made elsewhere (the debug API) included.
-void syncDrives()
+// What the drives hold now, mounts made elsewhere (the debug API) included. A mount or flush
+// still running past waitMs in all (a big image mounted from the API, say) leaves those
+// names as they were and s_syncPending set: menuPoll tries again, so PS/2 keeps draining.
+bool s_syncPending;
+
+void syncDrives(uint32_t waitMs)
 {
+    const uint32_t t0 = millis();
     char path[kMenuPathSize];
     uint32_t bytes;
     bool ro, dirty;
+    s_syncPending = false;
     for (int d = 0; d < kMenuDrives; d++) {
-        const bool on = d >= kMenuHardDisk0 ? vhdInfo(d - kMenuHardDisk0, path, sizeof path, &bytes, &ro, &dirty)
-                                            : diskInfo(d, path, sizeof path, &bytes, &ro, &dirty);
-        const char* slash = on ? strrchr(path, '/') : nullptr;
-        s_model.setDrive(d, on ? (slash ? slash + 1 : path) : nullptr);
+        const uint32_t spent = millis() - t0;
+        const uint32_t left = spent < waitMs ? waitMs - spent : 0;
+        const DiskQuery q = d >= kMenuHardDisk0
+                                ? vhdInfo(d - kMenuHardDisk0, path, sizeof path, &bytes, &ro, &dirty, left)
+                                : diskInfo(d, path, sizeof path, &bytes, &ro, &dirty, left);
+        if (q == DiskQuery::Busy) {
+            s_syncPending = true;
+            continue;
+        }
+        const char* slash = q == DiskQuery::Mounted ? strrchr(path, '/') : nullptr;
+        s_model.setDrive(d, q == DiskQuery::Mounted ? (slash ? slash + 1 : path) : nullptr);
     }
 }
 
@@ -341,7 +355,7 @@ void menuOpen()
     while (!g_paused.load(std::memory_order_acquire)) vTaskDelay(1);
     audioMute(true);
     diskFlushAll();
-    syncDrives();
+    syncDrives(kSyncWaitMs);
     perfOverlaySuspend(true);
     s_model.setPerfOn(perfOverlayOn());
     s_model.setRam2M(g_ramBlocks.load(std::memory_order_relaxed) == kMaxBlockCount);
@@ -502,7 +516,9 @@ void menuPoll()
     }
     const bool wifi = pollWifiState();
     const bool dbg = pollDebugText();
-    if (wifi || dbg) show();      // the WiFi / Debug row or the panel alone, if on show
+    const bool drives = s_syncPending;
+    if (drives) syncDrives(0);      // a try only: the poll never waits on the disks
+    if (wifi || dbg || drives) show();      // the WiFi / Debug row or the panel alone, if on show
 }
 
 bool menuWantsRawKey() { return s_active && s_model.wantsRawKey(); }
