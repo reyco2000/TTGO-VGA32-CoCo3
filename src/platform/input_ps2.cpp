@@ -142,7 +142,7 @@ struct Injected {
     uint16_t vk;
     bool shift, ctrl;
 };
-constexpr int kInjectDepth = 8;
+constexpr int kInjectDepth = kDbgInjectDepth;
 constexpr uint32_t kInjectHoldMs = 33;
 QueueHandle_t s_inject;
 
@@ -385,7 +385,8 @@ void injectEvent(KeyFeed& feed, fabgl::VirtualKey vk, bool down, bool shift, boo
 }
 
 // inputTask's side of the queue, once a pass: a timestamped press, release and gap, so the
-// task goes on draining PS/2 meanwhile.
+// task goes on draining PS/2 meanwhile. During an API pause a key for the CoCo stays queued,
+// or held down, until the machine runs (dbgInjectWaits), so its scan sees it.
 class Injector {
 public:
     void poll(KeyFeed& feed)
@@ -394,7 +395,12 @@ public:
         const uint32_t now = millis();
         switch (state_) {
         case State::Idle:
-            if (xQueueReceive(s_inject, &cur_, 0) != pdTRUE) return;
+            // The key in hand (taken, not peeked: xQueuePeek would add 330 B of IRAM) waits
+            // there, ahead of the queue, as long as dbgInjectWaits says so.
+            if (!have_ && xQueueReceive(s_inject, &cur_, 0) != pdTRUE) return;
+            have_ = true;
+            if (dbgInjectWaits(cur_.vk, pauseHeld(PauseOwner::Api), menuActive())) return;
+            have_ = false;
             vk_ = cur_.shift ? usShifted(fabgl::VirtualKey(cur_.vk)) : fabgl::VirtualKey(cur_.vk);
             if (cur_.ctrl) injectEvent(feed, fabgl::VK_LCTRL, true, cur_.shift, true);
             if (cur_.shift) injectEvent(feed, fabgl::VK_LSHIFT, true, true, cur_.ctrl);
@@ -403,6 +409,8 @@ public:
             at_ = now;
             return;
         case State::Down:
+            // Paused with the key down: the hold starts again once the machine runs.
+            if (dbgInjectWaits(cur_.vk, pauseHeld(PauseOwner::Api), menuActive())) at_ = now;
             if (now - at_ < kInjectHoldMs) return;
             injectEvent(feed, vk_, false, cur_.shift, cur_.ctrl);
             if (cur_.shift) injectEvent(feed, fabgl::VK_LSHIFT, false, false, cur_.ctrl);
@@ -420,6 +428,7 @@ private:
     enum class State : uint8_t { Idle, Down, Gap };
     State state_ = State::Idle;
     Injected cur_{};
+    bool have_ = false;     // Idle: cur_ is taken from the queue and waits for the resume
     fabgl::VirtualKey vk_ = fabgl::VK_NONE;
     uint32_t at_ = 0;
 };

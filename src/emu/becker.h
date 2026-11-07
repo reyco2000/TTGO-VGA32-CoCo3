@@ -80,9 +80,12 @@ public:
     void setLinkUp(bool up);
     bool linkUp() const { return state_.load(std::memory_order_acquire) & 1u; }
     // A coreReset since the last clearReset. The client flushes rx (link down), drains the old
-    // reply and calls clearReset, which drops the tx bytes from before the reset.
+    // reply and calls clearReset, which drops the tx bytes from before the reset. True when
+    // it consumed a reset (the caller then drops what it holds of the old request too).
     bool resetRequested() const { return resetReq_.load(std::memory_order_acquire); }
-    void clearReset();
+    // Its exchange is a read-modify-write (on the ESP32 an S32C1I loop), which is atomic only
+    // in internal RAM, not in PSRAM: the Becker object (in g_machine) must stay in internal RAM.
+    bool clearReset();
 
     // Counters, from core 1, for any core to read.
     uint32_t bytesToCoco() const { return toCoco_.load(std::memory_order_relaxed); }

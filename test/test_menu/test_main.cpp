@@ -1187,9 +1187,10 @@ void test_setup_has_four_rows_in_order()
         TEST_ASSERT_FALSE_MESSAGE(shown(t), t);
     TEST_ASSERT_EQUAL_INT(SVW_LIST_Y + (SVW_LIST_ROWS - 4) / 2 * SVW_ROW_H, m.rowY(0));
     TEST_ASSERT_TRUE(m.rowY(3) + SVW_ROW_H < STATUS_Y - 1);
-    // Four rows fit: the window never scrolls, and a move repaints two rows only.
+    // Four rows fit (no list scrolls): the cursor stops on the last, and a move repaints two
+    // rows only.
     for (int i = 0; i < 6; i++) m.key(MenuKey::Down, true);
-    TEST_ASSERT_EQUAL_INT(0, m.rowsTop());
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Network), m.row());
     render(m);
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::Up, true);
@@ -1259,20 +1260,18 @@ void test_keyboard_and_network_rows_show_a_summary()
     TEST_ASSERT_EQUAL_STRING("On", rowValue(m, int(SetupRow::Network), "Network").c_str());
     // Connected: the IP after On; a new IP repaints the Network row alone.
     memcpy(g_before, g_fb, sizeof g_fb);
-    TEST_ASSERT_TRUE(m.setWifi("192.168.8.190"));
+    TEST_ASSERT_TRUE(m.setWifi("192.168.8.190", WifiState::Connected));
     renderChanges(m);
     assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(SetupRow::Network)), SVW_LIST_W, SVW_ROW_H}}, "network summary");
     TEST_ASSERT_TRUE(drawnAt("On 192.168.8.190", m.rowY(int(SetupRow::Network)) + 1));
-    // Not connected: no IP.
-    for (const char* s : {"Connecting", "Failed (201)", "No SSID", "Off"}) {
-        m.setWifi(s);
-        TEST_ASSERT_EQUAL_STRING_MESSAGE("On", rowValue(m, int(SetupRow::Network), "Network").c_str(), s);
+    // Not connected: no IP (the state says so, not the text).
+    const std::pair<const char*, WifiState> notUp[] = {{"No SSID", WifiState::NoConfig}, {"Disconnected", WifiState::Stopped}};
+    for (const auto& w : notUp) {
+        m.setWifi(w.first, w.second);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE("On", rowValue(m, int(SetupRow::Network), "Network").c_str(), w.first);
     }
-    // The saved value, as the Network row has it, with the board's widest values in the column.
-    m.setNetwork(false, true);
-    TEST_ASSERT_EQUAL_STRING("Off", rowValue(m, int(SetupRow::Network), "Network").c_str());
     m.setNetwork(true, true);
-    m.setWifi("255.255.255.255");
+    m.setWifi("255.255.255.255", WifiState::Connected);
     TEST_ASSERT_EQUAL_STRING("On 255.255.255.255", rowValue(m, int(SetupRow::Network), "Network").c_str());
     // Changed on the Keyboard screen: Setup's row shows it on the way back.
     m.key(MenuKey::Up, true);
@@ -2693,12 +2692,12 @@ void test_wifi_row_shows_the_state_and_repaints_alone()
     render(m);
     // A new state repaints that row only; the same one again paints nothing.
     memcpy(g_before, g_fb, sizeof g_fb);
-    TEST_ASSERT_TRUE(m.setWifi("Connecting"));
+    TEST_ASSERT_TRUE(m.setWifi("Connecting", WifiState::Connecting));
     renderChanges(m);
     assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(NetworkRow::Wifi)), SVW_LIST_W, SVW_ROW_H}}, "wifi");
     TEST_ASSERT_TRUE(drawnAt("Connecting", m.rowY(int(NetworkRow::Wifi)) + 1));
     memcpy(g_before, g_fb, sizeof g_fb);
-    TEST_ASSERT_FALSE(m.setWifi("Connecting"));
+    TEST_ASSERT_FALSE(m.setWifi("Connecting", WifiState::Connecting));
     renderChanges(m);
     TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
     // Off the Network and Setup screens the text is kept for the next time it shows, and
@@ -2708,12 +2707,81 @@ void test_wifi_row_shows_the_state_and_repaints_alone()
     TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
     render(m);
     memcpy(g_before, g_fb, sizeof g_fb);
-    TEST_ASSERT_TRUE(m.setWifi("192.168.1.50"));
+    TEST_ASSERT_TRUE(m.setWifi("192.168.1.50", WifiState::Connected));
     renderChanges(m);
     TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
     openNetworkRow(m, NetworkRow::Wifi);
     render(m);
     TEST_ASSERT_TRUE(drawnAt("192.168.1.50", m.rowY(int(NetworkRow::Wifi)) + 1));
+}
+
+// Task 50: Setup's Network summary says what runs, with " (restart)" when the saved setting
+// differs; the station's state, not its text, says connected.
+void test_setup_network_summary_shows_what_runs()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Setup);
+    auto value = [&] { return rowValue(m, int(SetupRow::Network), "Network"); };
+    // Saved == running.
+    m.setNetwork(false, false);
+    TEST_ASSERT_EQUAL_STRING("Off", value().c_str());
+    m.setNetwork(true, true);
+    TEST_ASSERT_EQUAL_STRING("On", value().c_str());
+    m.setWifi("Connecting", WifiState::Connecting);
+    TEST_ASSERT_EQUAL_STRING("On (connecting)", value().c_str());
+    m.setWifi("Failed (201)", WifiState::Failed);       // a retry to come
+    TEST_ASSERT_EQUAL_STRING("On (connecting)", value().c_str());
+    m.setWifi("192.168.8.190", WifiState::Connected);
+    TEST_ASSERT_EQUAL_STRING("On 192.168.8.190", value().c_str());
+    // A text that starts with a digit is not an IP unless the state says Connected.
+    m.setWifi("1 2 3", WifiState::NoConfig);
+    TEST_ASSERT_EQUAL_STRING("On", value().c_str());
+    // Saved Off, running On: what runs, and the mark.
+    m.setWifi("192.168.8.190", WifiState::Connected);
+    m.setNetwork(false, true);
+    TEST_ASSERT_EQUAL_STRING("On 192.168.8.190 (restart)", value().c_str());
+    m.setWifi("Connecting", WifiState::Connecting);
+    TEST_ASSERT_EQUAL_STRING("On (connecting) (restart)", value().c_str());
+    // Saved On, running Off: no station (its state is Off then anyway).
+    m.setWifi("Off", WifiState::Off);
+    m.setNetwork(true, false);
+    TEST_ASSERT_EQUAL_STRING("Off (restart)", value().c_str());
+    m.setWifi("192.168.8.190", WifiState::Connected);  // can't be, but the layout rules
+    TEST_ASSERT_EQUAL_STRING("Off (restart)", value().c_str());
+    // A state change alone (the same text) repaints the summary row only.
+    m.setNetwork(true, true);
+    m.setWifi("Failed (201)", WifiState::Failed);
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_TRUE(m.setWifi("Failed (201)", WifiState::Stopped));
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(SetupRow::Network)), SVW_LIST_W, SVW_ROW_H}}, "network summary");
+    TEST_ASSERT_TRUE(drawnAt("On", m.rowY(int(SetupRow::Network)) + 1));
+    TEST_ASSERT_FALSE(m.setWifi("Failed (201)", WifiState::Stopped));
+}
+
+// Task 50: the widest summaries fit the row in font 2 (8 px a character), right of the label
+// with a 16 px gap and inside the row's right margin.
+void test_setup_network_summary_widest_fits_the_row()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Setup);
+    m.setNetwork(false, true);
+    for (const auto& w : {std::make_pair("255.255.255.255", WifiState::Connected), std::make_pair("Connecting", WifiState::Connecting)}) {
+        m.setWifi(w.first, w.second);
+        const std::string v = rowValue(m, int(SetupRow::Network), "Network");
+        TEST_ASSERT_TRUE(v == "On 255.255.255.255 (restart)" || v == "On (connecting) (restart)");
+        const int y = m.rowY(int(SetupRow::Network)) + 1;
+        const Text* label = nullptr;
+        const Text* value = nullptr;
+        for (const Text& t : g_canvas.texts)
+            if (t.y == y) (t.s == "Network" ? label : value) = &t;
+        TEST_ASSERT_NOT_NULL(label);
+        TEST_ASSERT_NOT_NULL(value);
+        TEST_ASSERT_EQUAL_INT(8 * int(v.size()), g_canvas.textWidth(value->s.c_str()));
+        TEST_ASSERT_TRUE(label->x + g_canvas.textWidth(label->s.c_str()) + 16 <= value->x - g_canvas.textWidth(value->s.c_str()));
+        TEST_ASSERT_TRUE(value->x <= SVW_LIST_X + SVW_LIST_W - 12);
+    }
 }
 
 void test_network_cfg_wifi_keys()
@@ -2900,8 +2968,10 @@ void test_dw_link_states_and_texts()
     l.connected();
     TEST_ASSERT_EQUAL_STRING("Connected 10.0.0.2:65504", dwText(l).c_str());
     TEST_ASSERT_EQUAL_UINT(1, l.connects());
-    l.failed(113, 0);
-    TEST_ASSERT_EQUAL_STRING("Failed (113)", dwText(l).c_str());
+    l.failed(ECONNRESET, 0);
+    char want[24];
+    snprintf(want, sizeof want, "Failed (%d)", ECONNRESET);
+    TEST_ASSERT_EQUAL_STRING(want, dwText(l).c_str());
     l.failed(0, 0);
     TEST_ASSERT_EQUAL_STRING("Failed (DNS)", dwText(l).c_str());
     l.shutDown();
@@ -2919,6 +2989,33 @@ void test_dw_link_states_and_texts()
     WifiPanel p{};
     l.text(p.dw, sizeof p.dw);
     TEST_ASSERT_EQUAL_UINT(63, strlen(p.dw));
+}
+
+// Task 49: lwIP's keepalive (or retransmission) abort gives ECONNABORTED: "Server lost", and
+// it counts in lost() only when it ends a connection, not when a connect fails with it.
+void test_dw_link_server_lost()
+{
+    DwLink l;
+    l.configure(true, DwCfg::Ok, "10.0.0.2", 65504);
+    l.connecting();
+    l.connected();
+    l.failed(ECONNABORTED, 0);
+    TEST_ASSERT_EQUAL_STRING("Server lost", dwText(l).c_str());
+    TEST_ASSERT_EQUAL_UINT(1, l.lost());
+    TEST_ASSERT_EQUAL_UINT(1000, l.lastRetryDelayMs());     // the usual retry
+    TEST_ASSERT_TRUE(l.retryDue(1000));
+    l.connecting();
+    l.failed(ECONNABORTED, 1000);                           // not connected: not a loss
+    TEST_ASSERT_EQUAL_UINT(1, l.lost());
+    l.connecting();
+    l.connected();
+    l.failed(ECONNRESET, 5000);                             // the server closed it: not a loss
+    TEST_ASSERT_EQUAL_UINT(1, l.lost());
+    l.connecting();
+    l.connected();
+    l.failed(ECONNABORTED, 9000);
+    TEST_ASSERT_EQUAL_UINT(2, l.lost());
+    TEST_ASSERT_EQUAL_UINT(3, l.connects());
 }
 
 // /api/becker's "link": the state's name.
@@ -3496,6 +3593,733 @@ void test_dw_resync_quiet_period()
     TEST_ASSERT_TRUE(r.done(t0 + 500));
 }
 
+// Task 52: after a drop, the request the server never answered goes again on the next
+// connection. Board (t48): HDB-DOS's boot request went in full into a stale server's
+// backlog, the server's restart reset the link, and the CoCo waited forever.
+// The fix round: only one whole HDB-DOS disk request goes (OP_READEX/OP_REREADEX, 5 bytes;
+// OP_WRITE/OP_REWRITE, 263 bytes: pyDriveWire's dwconstants.py and cmdReadEx/cmdWrite), only
+// with the standard ROM, at most kMaxTries times, and never once it is kMaxAgeMs old.
+namespace {
+const uint8_t kReadEx[5] = {0xD2, 0x00, 0x00, 0x01, 0x42};
+void fillWrite(uint8_t* w, uint8_t op)
+{
+    w[0] = op;
+    w[1] = 0;
+    w[2] = 0;
+    w[3] = 0x01;
+    w[4] = 0x42;
+    for (int i = 0; i < 256; i++) w[5 + i] = uint8_t(0x41 + i % 26);   // text: ck_hi in opcode range
+    w[261] = 0x57;
+    w[262] = 0x12;
+}
+} // namespace
+
+void test_dw_replay_request_lengths()
+{
+    TEST_ASSERT_EQUAL_UINT(5, DwReplay::requestLen(0xD2));     // OP_READEX
+    TEST_ASSERT_EQUAL_UINT(5, DwReplay::requestLen(0xF2));     // OP_REREADEX
+    TEST_ASSERT_EQUAL_UINT(263, DwReplay::requestLen(0x57));   // OP_WRITE
+    TEST_ASSERT_EQUAL_UINT(263, DwReplay::requestLen(0x77));   // OP_REWRITE
+    // Everything else is not replayed: OP_READ (0x52, HDB-DOS uses READEX), OP_INIT and
+    // OP_TIME (not HDB-DOS's), NitrOS-9's virtual channels, OP_PRINT, OP_NOP.
+    for (uint8_t op : {0x00, 0x23, 0x43, 0x44, 0x46, 0x47, 0x49, 0x50, 0x52, 0x53, 0x54, 0x5A, 0x63, 0x64, 0x72, 0xC3, 0xC4})
+        TEST_ASSERT_EQUAL_UINT(0, DwReplay::requestLen(op));
+}
+
+void test_dw_replay_after_drop()
+{
+    uint8_t buf[512];
+    DwReplay r;
+    r.attach(buf, sizeof buf);
+    TEST_ASSERT_EQUAL_UINT(0, r.start(0, true, 0));
+    r.sent(kReadEx, 2, 100);        // in pieces, as the socket takes them
+    r.sent(kReadEx + 2, 3, 101);
+    // The link drops (nothing to call), a new one comes up: those 5 go first.
+    TEST_ASSERT_EQUAL_UINT(5, r.start(2000, true, 0));
+    TEST_ASSERT_EQUAL_MEMORY(kReadEx, r.data(), 5);
+    r.replayed(2000);
+    TEST_ASSERT_EQUAL_UINT(1, r.replays());
+    // I1: kept after the replay until the reply's first byte. A replay into a stale server's
+    // backlog, then that server's restart: the next connection sends it again.
+    TEST_ASSERT_EQUAL_UINT(5, r.pending());
+    TEST_ASSERT_EQUAL_UINT(5, r.start(9000, true, 0));
+    TEST_ASSERT_EQUAL_MEMORY(kReadEx, r.data(), 5);
+    r.replayed(9000);
+    TEST_ASSERT_EQUAL_UINT(5, r.start(15000, true, 0));
+    r.replayed(15000);
+    TEST_ASSERT_EQUAL_UINT(3, r.replays());
+    // Bounded: after kMaxTries connections it is dropped and counted as skipped.
+    TEST_ASSERT_EQUAL_UINT(3, DwReplay::kMaxTries);
+    TEST_ASSERT_EQUAL_UINT(0, r.start(20000, true, 0));
+    TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    TEST_ASSERT_EQUAL_UINT(1, r.skipped());
+    TEST_ASSERT_EQUAL_UINT(3, r.replays());
+    // A reply ends it, and the next request has its own tries.
+    r.received();
+    r.sent(kReadEx, 5, 21000);
+    TEST_ASSERT_EQUAL_UINT(5, r.start(22000, true, 0));
+    r.replayed(22000);
+    r.received();                   // answered: nothing more
+    TEST_ASSERT_EQUAL_UINT(0, r.start(23000, true, 0));
+    TEST_ASSERT_EQUAL_UINT(4, r.replays());
+    TEST_ASSERT_EQUAL_UINT(1, r.skipped());
+}
+
+void test_dw_replay_whole_writes_and_rereads()
+{
+    uint8_t buf[512], w[263];
+    DwReplay r;
+    r.attach(buf, sizeof buf);
+    for (uint8_t op : {0x57, 0x77}) {
+        fillWrite(w, op);
+        r.sent(w, 100, 0);
+        r.sent(w + 100, 163, 1);
+        TEST_ASSERT_EQUAL_UINT(263, r.start(1000, true, 0));
+        TEST_ASSERT_EQUAL_MEMORY(w, r.data(), 263);
+        r.replayed(1000);
+        r.received();
+    }
+    const uint8_t reread[5] = {0xF2, 0, 0, 1, 0x42};
+    r.sent(reread, 5, 2000);
+    TEST_ASSERT_EQUAL_UINT(5, r.start(2500, true, 0));
+    r.replayed(2500);
+    TEST_ASSERT_EQUAL_UINT(3, r.replays());
+}
+
+// I3: a copy that is not one whole request is never sent as a command.
+void test_dw_replay_skips_what_is_not_one_whole_request()
+{
+    uint8_t buf[512], w[263];
+    fillWrite(w, 0x57);
+    DwReplay r;
+    r.attach(buf, sizeof buf);
+    // OP_READEX's checksum after the sector came: ck_hi 0x57 would read as OP_WRITE, 0xD2 as
+    // OP_READEX.
+    for (uint8_t ck : {0x57, 0xD2, 0x23}) {
+        const uint8_t sum[2] = {ck, 0x12};
+        r.received();
+        r.sent(sum, 2, 0);
+        TEST_ASSERT_EQUAL_UINT(0, r.start(1000, true, 0));
+    }
+    TEST_ASSERT_EQUAL_UINT(3, r.skipped());
+    // Two requests in one copy.
+    r.received();
+    r.sent(kReadEx, 5, 0);
+    r.sent(kReadEx, 5, 0);
+    TEST_ASSERT_EQUAL_UINT(0, r.start(1000, true, 0));
+    // A write's tail on its own (it starts with sector data).
+    r.received();
+    r.sent(w + 100, 163, 0);
+    TEST_ASSERT_EQUAL_UINT(0, r.start(1000, true, 0));
+    // NitrOS-9's virtual-channel traffic (SERWRITE, SERSETSTAT).
+    const uint8_t ser[4] = {0xC3, 0x01, 0x41, 0xC4};
+    r.received();
+    r.sent(ser, 4, 0);
+    TEST_ASSERT_EQUAL_UINT(0, r.start(1000, true, 0));
+    TEST_ASSERT_EQUAL_UINT(6, r.skipped());
+    TEST_ASSERT_EQUAL_UINT(0, r.replays());
+    // A skipped copy is not at a request's start, so nothing more is kept until the server's
+    // next byte: the bytes after it would be the rest of an exchange.
+    r.sent(kReadEx, 5, 0);
+    TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    TEST_ASSERT_EQUAL_UINT(0, r.start(1000, true, 0));
+    TEST_ASSERT_EQUAL_UINT(6, r.skipped());
+    r.received();
+    r.sent(kReadEx, 5, 0);
+    TEST_ASSERT_EQUAL_UINT(5, r.pending());
+}
+
+// A drop part-way through a request: the copy is its start, and the rest is still queued
+// (the chunk's unsent rest and the tx ring), so the server gets it whole.
+void test_dw_replay_start_of_a_request_whose_rest_is_queued()
+{
+    uint8_t buf[512], w[263];
+    fillWrite(w, 0x57);
+    DwReplay r;
+    r.attach(buf, sizeof buf);
+    r.sent(w, 100, 0);
+    TEST_ASSERT_EQUAL_UINT(100, r.start(1000, true, 163));
+    r.replayed(1000);
+    r.received();
+    // Less than the rest queued: not the start of a whole request (an OP_WRITE-looking
+    // checksum with a byte behind it, say).
+    r.sent(w, 100, 0);
+    TEST_ASSERT_EQUAL_UINT(0, r.start(1000, true, 162));
+    TEST_ASSERT_EQUAL_UINT(1, r.skipped());
+    r.received();
+    r.sent(kReadEx, 3, 0);
+    TEST_ASSERT_EQUAL_UINT(3, r.start(1000, true, 2));
+}
+
+// I2: the timeout HDB-DOS has given up on the request (and retried) by the time the board
+// reconnects, so a replay's reply would land unasked.
+void test_dw_replay_not_with_the_timeout_rom()
+{
+    uint8_t buf[512];
+    DwReplay r;
+    r.attach(buf, sizeof buf);
+    r.sent(kReadEx, 5, 0);
+    TEST_ASSERT_EQUAL_UINT(0, r.start(1000, false, 0));
+    TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    TEST_ASSERT_EQUAL_UINT(1, r.skipped());
+    TEST_ASSERT_EQUAL_UINT(0, r.replays());
+}
+
+// M2: never replayed into a much later session.
+void test_dw_replay_too_old_is_dropped()
+{
+    uint8_t buf[512];
+    DwReplay r;
+    r.attach(buf, sizeof buf);
+    TEST_ASSERT_EQUAL_UINT(120000, DwReplay::kMaxAgeMs);
+    r.sent(kReadEx, 5, 0xFFFFF000u);         // the millisecond count wraps fine
+    TEST_ASSERT_EQUAL_UINT(5, r.start(0xFFFFF000u + DwReplay::kMaxAgeMs, true, 0));
+    r.replayed(0xFFFFF000u + DwReplay::kMaxAgeMs);
+    // The age counts from the last time it went out, the replay included.
+    const uint32_t t = 0xFFFFF000u + 2 * DwReplay::kMaxAgeMs;
+    TEST_ASSERT_EQUAL_UINT(5, r.start(t, true, 0));
+    TEST_ASSERT_EQUAL_UINT(0, r.start(t + 1, true, 0));
+    TEST_ASSERT_EQUAL_UINT(1, r.skipped());
+    TEST_ASSERT_EQUAL_UINT(1, r.replays());
+}
+
+// Task 53: the board's fixed local port. Only a busy 4-tuple (the board's own TIME_WAIT or a
+// closing connection, EADDRINUSE from lwIP's tcp_connect) or a failed option or bind moves the
+// try to an ephemeral port; every other connect error is the try's own (DwLink's backoff).
+void test_dw_local_port_fallback()
+{
+    using S = DwLocalPort::Step;
+    // Not in lwIP's ephemeral range (TCP_LOCAL_PORT_RANGE_START 0xC000): no other socket of
+    // the board is given it. And not DriveWire's own port.
+    TEST_ASSERT_TRUE(DwLocalPort::kPort < 0xC000);
+    TEST_ASSERT_TRUE(DwLocalPort::kPort >= 1024);
+    TEST_ASSERT_NOT_EQUAL(int(kDwDefaultPort), int(DwLocalPort::kPort));
+    TEST_ASSERT_TRUE(DwLocalPort::fallBack(S::Connect, EADDRINUSE));
+    TEST_ASSERT_FALSE(DwLocalPort::fallBack(S::Connect, ECONNREFUSED));
+    TEST_ASSERT_FALSE(DwLocalPort::fallBack(S::Connect, EHOSTUNREACH));
+    TEST_ASSERT_FALSE(DwLocalPort::fallBack(S::Connect, ENOMEM));
+    TEST_ASSERT_TRUE(DwLocalPort::fallBack(S::Bind, EADDRINUSE));
+    TEST_ASSERT_TRUE(DwLocalPort::fallBack(S::Bind, EINVAL));
+    TEST_ASSERT_TRUE(DwLocalPort::fallBack(S::Option, ENOPROTOOPT));
+}
+
+// Task 53b (M4): openSocket's order, through DwLocalPort::open with a stand-in for
+// startConnect: the fixed port first, an ephemeral port only when the fixed one is busy.
+namespace {
+struct FakeStart {
+    int fixedErr = 0, ephemeralErr = 0;     // 0: that try's connect starts
+    int calls = 0;
+    bool fixedAt[4] = {};
+    int operator()(bool fixed, int* err, bool* busy)
+    {
+        fixedAt[calls++ & 3] = fixed;
+        const int e = fixed ? fixedErr : ephemeralErr;
+        *busy = fixed && e && DwLocalPort::fallBack(DwLocalPort::Step::Connect, e);
+        if (e) {
+            *err = e;
+            return -1;
+        }
+        return fixed ? 7 : 8;
+    }
+};
+} // namespace
+
+void test_dw_local_port_open_order()
+{
+    {   // The fixed port connects: one try, no fallback.
+        FakeStart f;
+        DwLocalPort::Try t;
+        int err = 0;
+        TEST_ASSERT_EQUAL_INT(7, DwLocalPort::open(f, &err, &t));
+        TEST_ASSERT_EQUAL_INT(1, f.calls);
+        TEST_ASSERT_TRUE(f.fixedAt[0]);
+        TEST_ASSERT_TRUE(t.fixed);
+        TEST_ASSERT_FALSE(t.fellBack);
+    }
+    {   // The fixed 4-tuple busy (the board's TIME_WAIT): the same try from an ephemeral port.
+        FakeStart f;
+        f.fixedErr = EADDRINUSE;
+        DwLocalPort::Try t;
+        int err = 0;
+        TEST_ASSERT_EQUAL_INT(8, DwLocalPort::open(f, &err, &t));
+        TEST_ASSERT_EQUAL_INT(2, f.calls);
+        TEST_ASSERT_TRUE(f.fixedAt[0]);
+        TEST_ASSERT_FALSE(f.fixedAt[1]);
+        TEST_ASSERT_FALSE(t.fixed);
+        TEST_ASSERT_TRUE(t.fellBack);
+        TEST_ASSERT_EQUAL_INT(EADDRINUSE, t.fixedErr);
+    }
+    {   // Any other error is the try's own: no second socket, DwLink's backoff.
+        FakeStart f;
+        f.fixedErr = EHOSTUNREACH;
+        DwLocalPort::Try t;
+        int err = 0;
+        TEST_ASSERT_EQUAL_INT(-1, DwLocalPort::open(f, &err, &t));
+        TEST_ASSERT_EQUAL_INT(1, f.calls);
+        TEST_ASSERT_EQUAL_INT(EHOSTUNREACH, err);
+        TEST_ASSERT_FALSE(t.fellBack);
+    }
+    {   // Both fail: the ephemeral try's errno is the one reported, the fallback still counted.
+        FakeStart f;
+        f.fixedErr = EADDRINUSE;
+        f.ephemeralErr = ENOMEM;
+        DwLocalPort::Try t;
+        int err = 0;
+        TEST_ASSERT_EQUAL_INT(-1, DwLocalPort::open(f, &err, &t));
+        TEST_ASSERT_EQUAL_INT(2, f.calls);
+        TEST_ASSERT_EQUAL_INT(ENOMEM, err);
+        TEST_ASSERT_TRUE(t.fellBack);
+        TEST_ASSERT_EQUAL_INT(EADDRINUSE, t.fixedErr);
+    }
+}
+
+// Task 53b (I1): after a fallback the link goes back to the fixed port at an idle moment,
+// once the port is free on the board, so a later power cycle meets a stale connection on
+// 48504 (which the fixed port clears) rather than one on an ephemeral port (which it cannot).
+void test_dw_port_return_rule()
+{
+    using L = DwPortReturn::Link;
+    const uint32_t q = DwPortReturn::kMoveQuietMs;
+    TEST_ASSERT_EQUAL_UINT(2000, q);
+    const L idle{false, false, false, false, false, q};
+    // Busy: each reason alone.
+    TEST_ASSERT_TRUE(DwPortReturn::idle(idle));
+    TEST_ASSERT_FALSE(DwPortReturn::idle(L{true, false, false, false, false, q}));     // the pacer: a reply due, bytes moving
+    TEST_ASSERT_FALSE(DwPortReturn::idle(L{false, true, false, false, false, q}));     // rx the CoCo has not read
+    TEST_ASSERT_FALSE(DwPortReturn::idle(L{false, false, true, false, false, q}));     // sent, not answered (the copy too)
+    TEST_ASSERT_FALSE(DwPortReturn::idle(L{false, false, false, true, false, q}));     // a CoCo reset pending
+    TEST_ASSERT_FALSE(DwPortReturn::idle(L{false, false, false, false, true, q}));     // the machine paused
+
+    const uint32_t k = DwPortReturn::kCheckMs;
+    TEST_ASSERT_EQUAL_UINT(10000, k);
+    const uint32_t t0 = 0xFFFFF000u;        // the millisecond count wraps fine
+    DwPortReturn p;
+    // On the fixed port: never a check.
+    p.connected(true, t0);
+    TEST_ASSERT_FALSE(p.away());
+    TEST_ASSERT_FALSE(p.checkDue(idle, t0 + 6 * k));
+    // From an ephemeral port: no check before kCheckMs.
+    p.connected(false, t0);
+    TEST_ASSERT_TRUE(p.away());
+    TEST_ASSERT_FALSE(p.checkDue(idle, t0 + k - 1));
+    // Busy -> stay, however long it lasts.
+    const L busy{false, false, true, false, false, q};
+    TEST_ASSERT_FALSE(p.checkDue(busy, t0 + k));
+    TEST_ASSERT_FALSE(p.checkDue(busy, t0 + 5 * k));
+    // Idle, the port still taken -> stay; the next check kCheckMs later.
+    TEST_ASSERT_TRUE(p.checkDue(idle, t0 + 5 * k));
+    TEST_ASSERT_FALSE(p.move(false));
+    TEST_ASSERT_TRUE(p.away());
+    TEST_ASSERT_EQUAL_UINT(0, p.returns());
+    TEST_ASSERT_FALSE(p.checkDue(idle, t0 + 6 * k - 1));
+    // Idle and the port free -> move, counted.
+    TEST_ASSERT_TRUE(p.checkDue(idle, t0 + 6 * k));
+    TEST_ASSERT_TRUE(p.move(true));
+    TEST_ASSERT_EQUAL_UINT(1, p.returns());
+    TEST_ASSERT_FALSE(p.away());
+    TEST_ASSERT_FALSE(p.checkDue(idle, t0 + 20 * k));
+    // The next connection says where it is: from the fixed port, nothing more to do.
+    p.connected(true, t0 + 20 * k);
+    TEST_ASSERT_FALSE(p.checkDue(idle, t0 + 30 * k));
+    // Another fallback later: the checks start again, the count goes on.
+    p.connected(false, t0 + 30 * k);
+    TEST_ASSERT_FALSE(p.checkDue(idle, t0 + 31 * k - 1));
+    TEST_ASSERT_TRUE(p.checkDue(idle, t0 + 31 * k));
+    TEST_ASSERT_TRUE(p.move(true));
+    TEST_ASSERT_EQUAL_UINT(2, p.returns());
+}
+
+// Task 53c (N1): the move waits for kMoveQuietMs with no byte either way, and never while the
+// machine is paused, nor right after (the quiet counts running time only: a pause between a
+// READEX's 256 bytes and its checksum must not look like two quiet seconds).
+void test_dw_port_return_waits_for_quiet_and_running()
+{
+    using L = DwPortReturn::Link;
+    const uint32_t q = DwPortReturn::kMoveQuietMs, k = DwPortReturn::kCheckMs;
+    const uint32_t t0 = 0xFFFFF000u;
+    const auto link = [](bool paused, uint32_t quiet) { return L{false, false, false, false, paused, quiet}; };
+    DwPortReturn p;
+    // Quiet under kMoveQuietMs: stay (and the check is not used up).
+    p.connected(false, t0);
+    TEST_ASSERT_FALSE(p.checkDue(link(false, 0), t0 + k));
+    TEST_ASSERT_FALSE(p.checkDue(link(false, q - 1), t0 + k));
+    TEST_ASSERT_TRUE(p.checkDue(link(false, q), t0 + k));
+    // Paused: stay, however long.
+    p.connected(false, t0);
+    TEST_ASSERT_FALSE(p.checkDue(link(true, 100 * q), t0 + k));
+    TEST_ASSERT_FALSE(p.checkDue(link(true, 100 * q), t0 + 5 * k));
+    // Resumed: the quiet is counted from the last look at the pause, not from the last byte.
+    TEST_ASSERT_FALSE(p.checkDue(link(false, 100 * q), t0 + 5 * k + 1));
+    TEST_ASSERT_FALSE(p.checkDue(link(false, 100 * q), t0 + 5 * k + q - 1));
+    TEST_ASSERT_TRUE(p.checkDue(link(false, 100 * q), t0 + 5 * k + q));
+    // Both short: the shorter wins (a byte after the pause restarts the quiet).
+    p.connected(false, t0);
+    TEST_ASSERT_FALSE(p.checkDue(link(true, 0), t0 + k));
+    TEST_ASSERT_FALSE(p.checkDue(link(false, 5), t0 + k + 2 * q));
+    TEST_ASSERT_TRUE(p.checkDue(link(false, q + 5), t0 + k + 2 * q + 1));
+}
+
+void test_dw_replay_cleared_by_a_reply_or_a_reset()
+{
+    uint8_t buf[16];
+    DwReplay r;
+    r.attach(buf, sizeof buf);
+    // The reply's first byte: the server has the request, and the CoCo took that byte, so a
+    // whole reply on top of it would confuse it. Never replayed then.
+    r.sent(kReadEx, 5, 0);
+    r.received();
+    TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    TEST_ASSERT_EQUAL_UINT(0, r.start(10, true, 0));
+    // What is sent after a reply is a new request, kept on its own.
+    r.sent(kReadEx, 5, 0);
+    TEST_ASSERT_EQUAL_UINT(5, r.pending());
+    // A CoCo reset drops the old request.
+    r.reset();
+    TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    TEST_ASSERT_EQUAL_UINT(0, r.start(10, true, 0));
+    TEST_ASSERT_EQUAL_UINT(0, r.replays());
+    TEST_ASSERT_EQUAL_UINT(0, r.skipped());
+    // A reset also ends the hold after a skip.
+    const uint8_t sum[2] = {0x57, 1};
+    r.sent(sum, 2, 0);
+    r.start(10, true, 0);
+    r.reset();
+    r.sent(kReadEx, 5, 0);
+    TEST_ASSERT_EQUAL_UINT(5, r.pending());
+}
+
+void test_dw_replay_overflow_keeps_nothing()
+{
+    uint8_t buf[8];
+    DwReplay r;
+    r.attach(buf, sizeof buf);
+    const uint8_t b[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    TEST_ASSERT_FALSE(r.sent(b, 8, 0));     // exactly the bound: kept
+    TEST_ASSERT_EQUAL_UINT(8, r.pending());
+    TEST_ASSERT_EQUAL_UINT(0, r.overflows());
+    TEST_ASSERT_TRUE(r.sent(b, 1, 0));      // past it: nothing kept, one overflow
+    TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    TEST_ASSERT_EQUAL_UINT(1, r.overflows());
+    TEST_ASSERT_FALSE(r.sent(b, 1, 0));     // and nothing more until a reply or a reset
+    TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    TEST_ASSERT_EQUAL_UINT(1, r.overflows());
+    TEST_ASSERT_EQUAL_UINT(0, r.start(10, true, 0));   // no replay, and not a skip
+    TEST_ASSERT_EQUAL_UINT(0, r.skipped());
+    r.sent(b, 2, 0);                        // a new connection is mid-stream too: still nothing
+    TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    r.received();                           // a reply starts it again
+    r.sent(b + 4, 4, 0);
+    TEST_ASSERT_EQUAL_UINT(4, r.pending());
+    TEST_ASSERT_EQUAL_MEMORY(b + 4, r.data(), 4);
+    // One send bigger than the bound.
+    r.reset();
+    uint8_t big[9] = {};
+    TEST_ASSERT_TRUE(r.sent(big, 9, 0));
+    TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    TEST_ASSERT_EQUAL_UINT(2, r.overflows());
+}
+
+void test_dw_replay_without_a_buffer_keeps_nothing()
+{
+    DwReplay r;                     // not attached (DriveWire off, or no memory)
+    r.sent(kReadEx, 5, 0);
+    TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    TEST_ASSERT_EQUAL_UINT(0, r.start(10, true, 0));
+    TEST_ASSERT_EQUAL_UINT(0, r.replays());
+    TEST_ASSERT_EQUAL_UINT(0, r.skipped());
+}
+
+// M5: the copy and the chunk together, as dw_client.cpp drives them (pushTx, a drop, and on
+// the new connection the chunk topped up, the copy, then the chunk's rest): the server on the
+// new connection gets the request once, whole, no byte twice and none lost.
+namespace {
+struct TxRing {
+    std::array<uint8_t, 512> b{};
+    size_t head = 0, tail = 0;
+    void write(const uint8_t* p, size_t n)
+    {
+        for (size_t i = 0; i < n; i++) b[head++ % b.size()] = p[i];
+    }
+    size_t pop(uint8_t* p, size_t max)
+    {
+        size_t n = 0;
+        while (tail != head && n < max) p[n++] = b[tail++ % b.size()];
+        return n;
+    }
+};
+struct Wire {
+    std::array<uint8_t, 1024> got{};
+    size_t n = 0;
+    void put(const uint8_t* p, size_t k)
+    {
+        memcpy(got.data() + n, p, k);
+        n += k;
+    }
+};
+// pushTx: up to `room` bytes the socket takes, from the chunk, refilled from the ring.
+void pushTx(DwChunk& c, DwReplay& r, TxRing& ring, Wire& w, size_t room, uint32_t t)
+{
+    while (room) {
+        if (c.done() && !c.refill([&](uint8_t* p, size_t m) { return ring.pop(p, m); })) return;
+        const size_t k = c.restLen() < room ? c.restLen() : room;
+        w.put(c.rest(), k);
+        r.sent(c.rest(), k, t);
+        c.sent(k);
+        room -= k;
+    }
+}
+// runLink's start: the chunk topped up, then the copy if it may go; a skipped copy's rest
+// is dropped from the chunk's front.
+void reconnect(DwChunk& c, DwReplay& r, TxRing& ring, Wire& w, uint32_t t, bool allowed = true)
+{
+    if (r.pending()) c.topUp([&](uint8_t* p, size_t m) { return ring.pop(p, m); });
+    const size_t n = r.start(t, allowed, c.restLen());
+    c.discard(r.skippedRest());
+    if (n) {
+        w.put(r.data(), n);
+        r.replayed(t);
+    }
+}
+} // namespace
+
+void test_dw_replay_and_the_chunk_send_each_byte_once()
+{
+    uint8_t w[263];
+    fillWrite(w, 0x57);
+    // (a) A drop after the whole request went out: the copy alone, the chunk is done.
+    {
+        uint8_t rb[512], cb[512];
+        DwReplay r;
+        DwChunk c;
+        r.attach(rb, sizeof rb);
+        c.attach(cb, sizeof cb);
+        TxRing ring;
+        Wire w1, w2;
+        ring.write(w, 263);
+        pushTx(c, r, ring, w1, 1000, 0);
+        TEST_ASSERT_EQUAL_UINT(263, w1.n);
+        reconnect(c, r, ring, w2, 1000);
+        pushTx(c, r, ring, w2, 1000, 1000);
+        TEST_ASSERT_EQUAL_UINT(263, w2.n);
+        TEST_ASSERT_EQUAL_MEMORY(w, w2.got.data(), 263);
+    }
+    // (b) A drop mid-chunk: 100 sent, the CoCo's last bytes still in the ring. Then a second
+    // drop before the reply (I1): the third connection gets the whole request again.
+    {
+        uint8_t rb[512], cb[512];
+        DwReplay r;
+        DwChunk c;
+        r.attach(rb, sizeof rb);
+        c.attach(cb, sizeof cb);
+        TxRing ring;
+        Wire w1, w2, w3;
+        ring.write(w, 200);                 // the CoCo is still writing
+        pushTx(c, r, ring, w1, 100, 0);
+        ring.write(w + 200, 63);
+        TEST_ASSERT_EQUAL_UINT(100, w1.n);
+        reconnect(c, r, ring, w2, 1000);
+        pushTx(c, r, ring, w2, 1000, 1000);
+        TEST_ASSERT_EQUAL_UINT(263, w2.n);
+        TEST_ASSERT_EQUAL_MEMORY(w, w2.got.data(), 263);
+        reconnect(c, r, ring, w3, 2000);
+        pushTx(c, r, ring, w3, 1000, 2000);
+        TEST_ASSERT_EQUAL_UINT(263, w3.n);
+        TEST_ASSERT_EQUAL_MEMORY(w, w3.got.data(), 263);
+        TEST_ASSERT_EQUAL_UINT(2, r.replays());
+    }
+    // (c) A drop with only the chunk's start sent and its rest in the chunk: the same.
+    {
+        uint8_t rb[512], cb[512];
+        DwReplay r;
+        DwChunk c;
+        r.attach(rb, sizeof rb);
+        c.attach(cb, sizeof cb);
+        TxRing ring;
+        Wire w1, w2;
+        ring.write(w, 263);
+        pushTx(c, r, ring, w1, 37, 0);
+        reconnect(c, r, ring, w2, 1000);
+        pushTx(c, r, ring, w2, 1000, 1000);
+        TEST_ASSERT_EQUAL_UINT(263, w2.n);
+        TEST_ASSERT_EQUAL_MEMORY(w, w2.got.data(), 263);
+    }
+}
+
+// Task 52 fix 2 (N1): a copy goes only when it and what is queued behind it are exactly one
+// request. More queued means the CoCo has moved on (a client that does not wait after a
+// request, a timeout-capable driver).
+void test_dw_replay_nothing_queued_past_the_request()
+{
+    uint8_t buf[512];
+    DwReplay r;
+    r.attach(buf, sizeof buf);
+    // P1: a READEX checksum that reads as the start of an OP_WRITE, with 300 bytes queued
+    // behind it: skipped, not sent as an OP_WRITE's start.
+    const uint8_t sum[2] = {0x57, 0x12};
+    r.sent(sum, 2, 0);
+    TEST_ASSERT_EQUAL_UINT(0, r.start(1000, true, 300));
+    TEST_ASSERT_EQUAL_UINT(1, r.skipped());
+    // P2: a whole READEX with the CoCo's retry queued: the copy is not sent, so the server
+    // gets the request once.
+    r.received();
+    r.sent(kReadEx, 5, 0);
+    TEST_ASSERT_EQUAL_UINT(0, r.start(1000, true, 5));
+    TEST_ASSERT_EQUAL_UINT(0, r.skippedRest());     // a whole copy has no rest to drop
+    TEST_ASSERT_EQUAL_UINT(2, r.skipped());
+    TEST_ASSERT_EQUAL_UINT(0, r.replays());
+    // Exactly the rest queued still goes.
+    r.received();
+    r.sent(kReadEx, 3, 0);
+    TEST_ASSERT_EQUAL_UINT(3, r.start(1000, true, 2));
+    TEST_ASSERT_EQUAL_UINT(0, r.skippedRest());
+}
+
+// P2 and P3 through the chunk, as dw_client.cpp drives them: each request reaches the server
+// once and whole, and a skipped request's rest never goes out alone (N2).
+void test_dw_replay_skip_sends_no_fragment_and_no_duplicate()
+{
+    uint8_t w[263];
+    fillWrite(w, 0x57);
+    // P2: a whole READEX went out, the drop, and the CoCo's retry is queued: only the retry.
+    {
+        uint8_t rb[512], cb[512];
+        DwReplay r;
+        DwChunk c;
+        r.attach(rb, sizeof rb);
+        c.attach(cb, sizeof cb);
+        TxRing ring;
+        Wire w1, w2;
+        ring.write(kReadEx, 5);
+        pushTx(c, r, ring, w1, 1000, 0);
+        ring.write(kReadEx, 5);             // the retry
+        reconnect(c, r, ring, w2, 1000);
+        pushTx(c, r, ring, w2, 1000, 1000);
+        TEST_ASSERT_EQUAL_UINT(5, w2.n);
+        TEST_ASSERT_EQUAL_MEMORY(kReadEx, w2.got.data(), 5);
+    }
+    // P3: a drop 100 bytes into a WRITE, its rest queued, and the copy skipped (the timeout
+    // ROM): the 163-byte rest is dropped with it, nothing goes out.
+    {
+        uint8_t rb[512], cb[512];
+        DwReplay r;
+        DwChunk c;
+        r.attach(rb, sizeof rb);
+        c.attach(cb, sizeof cb);
+        TxRing ring;
+        Wire w1, w2;
+        ring.write(w, 263);
+        pushTx(c, r, ring, w1, 100, 0);
+        reconnect(c, r, ring, w2, 1000, false);
+        TEST_ASSERT_EQUAL_UINT(1, r.skipped());
+        TEST_ASSERT_EQUAL_UINT(163, r.skippedRest());
+        pushTx(c, r, ring, w2, 1000, 1000);
+        TEST_ASSERT_EQUAL_UINT(0, w2.n);
+    }
+    // P3 too old (the standard ROM), with the CoCo's next request queued behind the rest:
+    // the rest is dropped, the next request goes whole.
+    {
+        uint8_t rb[512], cb[512];
+        DwReplay r;
+        DwChunk c;
+        r.attach(rb, sizeof rb);
+        c.attach(cb, sizeof cb);
+        TxRing ring;
+        Wire w1, w2;
+        ring.write(w, 263);
+        pushTx(c, r, ring, w1, 100, 0);
+        ring.write(kReadEx, 5);
+        reconnect(c, r, ring, w2, 1 + DwReplay::kMaxAgeMs);
+        TEST_ASSERT_EQUAL_UINT(1, r.skipped());
+        pushTx(c, r, ring, w2, 1000, 1 + DwReplay::kMaxAgeMs);
+        TEST_ASSERT_EQUAL_UINT(5, w2.n);
+        TEST_ASSERT_EQUAL_MEMORY(kReadEx, w2.got.data(), 5);
+    }
+    // Less than the rest queued: not dropped (a checksum that reads as an OP_WRITE, with the
+    // timeout ROM's retry behind it), so the retry goes.
+    {
+        uint8_t rb[512], cb[512];
+        DwReplay r;
+        DwChunk c;
+        r.attach(rb, sizeof rb);
+        c.attach(cb, sizeof cb);
+        TxRing ring;
+        Wire w1, w2;
+        const uint8_t sum[2] = {0x57, 0x12};
+        ring.write(sum, 2);
+        pushTx(c, r, ring, w1, 1000, 0);
+        ring.write(kReadEx, 5);
+        reconnect(c, r, ring, w2, 1000, false);
+        TEST_ASSERT_EQUAL_UINT(0, r.skippedRest());
+        pushTx(c, r, ring, w2, 1000, 1000);
+        TEST_ASSERT_EQUAL_UINT(5, w2.n);
+        TEST_ASSERT_EQUAL_MEMORY(kReadEx, w2.got.data(), 5);
+    }
+}
+
+// Task 53b (M4): a request's start with exactly its rest queued, replayed on kMaxTries
+// connections that each dropped before the rest went: on the next one it is skipped, and its
+// rest goes with it, so neither goes out as a fragment.
+void test_dw_replay_start_skipped_after_its_tries()
+{
+    uint8_t w[263];
+    fillWrite(w, 0x57);
+    uint8_t rb[512], cb[512];
+    DwReplay r;
+    DwChunk c;
+    r.attach(rb, sizeof rb);
+    c.attach(cb, sizeof cb);
+    TxRing ring;
+    Wire w0;
+    ring.write(w, 263);
+    pushTx(c, r, ring, w0, 100, 0);         // 100 out, the drop
+    for (uint32_t i = 1; i <= DwReplay::kMaxTries; i++) {
+        Wire wi;
+        reconnect(c, r, ring, wi, 1000 * i);
+        TEST_ASSERT_EQUAL_UINT(100, wi.n);  // the start again; the drop before the rest
+        TEST_ASSERT_EQUAL_MEMORY(w, wi.got.data(), 100);
+        TEST_ASSERT_EQUAL_UINT(163, c.restLen());
+    }
+    TEST_ASSERT_EQUAL_UINT(3, r.replays());
+    Wire wn;
+    reconnect(c, r, ring, wn, 1000 * (DwReplay::kMaxTries + 1));
+    TEST_ASSERT_EQUAL_UINT(1, r.skipped());
+    TEST_ASSERT_EQUAL_UINT(163, r.skippedRest());
+    pushTx(c, r, ring, wn, 1000, 1000 * (DwReplay::kMaxTries + 1));
+    TEST_ASSERT_EQUAL_UINT(0, wn.n);
+    TEST_ASSERT_EQUAL_UINT(3, r.replays());
+}
+
+void test_dw_chunk_refill_and_top_up()
+{
+    uint8_t cb[8];
+    DwChunk c;
+    c.attach(cb, sizeof cb);
+    TxRing ring;
+    const uint8_t b[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    auto pop = [&](uint8_t* p, size_t m) { return ring.pop(p, m); };
+    TEST_ASSERT_TRUE(c.done());
+    TEST_ASSERT_EQUAL_UINT(0, c.refill(pop));
+    ring.write(b, 12);
+    TEST_ASSERT_EQUAL_UINT(8, c.refill(pop));
+    TEST_ASSERT_EQUAL_UINT(8, c.refill(pop));       // not done: kept as it is
+    c.sent(6);
+    TEST_ASSERT_EQUAL_UINT(2, c.restLen());
+    c.topUp(pop);                                    // the rest to the front, the room filled
+    TEST_ASSERT_EQUAL_UINT(6, c.restLen());
+    TEST_ASSERT_EQUAL_MEMORY(b + 6, c.rest(), 6);
+    c.discard(2);                                    // a skipped copy's rest, off the front
+    TEST_ASSERT_EQUAL_UINT(4, c.restLen());
+    TEST_ASSERT_EQUAL_MEMORY(b + 8, c.rest(), 4);
+    c.discard(0);
+    TEST_ASSERT_EQUAL_UINT(4, c.restLen());
+    c.discard(9);                                    // never past the end
+    TEST_ASSERT_TRUE(c.done());
+    c.refill(pop);
+    c.drop();
+    TEST_ASSERT_TRUE(c.done());
+    TEST_ASSERT_EQUAL_UINT(0, c.restLen());
+}
+
 void test_wifi_panel_shows_the_drivewire_line()
 {
     MenuModel m;
@@ -3517,15 +4341,26 @@ void test_wifi_panel_shows_the_drivewire_line()
     WifiPanel q = p;
     snprintf(q.dw, sizeof q.dw, "Failed (113)");
     TEST_ASSERT_TRUE(m.setWifiPanel(q));
-    // A 63-character line ends inside the panel; the note goes under it.
+    // A 63-character line is cut with a ~ and ends inside the panel; the note goes under it.
     memset(q.dw, 'x', 63);
     q.dw[63] = 0;
     m.setWifiPanel(q);
     m.setWifiNote("Not saved: cannot write the card");
     renderChanges(m);
-    const Text* longest = find(q.dw);
+    const Text* longest = find("xxxx");
     TEST_ASSERT_NOT_NULL(longest);
-    TEST_ASSERT_TRUE(longest->x + 63 * 6 <= SVW_LIST_X + SVW_LIST_W - 1);
+    TEST_ASSERT_TRUE(longest->s.size() < 63);
+    TEST_ASSERT_EQUAL_CHAR('~', longest->s.back());
+    TEST_ASSERT_TRUE(longest->x + g_canvas.textWidth(longest->s.c_str()) <= SVW_LIST_X + SVW_LIST_W - 8);
+    // A 32-character SSID ends inside the panel too (cut with a ~ only if it is wider).
+    WifiPanel r = q;
+    snprintf(r.ssid, sizeof r.ssid, "%s", std::string(32, 'S').c_str());
+    m.setWifiPanel(r);
+    renderChanges(m);
+    const Text* ssid = find("SSSS");
+    TEST_ASSERT_NOT_NULL(ssid);
+    TEST_ASSERT_TRUE(ssid->s.size() == 32 || ssid->s.back() == '~');
+    TEST_ASSERT_TRUE(ssid->x + g_canvas.textWidth(ssid->s.c_str()) <= SVW_LIST_X + SVW_LIST_W - 8);
     const Text* note = find("Not saved: cannot write the card");
     TEST_ASSERT_TRUE(note->y >= longest->y + 9);
     TEST_ASSERT_TRUE(note->y + 8 <= WIFI_PANEL_Y + WIFI_PANEL_H);
@@ -3731,7 +4566,8 @@ void test_netcfg_dw_serialize()
     strcpy(dw.host, "192.168.8.137");
     dw.port = 6800;
     dw.romTimeout = true;
-    TEST_ASSERT_TRUE(netCfgSerializeDw(true, dw, old, out, sizeof out));
+    // All four (/api/bus).
+    TEST_ASSERT_TRUE(netCfgSerializeDw(kDwFieldAll, true, dw, old, out, sizeof out));
     TEST_ASSERT_EQUAL_STRING("network=on\nssid=Net\ndebug=on\ndrivewire=on\ndw_host=192.168.8.137\ndw_port=6800\ndw_rom=timeout\n", out);
     NetDw back;
     TEST_ASSERT_TRUE(netCfgDw(out, &back) == DwCfg::Ok);
@@ -3742,28 +4578,90 @@ void test_netcfg_dw_serialize()
     TEST_ASSERT_TRUE(netCfgParse(out));
     // Idempotent.
     char again[sizeof out];
-    TEST_ASSERT_TRUE(netCfgSerializeDw(true, back, out, again, sizeof again));
+    TEST_ASSERT_TRUE(netCfgSerializeDw(kDwFieldAll, true, back, out, again, sizeof again));
     TEST_ASSERT_EQUAL_STRING(out, again);
-    // Off keeps the host (and the rest) for the next time.
-    TEST_ASSERT_TRUE(netCfgSerializeDw(false, back, out, again, sizeof again));
-    TEST_ASSERT_TRUE(strstr(again, "drivewire=off\n") != nullptr);
+    // Off alone: the host and the rest stay as they were, for the next time.
+    TEST_ASSERT_TRUE(netCfgSerializeDw(kDwFieldOn, false, back, out, again, sizeof again));
+    TEST_ASSERT_EQUAL_STRING("network=on\nssid=Net\ndebug=on\ndw_host=192.168.8.137\ndw_port=6800\ndw_rom=timeout\ndrivewire=off\n", again);
     TEST_ASSERT_TRUE(netCfgDw(again, &back) == DwCfg::Off);
-    TEST_ASSERT_TRUE(strstr(again, "dw_host=192.168.8.137\n") != nullptr);
-    TEST_ASSERT_TRUE(strstr(again, "dw_port=6800\n") != nullptr);
-    // No host: no dw_host line; the standard ROM.
+    // No host, all four: no dw_host line; the standard ROM.
     memset(&dw, 0, sizeof dw);
     dw.port = kDwDefaultPort;
-    TEST_ASSERT_TRUE(netCfgSerializeDw(true, dw, nullptr, out, sizeof out));
+    TEST_ASSERT_TRUE(netCfgSerializeDw(kDwFieldAll, true, dw, nullptr, out, sizeof out));
     TEST_ASSERT_EQUAL_STRING("drivewire=on\ndw_port=65504\ndw_rom=standard\n", out);
     TEST_ASSERT_TRUE(netCfgDw(out, &back) == DwCfg::NoHost);
     // Values that would not read back, and a too small buffer.
     strcpy(dw.host, "bad host");
-    TEST_ASSERT_FALSE(netCfgSerializeDw(true, dw, nullptr, out, sizeof out));
+    TEST_ASSERT_FALSE(netCfgSerializeDw(kDwFieldAll, true, dw, nullptr, out, sizeof out));
+    TEST_ASSERT_FALSE(netCfgSerializeDw(kDwFieldHost, true, dw, nullptr, out, sizeof out));
     strcpy(dw.host, "h");
     dw.port = 0;
-    TEST_ASSERT_FALSE(netCfgSerializeDw(true, dw, nullptr, out, sizeof out));
+    TEST_ASSERT_FALSE(netCfgSerializeDw(kDwFieldAll, true, dw, nullptr, out, sizeof out));
+    TEST_ASSERT_FALSE(netCfgSerializeDw(kDwFieldPort, true, dw, nullptr, out, sizeof out));
     dw.port = 1;
-    TEST_ASSERT_FALSE(netCfgSerializeDw(true, dw, nullptr, out, 10));
+    TEST_ASSERT_FALSE(netCfgSerializeDw(kDwFieldAll, true, dw, nullptr, out, 10));
+}
+
+// Task 50: a save from the DriveWire screen writes the one key the user changed; the other
+// DriveWire lines keep their text, bad or not.
+void test_netcfg_dw_serialize_writes_only_the_field_changed()
+{
+    char out[kNetCfgMax + kNetCfgDwSlack];
+    const char* old = "network=on\ndrivewire=on\ndw_host=my pc\ndw_port=0\ndw_rom=timeout\n";
+    NetDw dw;
+    memset(&dw, 0, sizeof dw);
+    strcpy(dw.host, "ignored");     // not written: the field is not in the mask
+    dw.port = 6800;
+    TEST_ASSERT_TRUE(netCfgSerializeDw(kDwFieldPort, true, dw, old, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("network=on\ndrivewire=on\ndw_host=my pc\ndw_rom=timeout\ndw_port=6800\n", out);
+    // The toggle keeps both bad lines as they are (the base's host and port are not used).
+    strcpy(dw.host, "bad host");
+    dw.port = 0;
+    TEST_ASSERT_TRUE(netCfgSerializeDw(kDwFieldOn, false, dw, old, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("network=on\ndw_host=my pc\ndw_port=0\ndw_rom=timeout\ndrivewire=off\n", out);
+    // A host: the bad port stays.
+    strcpy(dw.host, "pc.lan");
+    TEST_ASSERT_TRUE(netCfgSerializeDw(kDwFieldHost, true, dw, old, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("network=on\ndrivewire=on\ndw_port=0\ndw_rom=timeout\ndw_host=pc.lan\n", out);
+    NetDwFile f;
+    netCfgDwFile(out, &f);
+    TEST_ASSERT_EQUAL_STRING("pc.lan", f.dw.host);
+    TEST_ASSERT_EQUAL_STRING("", f.badHost);
+    TEST_ASSERT_EQUAL_STRING("0", f.badPort);
+    // An empty host: the line goes, nothing in its place.
+    dw.host[0] = 0;
+    TEST_ASSERT_TRUE(netCfgSerializeDw(kDwFieldHost, true, dw, old, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("network=on\ndrivewire=on\ndw_port=0\ndw_rom=timeout\n", out);
+}
+
+// Task 50: a bad dw_host= or dw_port= kept as its first 12 bytes, and netCfgDwCfg giving
+// netCfgDw's verdict on the same text.
+void test_netcfg_dw_file_keeps_bad_values()
+{
+    NetDwFile f;
+    netCfgDwFile("drivewire=on\ndw_host=a host with spaces in it\ndw_port=70000\n", &f);
+    TEST_ASSERT_EQUAL_STRING("", f.dw.host);
+    TEST_ASSERT_EQUAL_STRING("a host with ", f.badHost);
+    TEST_ASSERT_EQUAL_STRING("70000", f.badPort);
+    TEST_ASSERT_EQUAL_UINT(65504, f.dw.port);
+    netCfgDwFile(("drivewire=on\ndw_host=" + std::string(64, 'h') + "\ndw_port=6800\n").c_str(), &f);
+    TEST_ASSERT_EQUAL_STRING("hhhhhhhhhhhh", f.badHost);     // too long: bad too
+    TEST_ASSERT_EQUAL_STRING("", f.badPort);
+    netCfgDwFile("drivewire=on\ndw_host=pc\ndw_port=\n", &f);  // empty: the default, not bad
+    TEST_ASSERT_EQUAL_STRING("", f.badPort);
+    TEST_ASSERT_EQUAL_UINT(65504, f.dw.port);
+    const char* const texts[] = {
+        nullptr, "", "drivewire=off\ndw_host=my pc\n", "drivewire=on\n", "drivewire=on\ndw_host=\n",
+        "drivewire=on\ndw_host=my pc\n", "drivewire=on\ndw_host=my pc\ndw_port=0\n", "drivewire=on\ndw_host=pc\ndw_port=0\n",
+        "drivewire=on\ndw_host=pc\ndw_port=6800\n", "drivewire=on\ndw_port=abc\n", "drivewire=on\ndw_host=pc\ndw_host=my pc\n",
+    };
+    for (const char* t : texts) {
+        NetDw d;
+        netCfgDwFile(t, &f);
+        TEST_ASSERT_TRUE_MESSAGE(netCfgDwCfg(f) == netCfgDw(t, &d), t ? t : "(null)");
+        if (netCfgDwCfg(f) == DwCfg::Ok) TEST_ASSERT_EQUAL_STRING(d.host, f.dw.host);
+        TEST_ASSERT_EQUAL_UINT(d.port, f.dw.port);
+    }
 }
 
 void test_menu_route_text_entry_and_the_key_mapper()
@@ -3949,19 +4847,24 @@ static void toDwRow(MenuModel& m, DwRow r)
 
 void test_netcfg_dw_saved_keeps_the_host_when_off()
 {
-    NetDw d;
-    TEST_ASSERT_FALSE(netCfgDwSaved(nullptr, &d));
-    TEST_ASSERT_EQUAL_STRING("", d.host);
-    TEST_ASSERT_EQUAL_UINT(65504, d.port);
-    TEST_ASSERT_FALSE(netCfgDwSaved("drivewire=off\ndw_host=pc.lan\ndw_port=6800\ndw_rom=timeout\n", &d));
-    TEST_ASSERT_EQUAL_STRING("pc.lan", d.host);
-    TEST_ASSERT_EQUAL_UINT(6800, d.port);
-    TEST_ASSERT_TRUE(d.romTimeout);
-    TEST_ASSERT_TRUE(netCfgDwSaved("drivewire=on\n", &d));
-    TEST_ASSERT_EQUAL_STRING("", d.host);
-    // A bad host is not shown as saved.
-    TEST_ASSERT_TRUE(netCfgDwSaved("drivewire=on\ndw_host=my pc\n", &d));
-    TEST_ASSERT_EQUAL_STRING("", d.host);
+    NetDwFile f;
+    netCfgDwFile(nullptr, &f);
+    TEST_ASSERT_FALSE(f.on);
+    TEST_ASSERT_EQUAL_STRING("", f.dw.host);
+    TEST_ASSERT_EQUAL_UINT(65504, f.dw.port);
+    netCfgDwFile("drivewire=off\ndw_host=pc.lan\ndw_port=6800\ndw_rom=timeout\n", &f);
+    TEST_ASSERT_FALSE(f.on);
+    TEST_ASSERT_EQUAL_STRING("pc.lan", f.dw.host);
+    TEST_ASSERT_EQUAL_UINT(6800, f.dw.port);
+    TEST_ASSERT_TRUE(f.dw.romTimeout);
+    netCfgDwFile("drivewire=on\n", &f);
+    TEST_ASSERT_TRUE(f.on);
+    TEST_ASSERT_EQUAL_STRING("", f.dw.host);
+    // A bad host is not shown as saved, but as bad.
+    netCfgDwFile("drivewire=on\ndw_host=my pc\n", &f);
+    TEST_ASSERT_TRUE(f.on);
+    TEST_ASSERT_EQUAL_STRING("", f.dw.host);
+    TEST_ASSERT_EQUAL_STRING("my pc", f.badHost);
     // The screen's checks are the file's.
     TEST_ASSERT_TRUE(netCfgDwHostOk(""));
     TEST_ASSERT_TRUE(netCfgDwHostOk("192.168.8.137"));
@@ -4177,6 +5080,98 @@ void test_dw_port_entry_digits_only_and_range()
     TEST_ASSERT_TRUE(m.dwEditing() == DwEdit::None);
 }
 
+// Task 50: the restart mark compares both sides through the same check: a file bad at boot
+// and still bad is no restart; fixing it is.
+void test_dw_restart_mark_with_a_bad_file()
+{
+    MenuModel m;
+    NetDwFile boot, saved;
+    // drivewire=on, a good host, a bad port: no mark at boot.
+    netCfgDwFile("drivewire=on\ndw_host=pc\ndw_port=0\n", &boot);
+    m.setDwRunning(boot);
+    m.setDwSaved(boot);
+    TEST_ASSERT_FALSE(m.dwNeedsRestart());
+    // Still bad after a toggle there and back (the file's bad line kept): no mark.
+    netCfgDwFile("dw_host=pc\ndw_port=0\ndrivewire=on\n", &saved);
+    m.setDwSaved(saved);
+    TEST_ASSERT_FALSE(m.dwNeedsRestart());
+    // The port fixed: DriveWire would now run.
+    netCfgDwFile("drivewire=on\ndw_host=pc\ndw_port=6800\n", &saved);
+    m.setDwSaved(saved);
+    TEST_ASSERT_TRUE(m.dwNeedsRestart());
+    // A bad host at boot, still bad (another port does not matter): no mark.
+    netCfgDwFile("drivewire=on\ndw_host=my pc\n", &boot);
+    m.setDwRunning(boot);
+    netCfgDwFile("drivewire=on\ndw_host=my pc\ndw_port=6800\n", &saved);
+    m.setDwSaved(saved);
+    TEST_ASSERT_FALSE(m.dwNeedsRestart());
+    // Fixed through the screen's own save: the mark.
+    m.setNetwork(true, true);
+    openNetworkRow(m, NetworkRow::DriveWire);
+    m.key(MenuKey::Enter, true);
+    toDwRow(m, DwRow::Server);
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_EQUAL_STRING("", m.wifiText());         // a bad host is not offered back
+    type(m, "pc");
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::DwSave);
+    TEST_ASSERT_EQUAL_UINT8(kDwFieldHost, m.dwPendingFields());
+    m.dwSaveResult(true);
+    TEST_ASSERT_TRUE(m.dwNeedsRestart());
+    // The ROM mode differs (only /api/bus writes dw_rom): the two files run differently.
+    NetDwFile std_, tmo;
+    netCfgDwFile("drivewire=on\ndw_host=pc\ndw_port=6800\ndw_rom=standard\n", &std_);
+    netCfgDwFile("drivewire=on\ndw_host=pc\ndw_port=6800\ndw_rom=timeout\n", &tmo);
+    TEST_ASSERT_FALSE(netCfgDwSameRun(std_, tmo));
+    TEST_ASSERT_FALSE(netCfgDwSameRun(tmo, std_));
+    TEST_ASSERT_TRUE(netCfgDwSameRun(tmo, tmo));
+    m.setDwRunning(std_);
+    m.setDwSaved(tmo);
+    TEST_ASSERT_TRUE(m.dwNeedsRestart());
+}
+
+// Task 50: a bad saved host or port shows as "bad: <first 12 chars>", and a save of another
+// field keeps it.
+void test_dw_rows_show_bad_saved_values()
+{
+    MenuModel m;
+    m.setNetwork(true, true);
+    NetDwFile f;
+    netCfgDwFile("drivewire=on\ndw_host=a host with spaces\ndw_port=70000\n", &f);
+    m.setDwSaved(f);
+    m.setDwRunning(f);
+    openNetworkRow(m, NetworkRow::DriveWire);
+    TEST_ASSERT_EQUAL_STRING("On (bad host)", rowValue(m, int(NetworkRow::DriveWire), "DriveWire").c_str());
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::DriveWire);
+    render(m);
+    TEST_ASSERT_TRUE(shown("bad: a host with "));
+    TEST_ASSERT_TRUE(shown("bad: 70000"));
+    // Each save says which field: the toggle On, the port Port.
+    toDwRow(m, DwRow::Enable);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::DwToggle);
+    TEST_ASSERT_EQUAL_UINT8(kDwFieldOn, m.dwPendingFields());
+    m.dwSaveResult(true);
+    render(m);
+    TEST_ASSERT_TRUE(shown("bad: a host with "));
+    TEST_ASSERT_TRUE(shown("bad: 70000"));
+    toDwRow(m, DwRow::Port);
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_EQUAL_STRING("", m.wifiText());         // a bad port is not offered back
+    type(m, "6800");
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::DwSave);
+    TEST_ASSERT_EQUAL_UINT8(kDwFieldPort, m.dwPendingFields());
+    m.dwSaveResult(true);
+    render(m);
+    TEST_ASSERT_TRUE(shown("bad: a host with "));
+    TEST_ASSERT_TRUE(shown("6800"));
+    TEST_ASSERT_FALSE(shown("bad: 70000"));
+    // A bad port with a good host: the Network row says so.
+    netCfgDwFile("drivewire=on\ndw_host=pc\ndw_port=x\n", &f);
+    m.setDwSaved(f);
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_EQUAL_STRING("On (bad port)", rowValue(m, int(NetworkRow::DriveWire), "DriveWire").c_str());
+}
+
 void test_dw_restart_to_apply_only_when_saved_differs()
 {
     MenuModel m;
@@ -4357,6 +5352,8 @@ int main(int, char**)
     RUN_TEST(test_setup_has_four_rows_in_order);
     RUN_TEST(test_keyboard_and_network_screens_open_and_esc_back);
     RUN_TEST(test_keyboard_and_network_rows_show_a_summary);
+    RUN_TEST(test_setup_network_summary_shows_what_runs);
+    RUN_TEST(test_setup_network_summary_widest_fits_the_row);
     RUN_TEST(test_setup_debug_row);
     RUN_TEST(test_language_cycles_both_ways_and_wraps);
     RUN_TEST(test_language_in_positional_mode_says_so);
@@ -4419,9 +5416,29 @@ int main(int, char**)
     RUN_TEST(test_network_cfg_saves_keep_the_drivewire_keys);
     RUN_TEST(test_dw_link_states_and_texts);
     RUN_TEST(test_dw_link_backoff);
+    RUN_TEST(test_dw_link_server_lost);
     RUN_TEST(test_dw_state_names);
     RUN_TEST(test_dw_pacer_idle_and_active);
     RUN_TEST(test_dw_resync_quiet_period);
+    RUN_TEST(test_dw_replay_request_lengths);
+    RUN_TEST(test_dw_replay_after_drop);
+    RUN_TEST(test_dw_replay_whole_writes_and_rereads);
+    RUN_TEST(test_dw_replay_skips_what_is_not_one_whole_request);
+    RUN_TEST(test_dw_replay_start_of_a_request_whose_rest_is_queued);
+    RUN_TEST(test_dw_replay_not_with_the_timeout_rom);
+    RUN_TEST(test_dw_replay_too_old_is_dropped);
+    RUN_TEST(test_dw_local_port_fallback);
+    RUN_TEST(test_dw_local_port_open_order);
+    RUN_TEST(test_dw_port_return_rule);
+    RUN_TEST(test_dw_port_return_waits_for_quiet_and_running);
+    RUN_TEST(test_dw_replay_start_skipped_after_its_tries);
+    RUN_TEST(test_dw_replay_cleared_by_a_reply_or_a_reset);
+    RUN_TEST(test_dw_replay_overflow_keeps_nothing);
+    RUN_TEST(test_dw_replay_without_a_buffer_keeps_nothing);
+    RUN_TEST(test_dw_replay_and_the_chunk_send_each_byte_once);
+    RUN_TEST(test_dw_replay_nothing_queued_past_the_request);
+    RUN_TEST(test_dw_replay_skip_sends_no_fragment_and_no_duplicate);
+    RUN_TEST(test_dw_chunk_refill_and_top_up);
     RUN_TEST(test_wifi_link_states_and_texts);
     RUN_TEST(test_wifi_link_backoff);
     RUN_TEST(test_wifi_link_heap_report_once_10_s_after_the_first_ip);
@@ -4443,6 +5460,8 @@ int main(int, char**)
     RUN_TEST(test_network_cfg_wifi_file_round_trip);
     RUN_TEST(test_netcfg_debug);
     RUN_TEST(test_netcfg_dw_serialize);
+    RUN_TEST(test_netcfg_dw_serialize_writes_only_the_field_changed);
+    RUN_TEST(test_netcfg_dw_file_keeps_bad_values);
     RUN_TEST(test_menu_route_text_entry_and_the_key_mapper);
     RUN_TEST(test_wifi_link_stop_and_its_leave_event);
     RUN_TEST(test_wifi_link_leave_event_expires);
@@ -4453,6 +5472,8 @@ int main(int, char**)
     RUN_TEST(test_dw_server_entry_accept_cancel_reject);
     RUN_TEST(test_dw_port_entry_digits_only_and_range);
     RUN_TEST(test_dw_restart_to_apply_only_when_saved_differs);
+    RUN_TEST(test_dw_restart_mark_with_a_bad_file);
+    RUN_TEST(test_dw_rows_show_bad_saved_values);
     RUN_TEST(test_dw_restart_now_asks_first);
     RUN_TEST(test_every_dw_view_paints_inside_the_box);
     return UNITY_END();

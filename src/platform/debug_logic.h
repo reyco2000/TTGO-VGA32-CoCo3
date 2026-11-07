@@ -578,6 +578,7 @@ inline const char* dbgNetKind(emu::DwNetEv k)
     case emu::DwNetEv::Send: return "send";
     case emu::DwNetEv::Connect: return "conn";
     case emu::DwNetEv::Close: return "close";
+    case emu::DwNetEv::Replay: return "replay";
     }
     return "?";
 }
@@ -586,7 +587,7 @@ inline int dbgNetEventJson(char* out, size_t cap, const emu::DwNetEvent& e)
 {
     char hex[2 * sizeof e.data + 1];
     size_t m = 0;
-    if (e.kind == emu::DwNetEv::Recv || e.kind == emu::DwNetEv::Send) m = e.len < sizeof e.data ? e.len : sizeof e.data;
+    if (e.kind == emu::DwNetEv::Recv || e.kind == emu::DwNetEv::Send || e.kind == emu::DwNetEv::Replay) m = e.len < sizeof e.data ? e.len : sizeof e.data;
     static const char kHex[] = "0123456789abcdef";
     for (size_t i = 0; i < m; i++) {
         hex[2 * i] = kHex[e.data[i] >> 4];
@@ -714,6 +715,20 @@ constexpr uint16_t kVkF11 = 169;   // VK_F11
 constexpr uint16_t kVkF12 = 170;   // VK_F12
 
 struct DbgKey { uint16_t vk; bool shift; };
+
+// /api/key's queue to inputTask (input_ps2.cpp): this many keys at most. A key sent to a full
+// queue is refused with 503, never dropped.
+constexpr int kDbgInjectDepth = 8;
+// While the API holds the pause and the menu is shut, the CoCo's keyboard scan does not run,
+// so a key pressed and let go then would be lost: such a key, the next out of the queue,
+// waits (and one already down stays down) until the machine runs again. The firmware's own keys,
+// F3 (the menu), F11 (perf overlay) and F12 (reset), go at once, and so does every key while
+// the menu is open (the menu reads it).
+inline bool dbgInjectWaits(uint16_t vk, bool apiPaused, bool menuOpen)
+{
+    if (!apiPaused || menuOpen) return false;
+    return vk != kVkF3 && vk != kVkF11 && vk != kVkF12;
+}
 
 // USB HID keyboard usage (0x04..0x63) to the FabGL key. False for a usage not in the table.
 // The US layout without shift: shifted symbols are sent as shift plus the key by the caller.

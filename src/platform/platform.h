@@ -162,14 +162,16 @@ void diskUnmount(int drive);    // flush + close
 // and a read-only one answers its writes with $05. Not kept across a power cycle.
 bool vhdMount(int unit, const char* path, char* errMsg, size_t errLen);
 void vhdUnmount(int unit);      // flush + close
-// Writes are flushed within 500 ms of the first one since the last flush.
-void diskFlushAll();
+constexpr uint32_t kDiskWaitForever = UINT32_MAX;
+// Writes are flushed within 500 ms of the first one since the last flush. A mount, unmount
+// or flush in progress is waited for, up to waitMs (forever by default): false, and nothing
+// sent to the disk task, if it is still going then.
+bool diskFlushAll(uint32_t waitMs = kDiskWaitForever);
 // What a drive holds now, for the debug API and the menu: Empty, or Mounted with its path on
 // the volume (as diskMount takes it), size in bytes, read-only, and written but not yet
 // flushed. Any core 0 task but diskTask. A mount, unmount or flush in progress is waited
 // for, up to waitMs (forever by default): Busy, and nothing filled in, if it is still going.
 enum class DiskQuery : uint8_t { Empty, Mounted, Busy };
-constexpr uint32_t kDiskWaitForever = UINT32_MAX;
 DiskQuery diskInfo(int drive, char* path, size_t pathLen, uint32_t* bytes, bool* readOnly, bool* dirty,
                    uint32_t waitMs = kDiskWaitForever);
 DiskQuery vhdInfo(int unit, char* path, size_t pathLen, uint32_t* bytes, bool* readOnly, bool* dirty,
@@ -229,16 +231,17 @@ const char* networkSavedSsid();
 // The Debug Server row's save: debug= replaced, every other line kept; false on any failure,
 // and then the saved value stays as it was. From inputTask, blocking it on the card.
 bool networkConfigSaveDebug(bool on);
-// The debug API's DriveWire save: drivewire=, dw_host=, dw_port=, dw_rom= replaced
-// (netCfgSerializeDw), every other line kept, for the next boot. False on any failure, with
-// why a short reason; the file is then as it was. From a core 0 task, blocking it on the card.
-bool networkConfigSaveDw(bool on, const NetDw& dw, char* why, size_t whyLen);
-// DriveWire as network.cfg has it now (netCfgDwSaved, as of the boot's load and the DriveWire
-// saves since): true for drivewire=on, and *dw the host ("" for none), port and ROM variant.
-// Setup's DriveWire screen shows it and saves from it. Takes the file's lock: inputTask.
-bool networkDwSaved(NetDw* dw);
-// drivewire= as this boot read it (with dwConfig(), what this boot runs).
-bool networkDwBootOn();
+// The DriveWire save: the keys in fields (kDwFieldOn...: Setup's DriveWire screen the one the
+// user changed, /api/bus all four) replaced (netCfgSerializeDw), every other line kept, the
+// other DriveWire lines too, bad or not, for the next boot. False on any failure, with why a
+// short reason; the file is then as it was. From a core 0 task, blocking it on the card.
+bool networkConfigSaveDw(uint8_t fields, bool on, const NetDw& dw, char* why, size_t whyLen);
+// DriveWire as network.cfg has it now (netCfgDwFile, as of the boot's load and the DriveWire
+// saves since). Setup's DriveWire screen shows it and saves from it. Takes the file's lock:
+// inputTask.
+void networkDwSaved(NetDwFile* dw);
+// The same as this boot read it: what this boot runs (dwConfig() is its netCfgDw side).
+const NetDwFile& networkDwBoot();
 bool networkDebugSaved();       // debug= as of the boot's load and the saves since
 bool networkRunning();          // the layout this boot has
 bool networkSaved();            // what the next boot will read
@@ -300,11 +303,17 @@ struct DwStats {
     uint32_t txDropped, underruns;          // Becker: a full tx ring, a data read with nothing there
     uint32_t connects, maxReplyMs;          // connections made; longest server bytes -> all read by the CoCo
     uint32_t resyncs, resyncDiscarded;      // CoCo resets on the connection; old-reply bytes thrown away
+    uint32_t lost;                          // connections lwIP aborted: the server vanished (keepalive)
+    uint32_t replays, replayOverflows;      // unanswered requests sent again on a new connection; copies past 512 B (Task 52)
+    uint32_t replaySkipped;                 // copies not sent again: not one whole disk request, too old, too many tries, timeout ROM
+    uint32_t portFallbacks;                 // tries from an ephemeral port, the fixed local port busy (Task 53)
+    uint32_t portReturns;                   // links closed at an idle moment to go back to the fixed port (Task 53b)
 };
 void dwStats(DwStats* out);
 // Before a deliberate restart (Setup's DriveWire screen, Restart now; /api/bus): the connection is closed with a
 // FIN, and the task then stays stopped. Waits up to timeoutMs; false if it did not finish.
-// A power cycle sends no FIN: single-connection servers then need a restart (README).
+// A power cycle sends no FIN; the fixed local port (DwLocalPort, dw_logic.h) then clears the
+// server's dead connection on the next connect (README).
 bool dwShutdown(uint32_t timeoutMs);
 // What network.cfg had at boot, for Setup's DriveWire screen's "Restart to apply": host ("" if none or not Ok),
 // port and the ROM variant (dw_rom=timeout).

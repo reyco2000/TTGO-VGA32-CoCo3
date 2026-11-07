@@ -25,7 +25,8 @@
 // which). Any other line is not this file's business: it is skipped on reading and kept on
 // writing. The Network row writes network= only, keeping the ssid= and password= lines; the
 // WiFi screen writes ssid= and password= only (netCfgSerializeWifi), keeping the rest; the
-// DriveWire screen and /api/bus the four DriveWire keys (netCfgSerializeDw).
+// DriveWire screen the one DriveWire key the user changed, and /api/bus all four
+// (netCfgSerializeDw).
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -287,8 +288,10 @@ inline bool portValue(const char* v, size_t n, uint16_t* out)
 
 // The DriveWire lines of text, as they are: drivewire= (the last known value), the last
 // dw_host= (not checked), and into *out the port (the default unless dw_port= is good) and
-// the ROM variant. *portOk is false for a dw_port= that is there, not empty, and not good.
-inline bool dwKeys(const char* text, NetDw* out, const char** host, size_t* hostLen, bool* portOk)
+// the ROM variant. *portOk is false for a dw_port= that is there, not empty, and not good;
+// *portText and *portLen (when given) are the last dw_port='s value, null and 0 for none.
+inline bool dwKeys(const char* text, NetDw* out, const char** host, size_t* hostLen, bool* portOk,
+                   const char** portText = nullptr, size_t* portTextLen = nullptr)
 {
     memset(out, 0, sizeof *out);
     out->port = kDwDefaultPort;
@@ -319,6 +322,8 @@ inline bool dwKeys(const char* text, NetDw* out, const char** host, size_t* host
     }
     *portOk = true;
     if (port && portLen > 0) *portOk = portValue(port, portLen, &out->port);
+    if (portText) *portText = port;
+    if (portTextLen) *portTextLen = portLen;
     return on;
 }
 
@@ -344,18 +349,49 @@ inline DwCfg netCfgDw(const char* text, NetDw* out)
 }
 
 // The DriveWire keys as the file holds them, drivewire on or off: what Setup's DriveWire
-// screen shows as saved, and the base of its saves. True for drivewire=on; *out gets the
-// host when it is a good one ("" otherwise: none, or one netCfgDw would refuse), and the
-// port and ROM variant as netCfgDw gives them.
-inline bool netCfgDwSaved(const char* text, NetDw* out)
+// screen shows as saved (netCfgDwFile), and, from the boot's text, what this boot runs.
+// A bad dw_host= or dw_port= (one netCfgDw refuses) is kept as its first kDwBadShown bytes,
+// for the screen to show it as such.
+constexpr size_t kDwBadShown = 12;
+struct NetDwFile {
+    bool on;                        // drivewire=on
+    NetDw dw;                       // a good host or "" (none, or a bad one), the port (the
+                                    // default unless dw_port= is good), the ROM variant
+    char badHost[kDwBadShown + 1];  // a bad dw_host='s first bytes; "" when good or none
+    char badPort[kDwBadShown + 1];  // the same for dw_port=
+};
+
+inline void netCfgDwFile(const char* text, NetDwFile* out)
 {
     using namespace netcfg_detail;
-    const char* host;
-    size_t hostLen;
+    memset(out, 0, sizeof *out);
+    const char *host, *port;
+    size_t hostLen, portLen;
     bool portOk;
-    const bool on = dwKeys(text, out, &host, &hostLen, &portOk);
-    if (host && hostOk(host, hostLen)) memcpy(out->host, host, hostLen);
-    return on;
+    out->on = dwKeys(text, &out->dw, &host, &hostLen, &portOk, &port, &portLen);
+    if (host && hostOk(host, hostLen)) memcpy(out->dw.host, host, hostLen);
+    else if (host && hostLen > 0) memcpy(out->badHost, host, hostLen < kDwBadShown ? hostLen : kDwBadShown);
+    if (!portOk) memcpy(out->badPort, port, portLen < kDwBadShown ? portLen : kDwBadShown);
+}
+
+// netCfgDw's verdict on the text f came from (netCfgDw(text) == netCfgDwCfg(netCfgDwFile(text))).
+inline DwCfg netCfgDwCfg(const NetDwFile& f)
+{
+    if (!f.on) return DwCfg::Off;
+    if (f.badHost[0]) return DwCfg::BadHost;
+    if (!f.dw.host[0]) return DwCfg::NoHost;
+    if (f.badPort[0]) return DwCfg::BadPort;
+    return DwCfg::Ok;
+}
+
+// Two files a boot runs the same way: the same netCfgDw verdict, and with Ok the same host,
+// port and ROM. Any other verdict leaves DriveWire off, whatever the rest says.
+inline bool netCfgDwSameRun(const NetDwFile& a, const NetDwFile& b)
+{
+    const DwCfg c = netCfgDwCfg(a);
+    if (c != netCfgDwCfg(b)) return false;
+    return c != DwCfg::Ok || (strcmp(a.dw.host, b.dw.host) == 0 && a.dw.port == b.dw.port &&
+                              a.dw.romTimeout == b.dw.romTimeout);
 }
 
 // The DriveWire screen's checks, the file's own rules: a host of 0 to 63 bytes of letters,
@@ -432,22 +468,43 @@ inline bool netCfgSerializeDebug(bool on, const char* old, char* out, size_t n)
     return w >= 0 && size_t(w) < n - off;
 }
 
-// The same for the DriveWire keys: every line of old but drivewire=, dw_host=, dw_port= and
-// dw_rom=, then drivewire=on or off and, with a host, the other three (so Off keeps the host
-// for the next time). False if out is too small or the host or port would not read back.
-inline bool netCfgSerializeDw(bool on, const NetDw& dw, const char* old, char* out, size_t n)
+// The DriveWire keys a save writes (netCfgSerializeDw): the screen writes the one the user
+// changed, /api/bus all four.
+enum : uint8_t { kDwFieldOn = 1, kDwFieldHost = 2, kDwFieldPort = 4, kDwFieldRom = 8, kDwFieldAll = 15 };
+
+// The same for the DriveWire keys in fields: every line of old but those keys' lines, then
+// for each of them in this order drivewire=on|off, dw_host=<host> (none for an empty host:
+// the line only goes), dw_port=<port>, dw_rom=standard|timeout. The other DriveWire lines
+// stay as the file has them, bad or not. False if out is too small, or a host or port
+// written would not read back.
+inline bool netCfgSerializeDw(uint8_t fields, bool on, const NetDw& dw, const char* old, char* out, size_t n)
 {
     using namespace netcfg_detail;
-    static const char* const keys[] = {"drivewire", "dw_host", "dw_port", "dw_rom", nullptr};
+    const char* keys[5];
+    int k = 0;
+    if (fields & kDwFieldOn) keys[k++] = "drivewire";
+    if (fields & kDwFieldHost) keys[k++] = "dw_host";
+    if (fields & kDwFieldPort) keys[k++] = "dw_port";
+    if (fields & kDwFieldRom) keys[k++] = "dw_rom";
+    keys[k] = nullptr;
     const size_t hl = strnlen(dw.host, kDwHostMax + 1);
-    if (hl > kDwHostMax || dw.port == 0) return false;
-    for (size_t i = 0; i < hl; i++)
-        if (!hostChar(dw.host[i])) return false;
+    if ((fields & kDwFieldHost) && !hostOk(dw.host, hl)) return false;
+    if ((fields & kDwFieldPort) && dw.port == 0) return false;
     size_t off = 0;
-    if (!copyLinesWithout(old, keys, out, n, &off)) return false;
-    const int w = hl ? snprintf(out + off, n - off, "drivewire=%s\ndw_host=%s\ndw_port=%u\ndw_rom=%s\n",
-                                on ? "on" : "off", dw.host, unsigned(dw.port), dw.romTimeout ? "timeout" : "standard")
-                     : snprintf(out + off, n - off, "drivewire=%s\ndw_port=%u\ndw_rom=%s\n", on ? "on" : "off",
-                                unsigned(dw.port), dw.romTimeout ? "timeout" : "standard");
-    return w >= 0 && size_t(w) < n - off;
+    if (!copyLinesWithout(old, keys, out, n, &off) || off >= n) return false;
+    out[off] = 0;
+    char line[16 + kDwHostMax];
+    for (int f = kDwFieldOn; f <= kDwFieldRom; f <<= 1) {
+        if (!(fields & f)) continue;
+        if (f == kDwFieldOn) snprintf(line, sizeof line, "drivewire=%s\n", on ? "on" : "off");
+        else if (f == kDwFieldHost && !hl) continue;
+        else if (f == kDwFieldHost) snprintf(line, sizeof line, "dw_host=%s\n", dw.host);
+        else if (f == kDwFieldPort) snprintf(line, sizeof line, "dw_port=%u\n", unsigned(dw.port));
+        else snprintf(line, sizeof line, "dw_rom=%s\n", dw.romTimeout ? "timeout" : "standard");
+        const size_t l = strlen(line);
+        if (off + l >= n) return false;
+        memcpy(out + off, line, l + 1);
+        off += l;
+    }
+    return true;
 }

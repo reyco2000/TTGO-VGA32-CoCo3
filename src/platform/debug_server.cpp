@@ -763,7 +763,10 @@ esp_err_t hKey(httpd_req_t* req)
     const bool shift = !toggle && a.flag("shift");
     const bool ctrl = !toggle && a.flag("ctrl");
     const bool menuWas = menuActive();
-    if (!inputInjectKey(k.vk, shift || k.shift, ctrl)) return sendErr(req, "503 Service Unavailable", "key queue full");
+    // During an API pause the CoCo's keys wait in the queue (dbgInjectWaits), so it can fill.
+    if (!inputInjectKey(k.vk, shift || k.shift, ctrl))
+        return sendErr(req, "503 Service Unavailable",
+                       pauseHeld(PauseOwner::Api) ? "key queue full (paused: the keys go on resume)" : "key queue full");
     // F3 replies once the menu has opened or shut, so the next key goes where it is meant to.
     if (toggle) {
         const uint32_t t0 = millis();
@@ -872,10 +875,17 @@ void dwCountersJson(DbgJson& j, const DwStats& k)
     // to_coco/from_coco: through $FF41-$FF42, as TTGO's Becker counters.
     j.key("to_coco").u(k.cocoRead).key("from_coco").u(k.cocoWrote);
     j.key("connects").u(k.connects).key("max_reply_ms").u(k.maxReplyMs);
-    // Ours.
+    // Ours. server_lost: connections lwIP aborted, the server gone (not the trace's "lost").
+    j.key("server_lost").u(k.lost);
     j.key("to_server").u(k.toServer).key("from_server").u(k.fromServer);
     j.key("underruns").u(k.underruns).key("tx_dropped").u(k.txDropped);
     j.key("resyncs").u(k.resyncs).key("resync_discarded").u(k.resyncDiscarded);
+    // replays: the unanswered request sent again on a new connection (Task 52).
+    j.key("replays").u(k.replays).key("replay_overflows").u(k.replayOverflows).key("replay_skipped").u(k.replaySkipped);
+    // port_fallbacks: tries from an ephemeral port, the fixed local port busy (Task 53).
+    j.key("port_fallbacks").u(k.portFallbacks);
+    // port_returns: links closed at an idle moment to reconnect from the fixed port (Task 53b).
+    j.key("port_returns").u(k.portReturns);
 }
 
 esp_err_t hGetBus(httpd_req_t* req)
@@ -1034,7 +1044,7 @@ esp_err_t hPostBus(httpd_req_t* req)
     }
     if (mode == 1 && !dw.host[0]) return sendErr(req, HTTPD_400, "External mode needs host");
     char why[48];
-    if (!networkConfigSaveDw(mode == 1, dw, why, sizeof why)) {
+    if (!networkConfigSaveDw(kDwFieldAll, mode == 1, dw, why, sizeof why)) {
         char msg[80];
         snprintf(msg, sizeof msg, "save failed: %s", why);
         return sendErr(req, HTTPD_400, msg);

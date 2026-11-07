@@ -654,6 +654,21 @@ void test_send_guard_error_zero_and_limits()
     TEST_ASSERT_TRUE(e.failed());
 }
 
+// Task 51: /api/key during an API pause. A key for the CoCo waits (its scan does not run);
+// the firmware's own keys and anything while the menu is open go at once.
+void test_inject_waits_while_api_paused()
+{
+    TEST_ASSERT_FALSE(dbgInjectWaits(kVkA, false, false));          // running
+    TEST_ASSERT_TRUE(dbgInjectWaits(kVkA, true, false));            // API pause, menu shut
+    TEST_ASSERT_TRUE(dbgInjectWaits(kVkReturn, true, false));
+    TEST_ASSERT_FALSE(dbgInjectWaits(kVkA, true, true));            // the menu takes it
+    TEST_ASSERT_FALSE(dbgInjectWaits(kVkA, false, true));
+    for (uint16_t vk : {kVkF3, kVkF11, kVkF12}) TEST_ASSERT_FALSE(dbgInjectWaits(vk, true, false));
+    TEST_ASSERT_TRUE(dbgInjectWaits(kVkF1, true, false));           // the CoCo's F1
+    // The queue's depth bounds the wait: a key sent to the full queue is refused (503).
+    TEST_ASSERT_EQUAL_INT(8, kDbgInjectDepth);
+}
+
 // Task 45e: /api/becker's event entries and the chunk framing around them.
 void test_becker_event_json()
 {
@@ -689,6 +704,10 @@ void test_net_event_json()
     e = emu::DwNetEvent{9, 104, DwNetEv::Close, {}};
     dbgNetEventJson(b, sizeof b, e);
     TEST_ASSERT_EQUAL_STRING("[9,\"close\",104,\"\"]", b);
+    // Task 52: the unanswered request sent again on a new connection, with its bytes.
+    e = emu::DwNetEvent{10, 5, DwNetEv::Replay, {0xD2, 0x00, 0x00, 0x00, 0x00}};
+    dbgNetEventJson(b, sizeof b, e);
+    TEST_ASSERT_EQUAL_STRING("[10,\"replay\",5,\"d200000000\"]", b);
     e = emu::DwNetEvent{4294967295u, 65535, DwNetEv::Close, {}};
     TEST_ASSERT_TRUE(dbgNetEventJson(b, sizeof b, e) > 0);
     TEST_ASSERT_TRUE(strlen("[4294967295,\"close\",65535,\"0011223344556677\"]") < kDbgNetEventMax);
@@ -725,6 +744,7 @@ int main()
     RUN_TEST(test_pause_holders);
     RUN_TEST(test_hid_table);
     RUN_TEST(test_trace_ring);
+    RUN_TEST(test_inject_waits_while_api_paused);
     RUN_TEST(test_becker_event_json);
     RUN_TEST(test_net_event_json);
     RUN_TEST(test_chunk_frame);

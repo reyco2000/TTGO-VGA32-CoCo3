@@ -115,29 +115,75 @@ loads `disk11.rom` as usual. The boot's `ROMs loaded:` line names the cartridge 
 The port is always there, the server may not be: with no server connected `$FF41` says
 nothing is waiting and what the CoCo writes is kept and sent when the server connects (as
 real Becker hardware and TTGO-VGA32-COCO, not MAME, whose port with no socket reads `$5A`
-and lets HDB-DOS run on with junk). If the server drops while a request is still going
-out, the request is sent again whole on the next connection; one that had all gone out is
-lost with the connection, and the standard HDB-DOS then waits until a reset. A CoCo reset keeps the connection: what the server still sends for the old
-request is thrown away, and HDB-DOS's next command carries on. The connection is opened
+and lets HDB-DOS run on with junk).
+
+**When the board recovers by itself from a drop** (the server restarted, or was lost, below):
+only with `dw_rom=standard`, only when the request in flight is one whole HDB-DOS disk read or
+write (`OP_READEX`, `OP_WRITE`, or their re-tries; NitrOS-9's disk reads and writes are these
+too), and only when the connection dropped before the server's first reply byte. The request
+is then sent again on the next connection, and HDB-DOS carries on with no CoCo reset
+(`replays=` on the serial counters line, `replays` in the debug API). It is kept until the
+reply starts, so it goes again if that connection drops too, on up to 3 connections and while
+it last went out less than 120 s ago. A write may so reach the server twice, which does no
+harm (the same sector). In every other case (the timeout ROM, a drop after the reply started,
+NitrOS-9 virtual-channel traffic, more bytes queued behind the request than its own, the
+request older than 120 s, more than 512 bytes unanswered) nothing is sent again
+(`replaySkipped=`, `replay_skipped`) and the standard HDB-DOS still needs a CoCo reset. A
+CoCo reset keeps the connection: what the server still sends for the old request is thrown
+away, and HDB-DOS's next command carries on. The connection is opened
 again only if it fails or the server closes it.
 
 **Single-connection servers** (pyDriveWire, FujiNet-PC) serve one connection at a time and
-ignore a new one while they think the old one is still open. A power cycle or a crash of the
-board sends no FIN, so the server keeps waiting on the dead connection and the board's new
-one times out (`Failed (116)`): **restart the server after a power cycle of the board.** A
-restart from the menu closes the connection properly first. The WiFi screen's panel
-has a `DriveWire` line: `Off`, `No host`, `Bad network.cfg`, `Waiting for WiFi`,
-`Connecting host:port`, `Connected host:port`, or `Failed (errno)` (`Failed (DNS)` when the
-name does not resolve), with retries after 1, 2, 4, 8, 16, then every 30 s.
+ignore a new one while they think the old one is still open. A power cycle, a flash or a
+crash of the board sends no FIN, so the server keeps waiting on the dead connection. The
+board therefore always connects from the same local port, 48504: its first SYN after the
+power cycle names the dead connection, the server's TCP answers it with an ACK, the board
+(which has no such connection) answers that with a RST, the server drops the dead connection
+and goes back to accepting, and the board's SYN, sent again at once, connects. So a power
+cycle of the board should need no pyDriveWire restart when the board gets the same IP and
+reconnects from port 48504. The exceptions, which need one restart of the server:
+- the first boot after flashing this over older firmware, which connected from a random port;
+- a different DHCP address for the board (a new IP is a new connection to the server);
+- the minutes after a WiFi drop, until the board is back on 48504 (below).
+
+After the board closes a connection itself (WiFi lost), it keeps that connection's port for
+at least 2 minutes (TCP's TIME_WAIT, longer while a FIN it could not send is retried), so the
+reconnect goes from another port (serial: `dw: local port 48504 not usable`,
+`portFallbacks=`, `port_fallbacks` in the debug API), and the server may still hold the old
+connection. The board then goes back to 48504 by itself: once the port is free on the board,
+at a moment when no request is waiting for a reply and the CoCo has been quiet for 2 s, with the
+machine not paused (it looks at most every 10 s), it closes the connection properly and
+reconnects from 48504 (`dw: local port 48504 free again`, `portReturns=`, `port_returns` in
+the debug API). It needs a quiet CoCo: NitrOS-9 polling DriveWire all the time can keep it off
+the fixed port. Before a power cycle, check that `port_returns` has gone up (or that
+`port_fallbacks` is 0); on an ephemeral port a power cycle can hang the DriveWire boot as before. A restart from the menu closes the
+connection properly first. On the server's PC, `net.ipv4.tcp_rfc1337 = 1` makes a reconnect
+after a pyDriveWire restart take up to about 60 s (the PC's TIME_WAIT on the same port pair);
+the default, 0, does not.
+
+The WiFi screen's panel has a `DriveWire` line: `Off`, `No host`, `Bad network.cfg`, `Waiting for WiFi`,
+`Connecting host:port`, `Connected host:port`, `Server lost`, or `Failed (errno)` (`Failed
+(DNS)` when the name does not resolve), with retries after 1, 2, 4, 8, 16, then every 30 s.
+**A server that vanishes** (powered off, off the network) is noticed by TCP keepalive: about
+11 s after its last packet the line shows `Server lost` once (serial: `dw: Server lost, retry
+in 1 s`), then the usual `Failed (errno)` while the board retries as above (`lost=` on the
+serial counters line, `server_lost` in the debug API). So an outage of the server or its
+network longer than about 11 s drops the session even if the server comes back; a
+one-connection server (pyDriveWire) that still holds the old connection then drops it when the
+board reconnects from its fixed port, as after a power cycle. A disk request in flight is
+sent again when the board reconnects, as above: the server must be back within 120 s of the
+request, or of its last replay.
 
 **Setup > Network > DriveWire** (F3 menu) edits these keys: a panel with the link, the bytes to and
 from the server and `Restart to apply` when the file differs from what this boot runs, then
 the rows **DriveWire** (On / Off), **Server** (the host, or `none`), **Port** and **Restart
 now** (asks Yes / No, then restarts the board). Each change is saved to `network.cfg` at once
-(the toggle at once, host and port on Enter), every other line kept; a bad host or port gives
-the reason on the status line and saves nothing. The new values apply after the restart.
-`dw_rom=` stays file-only. The DriveWire row shows `On`, `Off`, `On (no host)` or
-`On (Network Off)`.
+(the toggle at once, host and port on Enter): only the key changed is written, every other
+line kept as it is, the other DriveWire keys too; a bad host or port typed gives the reason
+on the status line and saves nothing. A bad `dw_host=` or `dw_port=` typed into the file by
+hand shows on its row as `bad: ` and its first 12 characters, until it is replaced there.
+The new values apply after the restart. `dw_rom=` stays file-only. The DriveWire row shows
+`On`, `Off`, `On (no host)`, `On (bad host)`, `On (bad port)` or `On (Network Off)`.
 
 **pyDriveWire over WiFi needs `dw server timeout 5`**: with a shorter timeout it drops the
 status byte after a TCP retransmission (`cmdReadEx timeout getting crc` in its log).
@@ -166,7 +212,8 @@ hard-resets the CoCo with it. Machine's COMPOSITE-RGB Artifact row picks the art
 
 Setup has four rows: Joystick, Keyboard, Perf overlay and Network. Keyboard and Network open
 menus of their own (Esc comes back to their row); Setup's row shows a summary of each
-(`Symbol, English (US)`; `On`, `Off`, or `On` and the IP when connected).
+(`Symbol, English (US)`; for Network what runs: `On 192.168.8.190` when connected,
+`On (connecting)`, `On` or `Off`, then ` (restart)` when the saved setting differs).
 
 - **Setup > Keyboard**: Keyboard Mode (Symbol or Positional), Keyboard Language and Key
   Mapper. Key Mapper shows the CoCo 3 keyboard: Enter on a key binds a PC key to it (Delete

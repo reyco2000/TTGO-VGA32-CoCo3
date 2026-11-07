@@ -19,11 +19,10 @@ namespace {
 // by inputTask's saves only (/api/bus's changes none of them), and read there by the menu.
 bool s_running = false, s_saved = false, s_debug = false;
 char s_savedSsid[kWifiSsidMax + 1];     // the file's ssid=, "" for none or a bad one
-// The DriveWire keys (netCfgDwSaved): as the boot read drivewire=, and as the file has them
-// now. s_dwSaved* change under s_lock, by the DriveWire saves (the menu's and /api/bus's),
-// and are read under it (networkDwSaved).
-bool s_dwBootOn = false, s_dwSavedOn = false;
-NetDw s_dwSaved;
+// The DriveWire keys (netCfgDwFile): as the boot read them (what this boot runs), and as the
+// file has them now. s_dwSaved changes under s_lock, by the DriveWire saves (the menu's and
+// /api/bus's), which parse what they wrote, and is read under it (networkDwSaved).
+NetDwFile s_dwBoot, s_dwSaved;
 
 // Made by load, on sysTask before any other task that saves exists. Static: no heap.
 StaticSemaphore_t s_lockMem;
@@ -68,7 +67,8 @@ bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg, NetDw* dw, DwCfg* dwCfg)
     s_running = s_saved = s_debug = false;
     *cfg = netCfgWifi(nullptr, wifi);
     *dwCfg = netCfgDw(nullptr, dw);
-    s_dwBootOn = s_dwSavedOn = netCfgDwSaved(nullptr, &s_dwSaved);
+    netCfgDwFile(nullptr, &s_dwBoot);
+    s_dwSaved = s_dwBoot;
     if (!sdMount()) {
         Serial.println("network.cfg: no card, network off");
         return false;
@@ -108,7 +108,8 @@ bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg, NetDw* dw, DwCfg* dwCfg)
         }
         *dwCfg = netCfgDw(buf, dw);
         logDw(used, *dwCfg, *dw);
-        s_dwBootOn = s_dwSavedOn = netCfgDwSaved(buf, &s_dwSaved);
+        netCfgDwFile(buf, &s_dwBoot);
+        s_dwSaved = s_dwBoot;
     }
     wipeFree(buf, kNetCfgMax + 1);      // the password was in it
     return s_running;
@@ -184,7 +185,7 @@ bool networkConfigSaveDebug(bool on)
     return ok;
 }
 
-bool networkConfigSaveDw(bool on, const NetDw& dw, char* why, size_t whyLen)
+bool networkConfigSaveDw(uint8_t fields, bool on, const NetDw& dw, char* why, size_t whyLen)
 {
     CfgLock lock;
     snprintf(why, whyLen, "%s", "");
@@ -197,21 +198,26 @@ bool networkConfigSaveDw(bool on, const NetDw& dw, char* why, size_t whyLen)
         // As networkConfigSave: a file that can't be read is left alone, not replaced.
         const int n = sdConfigRead("network.cfg", old, kNetCfgMax, nullptr);
         if (n < 0) snprintf(why, whyLen, "cannot read network.cfg");
-        else if (!netCfgSerializeDw(on, dw, n > 0 ? old : nullptr, out, kNetCfgMax + kNetCfgDwSlack))
+        else if (!netCfgSerializeDw(fields, on, dw, n > 0 ? old : nullptr, out, kNetCfgMax + kNetCfgDwSlack))
             snprintf(why, whyLen, "bad host or port, or network.cfg too big");
         else if (!sdConfigWrite("network.cfg", out)) snprintf(why, whyLen, "cannot write the card");
-        else ok = true;
+        else {
+            ok = true;
+            netCfgDwFile(out, &s_dwSaved);  // the file as written, its untouched keys too
+        }
     }
     wipeFree(old, kNetCfgMax + 1);      // both held the password
     wipeFree(out, kNetCfgMax + kNetCfgDwSlack);
-    if (ok) {
-        s_dwSavedOn = on;
-        s_dwSaved = dw;
-        s_dwSaved.host[kDwHostMax] = 0;
-    }
-    Serial.printf("network.cfg: drivewire %s, server %s:%u, rom %s for the next boot%s%s\n", on ? "on" : "off",
-                  dw.host[0] ? dw.host : "(none)", unsigned(dw.port), dwRomFile(dw.romTimeout), ok ? "" : ": save FAILED, ",
-                  why);
+    // The keys written only.
+    char what[128];
+    size_t w = 0;
+    what[0] = 0;
+    if (fields & kDwFieldOn) w += snprintf(what + w, sizeof what - w, " drivewire %s,", on ? "on" : "off");
+    if ((fields & kDwFieldHost) && w < sizeof what)
+        w += snprintf(what + w, sizeof what - w, " server %s,", dw.host[0] ? dw.host : "(none)");
+    if ((fields & kDwFieldPort) && w < sizeof what) w += snprintf(what + w, sizeof what - w, " port %u,", unsigned(dw.port));
+    if ((fields & kDwFieldRom) && w < sizeof what) snprintf(what + w, sizeof what - w, " rom %s,", dwRomFile(dw.romTimeout));
+    Serial.printf("network.cfg:%s for the next boot%s%s\n", what, ok ? "" : ": save FAILED, ", why);
     return ok;
 }
 
@@ -229,13 +235,12 @@ WifiCfg networkConfigReadWifi(NetWifi* wifi)
 
 const char* networkSavedSsid() { return s_savedSsid; }
 
-bool networkDwSaved(NetDw* dw)
+void networkDwSaved(NetDwFile* dw)
 {
     CfgLock lock;
     *dw = s_dwSaved;
-    return s_dwSavedOn;
 }
-bool networkDwBootOn() { return s_dwBootOn; }
+const NetDwFile& networkDwBoot() { return s_dwBoot; }
 
 bool networkRunning() { return s_running; }
 bool networkSaved() { return s_saved; }
