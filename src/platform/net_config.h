@@ -24,7 +24,8 @@
 // long, or a password of 1 to 7 bytes, makes the WiFi part not configured (netCfgWifi says
 // which). Any other line is not this file's business: it is skipped on reading and kept on
 // writing. The Network row writes network= only, keeping the ssid= and password= lines; the
-// WiFi screen writes ssid= and password= only (netCfgSerializeWifi), keeping the rest.
+// WiFi screen writes ssid= and password= only (netCfgSerializeWifi), keeping the rest; the
+// DriveWire screen and /api/bus the four DriveWire keys (netCfgSerializeDw).
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -260,18 +261,42 @@ inline bool hostChar(char c)
 
 } // namespace netcfg_detail
 
-// The DriveWire keys of text (null or "": no file) into *out. *out always gets the port
-// (the default unless dw_port= is good) and the ROM variant; the host only with Ok. For
-// each key the last line counts; for drivewire= and dw_rom= the last with a known value
-// (on/off, standard/timeout, any case), as for network=.
-inline DwCfg netCfgDw(const char* text, NetDw* out)
+namespace netcfg_detail {
+
+inline bool hostOk(const char* h, size_t n)
 {
-    using namespace netcfg_detail;
+    if (n > kDwHostMax) return false;
+    for (size_t i = 0; i < n; i++)
+        if (!hostChar(h[i])) return false;
+    return true;
+}
+
+// dw_port='s value: 1 to 5 digits making 1..65535.
+inline bool portValue(const char* v, size_t n, uint16_t* out)
+{
+    if (n == 0 || n > 5) return false;
+    uint32_t p = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (v[i] < '0' || v[i] > '9') return false;
+        p = p * 10 + uint32_t(v[i] - '0');
+    }
+    if (p == 0 || p > 65535) return false;
+    *out = uint16_t(p);
+    return true;
+}
+
+// The DriveWire lines of text, as they are: drivewire= (the last known value), the last
+// dw_host= (not checked), and into *out the port (the default unless dw_port= is good) and
+// the ROM variant. *portOk is false for a dw_port= that is there, not empty, and not good.
+inline bool dwKeys(const char* text, NetDw* out, const char** host, size_t* hostLen, bool* portOk)
+{
     memset(out, 0, sizeof *out);
     out->port = kDwDefaultPort;
     bool on = false;
-    const char *host = nullptr, *port = nullptr;
-    size_t hostLen = 0, portLen = 0;
+    const char* port = nullptr;
+    size_t portLen = 0;
+    *host = nullptr;
+    *hostLen = 0;
     while (text && *text) {
         const char* next;
         const size_t len = lineAt(text, &next);
@@ -281,8 +306,8 @@ inline DwCfg netCfgDw(const char* text, NetDw* out)
             if (vlen == 2 && startsNoCase(v, vlen, "on")) on = true;
             else if (vlen == 3 && startsNoCase(v, vlen, "off")) on = false;
         } else if (keyLine(text, len, "dw_host", &v, &vlen)) {
-            host = v;
-            hostLen = vlen;
+            *host = v;
+            *hostLen = vlen;
         } else if (keyLine(text, len, "dw_port", &v, &vlen)) {
             port = v;
             portLen = vlen;
@@ -292,24 +317,53 @@ inline DwCfg netCfgDw(const char* text, NetDw* out)
         }
         text = next;
     }
-    bool portOk = true;
-    if (port && portLen > 0) {
-        uint32_t p = 0;
-        for (size_t i = 0; i < portLen && portOk; i++) {
-            if (port[i] < '0' || port[i] > '9' || i >= 5) portOk = false;
-            else p = p * 10 + uint32_t(port[i] - '0');
-        }
-        if (portOk && (p == 0 || p > 65535)) portOk = false;
-        if (portOk) out->port = uint16_t(p);
-    }
+    *portOk = true;
+    if (port && portLen > 0) *portOk = portValue(port, portLen, &out->port);
+    return on;
+}
+
+} // namespace netcfg_detail
+
+// The DriveWire keys of text (null or "": no file) into *out. *out always gets the port
+// (the default unless dw_port= is good) and the ROM variant; the host only with Ok. For
+// each key the last line counts; for drivewire= and dw_rom= the last with a known value
+// (on/off, standard/timeout, any case), as for network=.
+inline DwCfg netCfgDw(const char* text, NetDw* out)
+{
+    using namespace netcfg_detail;
+    const char* host;
+    size_t hostLen;
+    bool portOk;
+    const bool on = dwKeys(text, out, &host, &hostLen, &portOk);
     if (!on) return DwCfg::Off;
     if (!host || hostLen == 0) return DwCfg::NoHost;
-    if (hostLen > kDwHostMax) return DwCfg::BadHost;
-    for (size_t i = 0; i < hostLen; i++)
-        if (!hostChar(host[i])) return DwCfg::BadHost;
+    if (!hostOk(host, hostLen)) return DwCfg::BadHost;
     if (!portOk) return DwCfg::BadPort;
     memcpy(out->host, host, hostLen);
     return DwCfg::Ok;
+}
+
+// The DriveWire keys as the file holds them, drivewire on or off: what Setup's DriveWire
+// screen shows as saved, and the base of its saves. True for drivewire=on; *out gets the
+// host when it is a good one ("" otherwise: none, or one netCfgDw would refuse), and the
+// port and ROM variant as netCfgDw gives them.
+inline bool netCfgDwSaved(const char* text, NetDw* out)
+{
+    using namespace netcfg_detail;
+    const char* host;
+    size_t hostLen;
+    bool portOk;
+    const bool on = dwKeys(text, out, &host, &hostLen, &portOk);
+    if (host && hostOk(host, hostLen)) memcpy(out->host, host, hostLen);
+    return on;
+}
+
+// The DriveWire screen's checks, the file's own rules: a host of 0 to 63 bytes of letters,
+// digits, '.' and '-' ("" is none), and a port of 1..65535 in digits.
+inline bool netCfgDwHostOk(const char* host) { return netcfg_detail::hostOk(host, strlen(host)); }
+inline bool netCfgDwPortParse(const char* text, uint16_t* port)
+{
+    return netcfg_detail::portValue(text, strlen(text), port);
 }
 
 // --- Debug API ----------------------------------------------------------------------------

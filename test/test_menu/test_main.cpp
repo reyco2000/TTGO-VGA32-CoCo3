@@ -1124,18 +1124,20 @@ void test_setup_rows_toggle_live()
     TEST_ASSERT_TRUE(m.settings().perfOn);
     m.key(MenuKey::Down, true);
     m.key(MenuKey::Down, true);
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Down, true);
     m.key(MenuKey::Down, true);                     // the last row: no wrap
     TEST_ASSERT_EQUAL_INT(int(SetupRow::Debug), m.row());
     render(m);
-    TEST_ASSERT_TRUE(shown("Positional"));
+    TEST_ASSERT_FALSE(shown("Positional"));          // scrolled out
     TEST_ASSERT_TRUE(highlighted("Debug Server"));
 }
 
-void test_setup_has_eight_rows_seven_shown()
+void test_setup_has_nine_rows_seven_shown()
 {
     MenuModel m;
     openTile(m, MenuTile::Setup);
-    TEST_ASSERT_EQUAL_INT(8, int(SetupRow::Count));
+    TEST_ASSERT_EQUAL_INT(9, int(SetupRow::Count));
     TEST_ASSERT_EQUAL_INT(7, SVW_LIST_ROWS);
     m.setMappedCount(0);
     render(m);
@@ -1146,7 +1148,8 @@ void test_setup_has_eight_rows_seven_shown()
     TEST_ASSERT_TRUE(shown("Key Mapper"));
     TEST_ASSERT_TRUE(shown("Perf overlay"));
     TEST_ASSERT_TRUE(shown("Network"));
-    TEST_ASSERT_TRUE(shown("WiFi"));
+    TEST_ASSERT_TRUE(shown("DriveWire"));
+    TEST_ASSERT_FALSE(shown("WiFi"));
     // Centred as the other lists are, whole rows on the list, above the status line.
     TEST_ASSERT_EQUAL_INT(SVW_LIST_Y + (SVW_LIST_ROWS - 7) / 2 * SVW_ROW_H, m.rowY(0));
     TEST_ASSERT_TRUE(m.rowY(6) + SVW_ROW_H <= SVW_LIST_Y + SVW_LIST_ROWS * SVW_ROW_H);
@@ -1168,15 +1171,17 @@ void test_setup_scrolls_to_the_debug_row()
     assertChangesOnlyIn({{SVW_LIST_X, m.rowY(5), SVW_LIST_W, SVW_ROW_H * 2}}, "move");
     m.key(MenuKey::Down, true);
     m.key(MenuKey::Down, true);                 // the 8th row: the window scrolls by one
-    TEST_ASSERT_EQUAL_INT(int(SetupRow::Debug), m.row());
     TEST_ASSERT_EQUAL_INT(1, m.setupTop());
+    m.key(MenuKey::Down, true);                 // the 9th
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Debug), m.row());
+    TEST_ASSERT_EQUAL_INT(2, m.setupTop());
     renderChanges(m);
     TEST_ASSERT_TRUE(shown("Debug Server"));
     TEST_ASSERT_FALSE(shown("Joystick"));
     TEST_ASSERT_TRUE(highlighted("Debug Server"));
     m.key(MenuKey::Down, true);                 // no wrap
     TEST_ASSERT_EQUAL_INT(int(SetupRow::Debug), m.row());
-    for (int i = 0; i < 7; i++) m.key(MenuKey::Up, true);
+    for (int i = 0; i < 8; i++) m.key(MenuKey::Up, true);
     TEST_ASSERT_EQUAL_INT(0, m.row());
     TEST_ASSERT_EQUAL_INT(0, m.setupTop());
     renderChanges(m);
@@ -1191,7 +1196,7 @@ void test_setup_debug_row()
 {
     MenuModel m;
     openTile(m, MenuTile::Setup);
-    for (int i = 0; i < 7; i++) m.key(MenuKey::Down, true);
+    for (int i = 0; i < 8; i++) m.key(MenuKey::Down, true);
     const MenuSettings before = m.settings();
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::DebugToggle);
     TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::DebugToggle);
@@ -2510,9 +2515,9 @@ void test_wifi_row_shows_the_state_and_repaints_alone()
 {
     MenuModel m;
     openTile(m, MenuTile::Setup);
+    toRow(m, int(SetupRow::Wifi));                  // the 8th row: scrolled into view
     render(m);
     TEST_ASSERT_TRUE(drawnAt("Off", m.rowY(int(SetupRow::Wifi)) + 1));      // before any state
-    toRow(m, int(SetupRow::Wifi));
     const MenuSettings before = m.settings();
     TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::None);
     TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
@@ -2543,6 +2548,7 @@ void test_wifi_row_shows_the_state_and_repaints_alone()
     renderChanges(m);
     TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
     openTile(m, MenuTile::Setup);
+    toRow(m, int(SetupRow::Wifi));
     render(m);
     TEST_ASSERT_TRUE(drawnAt("192.168.1.50", m.rowY(int(SetupRow::Wifi)) + 1));
 }
@@ -3751,6 +3757,379 @@ void test_wifi_entry_field_stays_in_the_popup_with_wide_glyphs()
     TEST_ASSERT_TRUE(shown((std::string(39, 'W') + "_").c_str()));
 }
 
+// --- the DriveWire screen (Task 46) -------------------------------------------------------
+
+static NetDw dwOf(const char* host, uint16_t port, bool romTimeout = false)
+{
+    NetDw d;
+    memset(&d, 0, sizeof d);
+    snprintf(d.host, sizeof d.host, "%s", host);
+    d.port = port;
+    d.romTimeout = romTimeout;
+    return d;
+}
+// Setup -> DriveWire, with the file and this boot both at on, 10.0.0.9:65504.
+static void openDwScreen(MenuModel& m)
+{
+    m.setNetwork(true, true);
+    m.setDwSaved(true, dwOf("10.0.0.9", 65504));
+    m.setDwRunning(true, dwOf("10.0.0.9", 65504));
+    openTile(m, MenuTile::Setup);
+    toRow(m, int(SetupRow::DriveWire));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::DriveWire);
+}
+static void toDwRow(MenuModel& m, DwRow r)
+{
+    for (int i = 0; i < 4; i++) m.key(MenuKey::Up, true);
+    for (int i = 0; i < int(r); i++) m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(int(r), m.dwRow());
+}
+
+void test_netcfg_dw_saved_keeps_the_host_when_off()
+{
+    NetDw d;
+    TEST_ASSERT_FALSE(netCfgDwSaved(nullptr, &d));
+    TEST_ASSERT_EQUAL_STRING("", d.host);
+    TEST_ASSERT_EQUAL_UINT(65504, d.port);
+    TEST_ASSERT_FALSE(netCfgDwSaved("drivewire=off\ndw_host=pc.lan\ndw_port=6800\ndw_rom=timeout\n", &d));
+    TEST_ASSERT_EQUAL_STRING("pc.lan", d.host);
+    TEST_ASSERT_EQUAL_UINT(6800, d.port);
+    TEST_ASSERT_TRUE(d.romTimeout);
+    TEST_ASSERT_TRUE(netCfgDwSaved("drivewire=on\n", &d));
+    TEST_ASSERT_EQUAL_STRING("", d.host);
+    // A bad host is not shown as saved.
+    TEST_ASSERT_TRUE(netCfgDwSaved("drivewire=on\ndw_host=my pc\n", &d));
+    TEST_ASSERT_EQUAL_STRING("", d.host);
+    // The screen's checks are the file's.
+    TEST_ASSERT_TRUE(netCfgDwHostOk(""));
+    TEST_ASSERT_TRUE(netCfgDwHostOk("192.168.8.137"));
+    TEST_ASSERT_TRUE(netCfgDwHostOk(std::string(63, 'h').c_str()));
+    TEST_ASSERT_FALSE(netCfgDwHostOk(std::string(64, 'h').c_str()));
+    TEST_ASSERT_FALSE(netCfgDwHostOk("my pc"));
+    TEST_ASSERT_FALSE(netCfgDwHostOk("a:1"));
+    uint16_t p = 0;
+    TEST_ASSERT_TRUE(netCfgDwPortParse("65504", &p));
+    TEST_ASSERT_EQUAL_UINT(65504, p);
+    TEST_ASSERT_TRUE(netCfgDwPortParse("1", &p));
+    TEST_ASSERT_TRUE(netCfgDwPortParse("65535", &p));
+    for (const char* bad : {"", "0", "65536", "70000", "123456", "6a"}) TEST_ASSERT_FALSE_MESSAGE(netCfgDwPortParse(bad, &p), bad);
+}
+
+void test_setup_reaches_the_drivewire_row_and_its_values()
+{
+    MenuModel m;
+    m.setNetwork(true, true);
+    m.setDwSaved(false, dwOf("10.0.0.9", 65504));
+    openTile(m, MenuTile::Setup);
+    toRow(m, int(SetupRow::DriveWire));
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Network) + 1, int(SetupRow::DriveWire));
+    render(m);
+    TEST_ASSERT_TRUE(highlighted("DriveWire"));
+    const Text* label = find("DriveWire");
+    auto valueOnRow = [&](const char* v) {
+        const Text* t = find(v);
+        return t && t->y == label->y;
+    };
+    TEST_ASSERT_TRUE(valueOnRow("Off"));
+    // Left and Right do nothing on it; a new saved value repaints the row alone.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Setup);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setDwSaved(true, dwOf("10.0.0.9", 65504));
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(SetupRow::DriveWire)), SVW_LIST_W, SVW_ROW_H}}, "dw row");
+    TEST_ASSERT_TRUE(valueOnRow("On"));
+    m.setDwSaved(true, dwOf("", 65504));
+    renderChanges(m);
+    TEST_ASSERT_TRUE(valueOnRow("On (no host)"));
+    // Network Off saved for the next boot: DriveWire won't run, whatever the host.
+    m.setNetwork(false, true);
+    renderChanges(m);
+    TEST_ASSERT_TRUE(valueOnRow("On (Network Off)"));
+    m.setDwSaved(true, dwOf("pc", 65504));
+    renderChanges(m);
+    TEST_ASSERT_TRUE(valueOnRow("On (Network Off)"));
+    // Enter opens the screen; Esc comes back to the row.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::DriveWire);
+    TEST_ASSERT_EQUAL_INT(0, m.dwRow());
+    render(m);
+    TEST_ASSERT_TRUE(shown("Restart now"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Setup);
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::DriveWire), m.row());
+}
+
+void test_dw_screen_rows_and_toggle()
+{
+    MenuModel m;
+    openDwScreen(m);
+    render(m);
+    TEST_ASSERT_TRUE(highlighted("DriveWire"));
+    TEST_ASSERT_TRUE(shown("10.0.0.9"));
+    TEST_ASSERT_TRUE(shown("65504"));
+    // The arrows don't wrap.
+    m.key(MenuKey::Up, true);
+    TEST_ASSERT_EQUAL_INT(0, m.dwRow());
+    for (int i = 0; i < 6; i++) m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(int(DwRow::Restart), m.dwRow());
+    toDwRow(m, DwRow::Enable);
+    // Enter, Left and Right toggle: the act, the value to save, the row as the file has it.
+    bool on = true;
+    NetDw d;
+    for (MenuKey k : {MenuKey::Enter, MenuKey::Left, MenuKey::Right}) {
+        TEST_ASSERT_TRUE(m.key(k, true) == MenuAct::DwToggle);
+        m.dwPending(&on, &d);
+        TEST_ASSERT_FALSE(on);
+        TEST_ASSERT_EQUAL_STRING("10.0.0.9", d.host);
+        TEST_ASSERT_EQUAL_UINT(65504, d.port);
+        TEST_ASSERT_TRUE(m.dwSavedOn());            // not yet: the file is as it was
+    }
+    m.dwSaveResult(true);
+    TEST_ASSERT_FALSE(m.dwSavedOn());
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("Off"));
+    // A failed save keeps the old value and says so.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::DwToggle);
+    m.dwSaveResult(false);
+    TEST_ASSERT_FALSE(m.dwSavedOn());
+    renderChanges(m);
+    TEST_ASSERT_TRUE(drawnAt("cannot write the card", STATUS_Y));
+    // The ROM variant goes back as the file had it (dw_rom stays file-only).
+    m.setDwSaved(false, dwOf("10.0.0.9", 65504, true));
+    m.key(MenuKey::Enter, true);
+    m.dwPending(&on, &d);
+    TEST_ASSERT_TRUE(on);
+    TEST_ASSERT_TRUE(d.romTimeout);
+}
+
+void test_dw_server_entry_accept_cancel_reject()
+{
+    MenuModel m;
+    openDwScreen(m);
+    toDwRow(m, DwRow::Server);
+    TEST_ASSERT_FALSE(m.wantsText());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);    // Enter only
+    TEST_ASSERT_FALSE(m.wantsText());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.wantsText());
+    TEST_ASSERT_TRUE(m.dwEditing() == DwEdit::Host);
+    TEST_ASSERT_EQUAL_STRING("10.0.0.9", m.wifiText());               // prefilled
+    render(m);
+    TEST_ASSERT_TRUE(shown("10.0.0.9_"));
+    // Esc cancels: nothing saved, the screen repainted.
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Esc, 27, true) == MenuAct::None);
+    TEST_ASSERT_FALSE(m.wantsText());
+    TEST_ASSERT_EQUAL_STRING("", m.wifiText());
+    // A bad host: the reason on the status line, the entry stays, nothing saved.
+    m.key(MenuKey::Enter, true);
+    for (int i = 0; i < 8; i++) m.textKey(TextKey::Backspace, 8, true);
+    TEST_ASSERT_EQUAL_STRING("", m.wifiText());
+    type(m, "my pc");
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.wantsText());
+    render(m);
+    TEST_ASSERT_TRUE(drawnAt("Host: letters, digits, . and - only", STATUS_Y));
+    // At most 63 characters go in.
+    for (int i = 0; i < 5; i++) m.textKey(TextKey::Backspace, 8, true);
+    type(m, std::string(70, 'h').c_str());
+    TEST_ASSERT_EQUAL_size_t(kDwHostMax, strlen(m.wifiText()));
+    for (int i = 0; i < 70; i++) m.textKey(TextKey::Backspace, 8, false);   // repeats too
+    // A good one: DwSave with the new host, and the old port.
+    type(m, "pc-1.lan");
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, false) == MenuAct::None);  // a repeat: no
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::DwSave);
+    TEST_ASSERT_FALSE(m.wantsText());
+    bool on = false;
+    NetDw d;
+    m.dwPending(&on, &d);
+    TEST_ASSERT_TRUE(on);
+    TEST_ASSERT_EQUAL_STRING("pc-1.lan", d.host);
+    TEST_ASSERT_EQUAL_UINT(65504, d.port);
+    m.dwSaveResult(true);
+    render(m);
+    TEST_ASSERT_TRUE(shown("pc-1.lan"));
+    TEST_ASSERT_FALSE(drawnAt("Host: letters, digits, . and - only", STATUS_Y));
+    // An empty host is allowed: the row says none.
+    m.key(MenuKey::Enter, true);
+    for (int i = 0; i < 8; i++) m.textKey(TextKey::Backspace, 8, true);
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::DwSave);
+    m.dwPending(&on, &d);
+    TEST_ASSERT_EQUAL_STRING("", d.host);
+    m.dwSaveResult(true);
+    render(m);
+    TEST_ASSERT_TRUE(shown("none"));
+    // A failed save: the old host stays.
+    m.key(MenuKey::Enter, true);
+    type(m, "x");
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::DwSave);
+    m.dwSaveResult(false);
+    render(m);
+    TEST_ASSERT_TRUE(shown("none"));
+    TEST_ASSERT_TRUE(drawnAt("cannot write the card", STATUS_Y));
+}
+
+void test_dw_port_entry_digits_only_and_range()
+{
+    MenuModel m;
+    openDwScreen(m);
+    toDwRow(m, DwRow::Port);
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.dwEditing() == DwEdit::Port);
+    TEST_ASSERT_EQUAL_STRING("65504", m.wifiText());
+    for (int i = 0; i < 5; i++) m.textKey(TextKey::Backspace, 8, true);
+    type(m, "7a0 .000");                    // digits only, 5 at most
+    TEST_ASSERT_EQUAL_STRING("70000", m.wifiText());
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_TRUE(drawnAt("Port: a number from 1 to 65535", STATUS_Y));
+    for (int i = 0; i < 5; i++) m.textKey(TextKey::Backspace, 8, true);
+    type(m, "0");
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::None);
+    m.textKey(TextKey::Backspace, 8, true);
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::None);     // empty
+    TEST_ASSERT_TRUE(m.wantsText());
+    type(m, "6800");
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::DwSave);
+    bool on = false;
+    NetDw d;
+    m.dwPending(&on, &d);
+    TEST_ASSERT_TRUE(on);
+    TEST_ASSERT_EQUAL_STRING("10.0.0.9", d.host);
+    TEST_ASSERT_EQUAL_UINT(6800, d.port);
+    m.dwSaveResult(true);
+    render(m);
+    TEST_ASSERT_TRUE(shown("6800"));
+    // Esc cancels.
+    m.key(MenuKey::Enter, true);
+    type(m, "1");
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Esc, 27, true) == MenuAct::None);
+    TEST_ASSERT_FALSE(m.wantsText());
+    render(m);
+    TEST_ASSERT_TRUE(shown("6800"));
+    // F3 closes from the entry; the next open has no entry.
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::F3, true) == MenuAct::Close);
+    m.reopen();
+    TEST_ASSERT_FALSE(m.wantsText());
+    TEST_ASSERT_TRUE(m.dwEditing() == DwEdit::None);
+}
+
+void test_dw_restart_to_apply_only_when_saved_differs()
+{
+    MenuModel m;
+    openDwScreen(m);
+    m.setDwPanel("Connected 10.0.0.9:65504", 1234, 5678);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Connected 10.0.0.9:65504"));
+    TEST_ASSERT_TRUE(shown("1234 to the server, 5678 from it"));
+    TEST_ASSERT_FALSE(shown("Restart to apply"));
+    TEST_ASSERT_FALSE(m.dwNeedsRestart());
+    const Text* t = find("1234 to the server, 5678 from it");
+    TEST_ASSERT_TRUE(t->y + 8 <= WIFI_PANEL_Y + WIFI_PANEL_H);
+    // Another port saved: the panel alone repaints.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setDwSaved(true, dwOf("10.0.0.9", 6800));
+    TEST_ASSERT_TRUE(m.dwNeedsRestart());
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("Restart to apply"));
+    const Text* r = find("Restart to apply");
+    TEST_ASSERT_TRUE(r->y + 8 <= WIFI_PANEL_Y + WIFI_PANEL_H);
+    // Back as it runs: gone.
+    m.setDwSaved(true, dwOf("10.0.0.9", 65504));
+    TEST_ASSERT_FALSE(m.dwNeedsRestart());
+    m.setDwSaved(true, dwOf("pc", 65504));
+    TEST_ASSERT_TRUE(m.dwNeedsRestart());
+    m.setDwSaved(false, dwOf("10.0.0.9", 65504));
+    TEST_ASSERT_TRUE(m.dwNeedsRestart());
+    // Off both ways: the host and port don't matter.
+    m.setDwRunning(false, dwOf("", 65504));
+    TEST_ASSERT_FALSE(m.dwNeedsRestart());
+    m.setDwSaved(false, dwOf("other", 1));
+    TEST_ASSERT_FALSE(m.dwNeedsRestart());
+    // The panel's text unchanged: nothing paints.
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_FALSE(m.setDwPanel("Connected 10.0.0.9:65504", 1234, 5678));
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_TRUE(m.setDwPanel("Off", 1234, 5679));
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, WIFI_PANEL_Y, SVW_LIST_W, WIFI_PANEL_H}}, "panel");
+    // The rows fit above the status line.
+    TEST_ASSERT_TRUE(WIFI_LIST_Y + int(DwRow::Count) * SVW_ROW_H <= STATUS_Y - 1);
+    render(m);
+    const Text* last = find("Restart now");
+    TEST_ASSERT_NOT_NULL(last);
+    TEST_ASSERT_EQUAL_INT(WIFI_LIST_Y + 3 * SVW_ROW_H + 1, last->y);
+}
+
+void test_dw_restart_now_asks_first()
+{
+    MenuModel m;
+    openDwScreen(m);
+    toDwRow(m, DwRow::Restart);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
+    TEST_ASSERT_FALSE(m.dwConfirming());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.dwConfirming());
+    TEST_ASSERT_EQUAL_INT(0, m.dwPopupCursor());        // No first
+    render(m);
+    TEST_ASSERT_TRUE(shown("Restart the board?"));
+    TEST_ASSERT_TRUE(highlighted("No"));
+    // No goes back.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_FALSE(m.dwConfirming());
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::DriveWire);
+    render(m);
+    TEST_ASSERT_FALSE(shown("Restart the board?"));
+    // Esc too, from Yes.
+    m.key(MenuKey::Enter, true);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
+    TEST_ASSERT_FALSE(m.dwConfirming());
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::DriveWire);
+    // Yes: the restart act.
+    m.key(MenuKey::Enter, true);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(1, m.dwPopupCursor());
+    render(m);
+    TEST_ASSERT_TRUE(highlighted("Yes"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::DwRestart);
+}
+
+void test_every_dw_view_paints_inside_the_box()
+{
+    g_offPalette = 0;
+    for (int s = 0; s < 4; s++) {
+        memset(g_fb, kUntouched, sizeof g_fb);
+        MenuModel m;
+        openDwScreen(m);
+        m.setDwSaved(true, dwOf(std::string(63, 'h').c_str(), 65535));
+        m.setDwPanel(std::string(63, 'x').c_str(), 4294967295u, 4294967295u);
+        m.setStatus(std::string(60, 'S').c_str());
+        switch (s) {
+        case 1: toDwRow(m, DwRow::Server); m.key(MenuKey::Enter, true); break;
+        case 2: toDwRow(m, DwRow::Port); m.key(MenuKey::Enter, true); break;
+        case 3: toDwRow(m, DwRow::Restart); m.key(MenuKey::Enter, true); break;
+        default: break;
+        }
+        render(m);
+        assertOnlyInsideTheBox(("dw " + std::to_string(s)).c_str());
+        if (s == 0) {
+            const Text* bytes = find("4294967295 to the server, 4294967295 from it");
+            TEST_ASSERT_NOT_NULL(bytes);
+            TEST_ASSERT_TRUE(bytes->x + g_canvas.textWidth(bytes->s.c_str()) <= SVW_LIST_X + SVW_LIST_W - 1);
+            // The longest link line is cut to the panel, with a ~.
+            const Text* link = find("xxxxxxxxxx~");
+            TEST_ASSERT_NOT_NULL(link);
+            TEST_ASSERT_TRUE(link->x + g_canvas.textWidth(link->s.c_str()) <= SVW_LIST_X + SVW_LIST_W - 1);
+        }
+    }
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour outside the menu palette");
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -3813,7 +4192,7 @@ int main(int, char**)
     RUN_TEST(test_monitor_brings_the_artifact_mode_it_implies);
     RUN_TEST(test_artifact_cycles_both_ways);
     RUN_TEST(test_setup_rows_toggle_live);
-    RUN_TEST(test_setup_has_eight_rows_seven_shown);
+    RUN_TEST(test_setup_has_nine_rows_seven_shown);
     RUN_TEST(test_setup_scrolls_to_the_debug_row);
     RUN_TEST(test_setup_debug_row);
     RUN_TEST(test_language_cycles_both_ways_and_wraps);
@@ -3904,5 +4283,13 @@ int main(int, char**)
     RUN_TEST(test_wifi_link_stop_and_its_leave_event);
     RUN_TEST(test_wifi_link_leave_event_expires);
     RUN_TEST(test_wifi_entry_field_stays_in_the_popup_with_wide_glyphs);
+    RUN_TEST(test_netcfg_dw_saved_keeps_the_host_when_off);
+    RUN_TEST(test_setup_reaches_the_drivewire_row_and_its_values);
+    RUN_TEST(test_dw_screen_rows_and_toggle);
+    RUN_TEST(test_dw_server_entry_accept_cancel_reject);
+    RUN_TEST(test_dw_port_entry_digits_only_and_range);
+    RUN_TEST(test_dw_restart_to_apply_only_when_saved_differs);
+    RUN_TEST(test_dw_restart_now_asks_first);
+    RUN_TEST(test_every_dw_view_paints_inside_the_box);
     return UNITY_END();
 }

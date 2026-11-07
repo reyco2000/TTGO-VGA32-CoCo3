@@ -2,7 +2,7 @@
 // copyright-holders:reyco
 // /sdcard/coco/network.cfg (net_config.h has the format), read and written by sd_config.cpp.
 // Load runs once on sysTask at boot, before inputTask exists. The saves run on inputTask (the
-// menu's WiFi, Network and Debug Server rows) and on the debug server's httpd task (/api/bus):
+// menu's WiFi, Network, Debug Server rows and DriveWire screen) and on the debug server's httpd task (/api/bus):
 // each is a read-modify-write of the whole file through one network.cfg.tmp, so all of them,
 // and networkConfigReadWifi, take s_lock around it, and no update is lost. The buffers are
 // taken from the heap for the call and given back, so they cost no static DRAM, which WiFi
@@ -19,6 +19,11 @@ namespace {
 // by inputTask's saves only (/api/bus's changes none of them), and read there by the menu.
 bool s_running = false, s_saved = false, s_debug = false;
 char s_savedSsid[kWifiSsidMax + 1];     // the file's ssid=, "" for none or a bad one
+// The DriveWire keys (netCfgDwSaved): as the boot read drivewire=, and as the file has them
+// now. s_dwSaved* change under s_lock, by the DriveWire saves (the menu's and /api/bus's),
+// and are read under it (networkDwSaved).
+bool s_dwBootOn = false, s_dwSavedOn = false;
+NetDw s_dwSaved;
 
 // Made by load, on sysTask before any other task that saves exists. Static: no heap.
 StaticSemaphore_t s_lockMem;
@@ -63,6 +68,7 @@ bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg, NetDw* dw, DwCfg* dwCfg)
     s_running = s_saved = s_debug = false;
     *cfg = netCfgWifi(nullptr, wifi);
     *dwCfg = netCfgDw(nullptr, dw);
+    s_dwBootOn = s_dwSavedOn = netCfgDwSaved(nullptr, &s_dwSaved);
     if (!sdMount()) {
         Serial.println("network.cfg: no card, network off");
         return false;
@@ -102,6 +108,7 @@ bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg, NetDw* dw, DwCfg* dwCfg)
         }
         *dwCfg = netCfgDw(buf, dw);
         logDw(used, *dwCfg, *dw);
+        s_dwBootOn = s_dwSavedOn = netCfgDwSaved(buf, &s_dwSaved);
     }
     wipeFree(buf, kNetCfgMax + 1);      // the password was in it
     return s_running;
@@ -197,6 +204,11 @@ bool networkConfigSaveDw(bool on, const NetDw& dw, char* why, size_t whyLen)
     }
     wipeFree(old, kNetCfgMax + 1);      // both held the password
     wipeFree(out, kNetCfgMax + kNetCfgDwSlack);
+    if (ok) {
+        s_dwSavedOn = on;
+        s_dwSaved = dw;
+        s_dwSaved.host[kDwHostMax] = 0;
+    }
     Serial.printf("network.cfg: drivewire %s, server %s:%u, rom %s for the next boot%s%s\n", on ? "on" : "off",
                   dw.host[0] ? dw.host : "(none)", unsigned(dw.port), dwRomFile(dw.romTimeout), ok ? "" : ": save FAILED, ",
                   why);
@@ -216,6 +228,14 @@ WifiCfg networkConfigReadWifi(NetWifi* wifi)
 }
 
 const char* networkSavedSsid() { return s_savedSsid; }
+
+bool networkDwSaved(NetDw* dw)
+{
+    CfgLock lock;
+    *dw = s_dwSaved;
+    return s_dwSavedOn;
+}
+bool networkDwBootOn() { return s_dwBootOn; }
 
 bool networkRunning() { return s_running; }
 bool networkSaved() { return s_saved; }

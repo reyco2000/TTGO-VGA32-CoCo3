@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <string>
 #include "esp_heap_caps.h"
+#include "esp_system.h"
 #include "emu/jvc.h"
 #include "emu/render.h"
 #include "platform/menu_canvas.h"
@@ -269,6 +270,42 @@ bool pollDebugText()
     return s_model.setDebugText(text);
 }
 
+// --- the DriveWire screen ----------------------------------------------------------
+
+// The panel's link line and byte counts. True if they changed.
+bool pollDw()
+{
+    char link[64];
+    dwStatusText(link, sizeof link);
+    DwStats st;
+    dwStats(&st);
+    return s_model.setDwPanel(link, st.toServer, st.fromServer);
+}
+
+// DwToggle and DwSave: the one shared save, under network.cfg's lock. Blocks inputTask on the
+// card as the WiFi screen's saves do.
+void dwSave()
+{
+    bool on;
+    NetDw dw;
+    s_model.dwPending(&on, &dw);
+    char why[48];
+    s_model.dwSaveResult(networkConfigSaveDw(on, dw, why, sizeof why));
+}
+
+// Restart now, Yes: as /api/bus, the disks flushed and the server's connection closed with
+// a FIN first (single-connection servers, README).
+void dwRestart()
+{
+    s_model.setStatus("Restarting...");
+    show();
+    diskFlushAll();
+    dwShutdown(1000);
+    Serial.println("menu: DriveWire screen, restarting");
+    Serial.flush();
+    esp_restart();
+}
+
 void wifiScan()
 {
     freeNets();
@@ -364,6 +401,13 @@ void menuOpen()
     s_model.setCpu6309(g_cpuModel.load(std::memory_order_relaxed) == CpuModel::HD6309);
     s_model.setLanguage(uint8_t(inputLanguage()));
     s_model.setNetwork(networkSaved(), networkRunning());
+    {
+        NetDw dw;
+        const bool on = networkDwSaved(&dw);
+        s_model.setDwSaved(on, dw);
+        s_model.setDwRunning(networkDwBootOn(), dwConfig());
+        pollDw();
+    }
     pollWifiState();
     s_model.setWifiSaved(networkSavedSsid());
     pollDebugText();
@@ -496,6 +540,13 @@ static void apply(MenuAct act)
         if (!debugSetEnabled(!debugEnabled())) s_model.setStatus("cannot write the card");
         pollDebugText();
         break;
+    case MenuAct::DwToggle:
+    case MenuAct::DwSave:
+        dwSave();
+        break;
+    case MenuAct::DwRestart:
+        dwRestart();
+        return;
     case MenuAct::SoftReset:
         reset(kResetSoft);
         return;
@@ -518,9 +569,10 @@ void menuPoll()
     }
     const bool wifi = pollWifiState();
     const bool dbg = pollDebugText();
+    const bool dw = pollDw();
     const bool drives = s_syncPending;
     if (drives) syncDrives(0);      // a try only: the poll never waits on the disks
-    if (wifi || dbg || drives) show();      // the WiFi / Debug row or the panel alone, if on show
+    if (wifi || dbg || dw || drives) show();    // a row or a panel alone, if on show
 }
 
 bool menuWantsRawKey() { return s_active && s_model.wantsRawKey(); }

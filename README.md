@@ -128,8 +128,19 @@ one times out (`Failed (116)`): **restart the server after a power cycle of the 
 restart from the menu closes the connection properly first. The WiFi screen's panel
 has a `DriveWire` line: `Off`, `No host`, `Bad network.cfg`, `Waiting for WiFi`,
 `Connecting host:port`, `Connected host:port`, or `Failed (errno)` (`Failed (DNS)` when the
-name does not resolve), with retries after 1, 2, 4, 8, 16, then every 30 s. There is no menu
-for these keys yet: edit `network.cfg` on a PC.
+name does not resolve), with retries after 1, 2, 4, 8, 16, then every 30 s.
+
+**Setup > DriveWire** (F3 menu) edits these keys: a panel with the link, the bytes to and
+from the server and `Restart to apply` when the file differs from what this boot runs, then
+the rows **DriveWire** (On / Off), **Server** (the host, or `none`), **Port** and **Restart
+now** (asks Yes / No, then restarts the board). Each change is saved to `network.cfg` at once
+(the toggle at once, host and port on Enter), every other line kept; a bad host or port gives
+the reason on the status line and saves nothing. The new values apply after the restart.
+`dw_rom=` stays file-only. The Setup row shows `On`, `Off`, `On (no host)` or
+`On (Network Off)`.
+
+**pyDriveWire over WiFi needs `dw server timeout 5`**: with a shorter timeout it drops the
+status byte after a TCP retransmission (`cmdReadEx timeout getting crc` in its log).
 
 You supply the ROMs. The GIME character font is built in. The F3 menu can browse the
 whole card, so images can sit in any folder.

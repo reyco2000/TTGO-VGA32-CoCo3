@@ -223,11 +223,14 @@ enum class MenuKey : uint8_t { None, Up, Down, PageUp, PageDown, Home, End, Left
 // the actions), WifiConnectNew (free the list, takePick, save and connect), WifiConnectSaved
 // (network.cfg's), WifiDisconnect, WifiForget (Yes in its popup) and DebugToggle (the Debug
 // Server row in Setup: Enter, Left or Right).
+// The DriveWire screen's: DwToggle (the DriveWire row) and DwSave (a host or port entered):
+// save dwPending() to network.cfg, then dwSaveResult; DwRestart (Yes in Restart now's popup).
 enum class MenuAct : uint8_t { None, Close, ListDisks, ReadFolder, CloseList, Mount, Eject, NewBlank, Joystick, Keyboard, Monitor,
                                Artifact, Memory, Cpu, Perf, SoftReset, HardReset,
                                Language, KeymapChanged, Network,
                                WifiScan, WifiScanCancel, WifiCloseNets, WifiConnectNew, WifiConnectSaved,
-                               WifiDisconnect, WifiForget, DebugToggle };
+                               WifiDisconnect, WifiForget, DebugToggle,
+                               DwToggle, DwSave, DwRestart };
 
 struct MenuSettings {
     bool joyLeft = false, positional = false, composite = false, perfOn = false;
@@ -240,11 +243,15 @@ struct MenuSettings {
 
 // The screens, as the supervisor of TTGO-VGA32-COCO has them: a grid of tiles, icon
 // lists in the wide green frame, the file list, About; and popups over a screen.
-enum class MenuScreen : uint8_t { Main, Disks, Browser, Machine, Setup, About, KeyMapper, Wifi };
+enum class MenuScreen : uint8_t { Main, Disks, Browser, Machine, Setup, About, KeyMapper, Wifi, DriveWire };
 // The WiFi screen (sv_wifi.cpp): the actions under the status panel, the scan, the network
 // list, and the name and password entry over that list.
 enum class WifiView : uint8_t { Main, Scanning, Nets, Ssid, Password };
 enum class WifiRow : uint8_t { Config, Connect, Disconnect, Forget, Count };
+// The DriveWire screen (Task 46): the WiFi screen's panel, then these rows; a text box over
+// it for the host or the port, or the Restart now confirmation.
+enum class DwRow : uint8_t { Enable, Server, Port, Restart, Count };
+enum class DwEdit : uint8_t { None, Host, Port };
 // A key of the text entry, as the platform resolves it (sv_wifi_on_text_key): Char comes
 // with its ASCII from the keyboard's layout.
 enum class TextKey : uint8_t { Char, Backspace, Enter, Esc };
@@ -257,10 +264,12 @@ enum class MenuTile : uint8_t { Disks, Machine, Setup, Reset, About, Resume, Cou
 enum class DisksRow : uint8_t { Drive0, Drive1, Hard0, Hard1, Eject, NewBlank, Count };
 enum class MachineRow : uint8_t { Memory, Cpu, Monitor, Artifact, Count };
 // Wifi shows the station's state (wifi_logic.h); Enter opens the WiFi screen.
+// DriveWire shows network.cfg's drivewire= (On, Off, On (no host), On (Network Off)); Enter
+// opens the DriveWire screen.
 // Debug is the Debug Server row (On / Off, saved as debug= in network.cfg). The Setup list has
 // more rows than the window shows, so it scrolls (setupTop_); the other lists must fit.
-enum class SetupRow : uint8_t { Joystick, KeyboardMode, Language, KeyMapper, Perf, Network, Wifi, Debug, Count };
-static_assert(int(SetupRow::Count) <= 8, "dirtyRows_ is one byte");
+enum class SetupRow : uint8_t { Joystick, KeyboardMode, Language, KeyMapper, Perf, Network, DriveWire, Wifi, Debug, Count };
+static_assert(int(SetupRow::Count) <= 16, "dirtyRows_ is 16 bits");
 static_assert(int(DisksRow::Count) <= menudraw::SVW_LIST_ROWS && int(MachineRow::Count) <= menudraw::SVW_LIST_ROWS,
               "the Disks and Machine lists must fit");
 
@@ -286,6 +295,7 @@ public:
         }
         if (screen_ == MenuScreen::KeyMapper) return keymapKey(k);
         if (screen_ == MenuScreen::Wifi) return wifiKey(k);
+        if (screen_ == MenuScreen::DriveWire) return dwKey(k);
         if (popup_ != MenuPopup::None) return popupKey(k);
         switch (screen_) {
         case MenuScreen::Main:    return mainKey(k);
@@ -307,6 +317,8 @@ public:
         kmPop_ = KmPopup::None;
         wfView_ = WifiView::Main;
         wfForget_ = false;
+        dwEdit_ = DwEdit::None;
+        dwConfirm_ = false;
         wipeText();
         full_ = true;
     }
@@ -429,6 +441,7 @@ public:
         settings_.network = saved;
         netRunning_ = running;
         markRow(MenuScreen::Setup, int(SetupRow::Network));
+        markRow(MenuScreen::Setup, int(SetupRow::DriveWire));
     }
     // After MenuAct::Network: whether the caller saved the new value. If not, the row goes
     // back to the value still on the card (the one before the toggle) and the status says so.
@@ -437,6 +450,7 @@ public:
         if (ok) return;
         settings_.network = !settings_.network;
         markRow(MenuScreen::Setup, int(SetupRow::Network));
+        markRow(MenuScreen::Setup, int(SetupRow::DriveWire));
         setStatus("Cannot save network setting");
     }
 
@@ -469,11 +483,13 @@ public:
     // false), so a held character types again. Enter and Esc act on a first press only.
     bool wantsText() const
     {
+        if (screen_ == MenuScreen::DriveWire) return dwEdit_ != DwEdit::None;
         return screen_ == MenuScreen::Wifi && netRunning_ && (wfView_ == WifiView::Ssid || wfView_ == WifiView::Password);
     }
     MenuAct textKey(TextKey k, uint8_t ascii, bool first)
     {
         if (!wantsText()) return MenuAct::None;
+        if (screen_ == MenuScreen::DriveWire) return dwTextKey(k, ascii, first);
         const bool pass = wfView_ == WifiView::Password;
         const size_t len = strlen(wfText_);
         switch (k) {
@@ -587,6 +603,62 @@ public:
     const char* wifiText() const { return wfText_; }
     const char* wifiPickSsid() const { return wfSsid_; }
 
+    // --- the DriveWire screen (Task 46) -----------------------------------------------
+    // What network.cfg holds now (networkDwSaved: drivewire=, a good host or "", the port, the
+    // ROM variant): the Setup row and the screen's rows show it, and the saves start from it.
+    void setDwSaved(bool on, const NetDw& dw)
+    {
+        dwSavedOn_ = on;
+        dwSaved_ = dw;
+        dwSaved_.host[kDwHostMax] = 0;
+        markRow(MenuScreen::Setup, int(SetupRow::DriveWire));
+        dwRowsDirty_ = dwPanelDirty_ = true;
+    }
+    // What this boot runs (drivewire= as the boot read it, and dwConfig()'s host and port):
+    // the panel says "Restart to apply" while the saved values differ.
+    void setDwRunning(bool on, const NetDw& dw)
+    {
+        dwRunOn_ = on;
+        dwRun_ = dw;
+        dwRun_.host[kDwHostMax] = 0;
+        dwPanelDirty_ = true;
+    }
+    // The panel's link line (dwStatusText) and the bytes to and from the server (dwStats).
+    // True if the text changed (the panel repaints at the next render), as setWifiPanel.
+    bool setDwPanel(const char* link, uint32_t toServer, uint32_t fromServer)
+    {
+        if (strncmp(dwLink_, link, sizeof dwLink_ - 1) == 0 && dwTo_ == toServer && dwFrom_ == fromServer) return false;
+        snprintf(dwLink_, sizeof dwLink_, "%s", link);
+        dwTo_ = toServer;
+        dwFrom_ = fromServer;
+        dwPanelDirty_ = true;
+        return true;
+    }
+    bool dwNeedsRestart() const
+    {
+        if (dwSavedOn_ != dwRunOn_) return true;
+        return dwSavedOn_ && (strcmp(dwSaved_.host, dwRun_.host) != 0 || dwSaved_.port != dwRun_.port);
+    }
+    // After DwToggle or DwSave: what to write (networkConfigSaveDw).
+    void dwPending(bool* on, NetDw* dw) const
+    {
+        *on = dwPendOn_;
+        *dw = dwPend_;
+    }
+    // The save's end. Saved: the screen shows the new values. Not: the old ones stay, and the
+    // status line says so.
+    void dwSaveResult(bool ok)
+    {
+        if (ok) setDwSaved(dwPendOn_, dwPend_);
+        else setStatus("cannot write the card");
+    }
+    // Where the user is, for the tests.
+    int dwRow() const { return dwRow_; }
+    DwEdit dwEditing() const { return dwEdit_; }
+    bool dwConfirming() const { return dwConfirm_; }
+    int dwPopupCursor() const { return dwPopSel_; }
+    bool dwSavedOn() const { return dwSavedOn_; }
+
     void setPerfOn(bool on)
     {
         settings_.perfOn = on;
@@ -658,6 +730,10 @@ public:
         }
         if (screen_ == MenuScreen::Wifi) {
             renderWifi(c);
+            return;
+        }
+        if (screen_ == MenuScreen::DriveWire) {
+            renderDw(c);
             return;
         }
         if (full_) {
@@ -845,8 +921,12 @@ private:
             // Saved for the next boot: the memory layout is fixed at boot. The caller saves it,
             // and on a failure puts back the saved value and says so.
             settings_.network = !settings_.network;
+            markRow(MenuScreen::Setup, int(SetupRow::DriveWire));      // On (Network Off)
             if (settings_.network != netRunning_) setStatus("Applies after restart");
             return MenuAct::Network;
+        case SetupRow::DriveWire:
+            if (enter) openDw();
+            return MenuAct::None;
         case SetupRow::Wifi:
             if (enter) openWifi();
             return MenuAct::None;
@@ -977,7 +1057,7 @@ private:
 
     void markRow(MenuScreen s, int r)
     {
-        if (screen_ == s && rowShown(r)) dirtyRows_ |= uint8_t(1u << r);
+        if (screen_ == s && rowShown(r)) dirtyRows_ |= uint16_t(1u << r);
     }
 
     // The two strings in one line of the status's width.
@@ -1712,6 +1792,289 @@ private:
         for (volatile char* p = field; p < field + sizeof field; p++) *p = 0;
     }
 
+    // --- the DriveWire screen (Task 46) -----------------------------------------------
+
+    const char* dwSetupText() const
+    {
+        if (!dwSavedOn_) return "Off";
+        if (!settings_.network) return "On (Network Off)";
+        return dwSaved_.host[0] ? "On" : "On (no host)";
+    }
+    void dwInvalidate()
+    {
+        dwDrawn_ = -1;
+        dwPopDrawn_ = -1;
+        dwTextDrawn_ = false;
+    }
+    void openDw()
+    {
+        screen_ = MenuScreen::DriveWire;
+        dwRow_ = 0;
+        dwEdit_ = DwEdit::None;
+        dwConfirm_ = false;
+        dwInvalidate();
+        full_ = true;
+    }
+    void dwBack()
+    {
+        goScreen(MenuScreen::Setup);
+        row_ = int(SetupRow::DriveWire);
+        keepRowShown();
+    }
+    void dwBeginEdit(DwEdit e)
+    {
+        wipeText();
+        if (e == DwEdit::Host) snprintf(wfText_, sizeof wfText_, "%s", dwSaved_.host);
+        else snprintf(wfText_, sizeof wfText_, "%u", unsigned(dwSaved_.port));
+        dwEdit_ = e;
+        dwTextDrawn_ = false;
+    }
+    // The box closes: the screen underneath, whole.
+    void dwEndEdit()
+    {
+        wipeText();
+        dwEdit_ = DwEdit::None;
+        dwInvalidate();
+    }
+
+    MenuAct dwKey(MenuKey k)
+    {
+        if (dwEdit_ != DwEdit::None) return MenuAct::None;     // the box takes textKey's
+        if (dwConfirm_) {
+            // Restart the board? No / Yes, No first.
+            switch (k) {
+            case MenuKey::Up:   dwPopSel_ = 0; return MenuAct::None;
+            case MenuKey::Down: dwPopSel_ = 1; return MenuAct::None;
+            case MenuKey::Esc:
+            case MenuKey::Enter: {
+                const bool yes = k == MenuKey::Enter && dwPopSel_ == 1;
+                dwConfirm_ = false;
+                dwInvalidate();
+                return yes ? MenuAct::DwRestart : MenuAct::None;
+            }
+            default: return MenuAct::None;
+            }
+        }
+        switch (k) {
+        case MenuKey::Up:
+            if (dwRow_ > 0) dwRow_--;
+            return MenuAct::None;
+        case MenuKey::Down:
+            if (dwRow_ < int(DwRow::Count) - 1) dwRow_++;
+            return MenuAct::None;
+        case MenuKey::Esc:
+            dwBack();
+            return MenuAct::None;
+        case MenuKey::Enter:
+        case MenuKey::Left:
+        case MenuKey::Right:
+            break;
+        default:
+            return MenuAct::None;
+        }
+        switch (DwRow(dwRow_)) {
+        case DwRow::Enable:
+            dwPendOn_ = !dwSavedOn_;
+            dwPend_ = dwSaved_;
+            return MenuAct::DwToggle;
+        case DwRow::Server:
+            if (k == MenuKey::Enter) dwBeginEdit(DwEdit::Host);
+            return MenuAct::None;
+        case DwRow::Port:
+            if (k == MenuKey::Enter) dwBeginEdit(DwEdit::Port);
+            return MenuAct::None;
+        default:
+            if (k != MenuKey::Enter) return MenuAct::None;
+            dwConfirm_ = true;
+            dwPopSel_ = 0;
+            dwPopDrawn_ = -1;
+            return MenuAct::None;
+        }
+    }
+
+    // The host or port box: Enter saves a good value (DwSave), or gives the reason on the
+    // status line and stays; Esc closes it, saving nothing. Repeats type and delete.
+    MenuAct dwTextKey(TextKey k, uint8_t ascii, bool first)
+    {
+        const bool host = dwEdit_ == DwEdit::Host;
+        const size_t len = strlen(wfText_);
+        switch (k) {
+        case TextKey::Esc:
+            if (!first) return MenuAct::None;
+            status_[0] = 0;
+            dwEndEdit();
+            return MenuAct::None;
+        case TextKey::Enter: {
+            if (!first) return MenuAct::None;
+            NetDw dw = dwSaved_;
+            if (host) {
+                if (!netCfgDwHostOk(wfText_)) {
+                    setStatus("Host: letters, digits, . and - only");
+                    return MenuAct::None;
+                }
+                memset(dw.host, 0, sizeof dw.host);
+                memcpy(dw.host, wfText_, len);
+            } else if (!netCfgDwPortParse(wfText_, &dw.port)) {
+                setStatus("Port: a number from 1 to 65535");
+                return MenuAct::None;
+            }
+            status_[0] = 0;
+            dwPendOn_ = dwSavedOn_;
+            dwPend_ = dw;
+            dwEndEdit();
+            return MenuAct::DwSave;
+        }
+        case TextKey::Backspace:
+            if (len > 0) wfText_[len - 1] = 0;
+            dwFieldDirty_ = true;
+            return MenuAct::None;
+        default: {
+            const bool ok = host ? ascii >= 0x20 && ascii < 0x7F && len < kDwHostMax
+                                 : ascii >= '0' && ascii <= '9' && len < 5;
+            if (ok) {
+                wfText_[len] = char(ascii);
+                wfText_[len + 1] = 0;
+                dwFieldDirty_ = true;
+            }
+            return MenuAct::None;
+        }
+        }
+    }
+
+    // As renderWifiMain: the whole screen, or what changed (the panel, the rows, the status),
+    // then the box or the popup over it.
+    template<class C>
+    void renderDw(C& c)
+    {
+        using namespace menudraw;
+        if (full_) {
+            full_ = false;
+            dwInvalidate();
+        }
+        const bool over = dwConfirm_ || dwEdit_ != DwEdit::None;
+        if (dwDrawn_ < 0) {
+            sv_render_wide_frame(c, "DriveWire setup", kListHint);
+            paintDwPanel(c);
+            for (int i = 0; i < int(DwRow::Count); i++) paintDwRow(c, i, i == dwRow_);
+            dwPanelDirty_ = dwRowsDirty_ = false;
+            paintWifiStatus(c, true);
+        } else {
+            if (!over) {
+                if (dwPanelDirty_) {
+                    paintDwPanel(c);
+                    dwPanelDirty_ = false;
+                }
+                if (dwRowsDirty_) {
+                    for (int i = 0; i < int(DwRow::Count); i++) paintDwRow(c, i, i == dwRow_);
+                    dwRowsDirty_ = false;
+                } else if (dwDrawn_ != dwRow_) {
+                    paintDwRow(c, dwDrawn_, false);
+                    paintDwRow(c, dwRow_, true);
+                }
+            }
+            paintWifiStatus(c, false);  // under the box: a reason shows with it
+        }
+        dwDrawn_ = dwRow_;
+        if (dwConfirm_) paintDwConfirm(c);
+        else if (dwEdit_ != DwEdit::None) paintDwText(c);
+    }
+
+    // The WiFi panel's box: the link, the bytes, and "Restart to apply" while the file
+    // differs from what runs.
+    template<class C>
+    void paintDwPanel(C& c) const
+    {
+        using namespace menudraw;
+        const int x = SVW_LIST_X, y = WIFI_PANEL_Y, w = SVW_LIST_W;
+        c.fillRect(x, y, w, WIFI_PANEL_H, SVW_WHITE);
+        c.drawRect(x, y, w, WIFI_PANEL_H, SVW_DKBLUE);
+        char bytes[48];
+        snprintf(bytes, sizeof bytes, "%u to the server, %u from it", unsigned(dwTo_), unsigned(dwFrom_));
+        const char* const labels[2] = {"Link", "Bytes"};
+        c.setTextFont(1);
+        c.setTextDatum(TL_DATUM);
+        // A long host can make the link line wider than the panel: cut, with a ~.
+        char link[sizeof dwLink_];
+        snprintf(link, sizeof link, "%s", dwLink_);
+        for (size_t n = strlen(link); n > 1 && c.textWidth(link) > w - 64 - 8; n--) {
+            link[n - 2] = '~';
+            link[n - 1] = 0;
+        }
+        const char* const values[2] = {link, bytes};
+        for (int i = 0; i < 2; i++) {
+            const int ty = y + 6 + i * WIFI_PANEL_PITCH;
+            c.setTextColor(SVW_BLACK, SVW_WHITE);
+            c.drawString(labels[i], x + 16, ty);
+            c.setTextColor(SVW_DKBLUE, SVW_WHITE);
+            c.drawString(values[i], x + 64, ty);
+        }
+        if (dwNeedsRestart()) {
+            c.setTextColor(SVW_RED, SVW_WHITE);
+            c.drawString("Restart to apply", x + 64, y + 6 + 3 * WIFI_PANEL_PITCH);
+        }
+    }
+
+    template<class C>
+    void paintDwRow(C& c, int i, bool hl) const
+    {
+        using namespace menudraw;
+        static const char* const kLabel[] = {"DriveWire", "Server", "Port", "Restart now"};
+        static const uint8_t kIcon[] = {ROW_ICON_CHECK, ROW_ICON_WIFI, ROW_ICON_PAGE, ROW_ICON_STOP};
+        static_assert(sizeof kIcon == size_t(DwRow::Count), "an icon a row");
+        char port[8];
+        const char* value = nullptr;
+        switch (DwRow(i)) {
+        case DwRow::Enable: value = dwSavedOn_ ? "On" : "Off"; break;
+        case DwRow::Server: value = dwSaved_.host[0] ? dwSaved_.host : "none"; break;
+        case DwRow::Port:
+            snprintf(port, sizeof port, "%u", unsigned(dwSaved_.port));
+            value = port;
+            break;
+        default: break;
+        }
+        const int y = WIFI_LIST_Y + i * SVW_ROW_H;
+        sv_render_wide_row(c, y, kLabel[i], value, hl);
+        draw_row_icon(c, kIcon[i], SVW_ICON_X, y + 2, hl ? SVW_DKBLUE : SVW_GREEN, hl ? SVW_WHITE : SVW_BLACK);
+    }
+
+    template<class C>
+    void paintDwConfirm(C& c)
+    {
+        using namespace menudraw;
+        const bool all = dwPopDrawn_ < 0;
+        if (!all && dwPopDrawn_ == dwPopSel_) return;
+        const int ry = sv_render_popup(c, "Restart now", "Restart the board?", "The saved settings apply after it.", 2, all);
+        static const char* const kLabel[2] = {"No", "Yes"};
+        for (int i = 0; i < 2; i++) {
+            if (!all && i != dwPopSel_ && i != dwPopDrawn_) continue;
+            sv_render_popup_row(c, ry + i * SVP_ROW_H, kLabel[i], nullptr, i == dwPopSel_);
+        }
+        dwPopDrawn_ = dwPopSel_;
+    }
+
+    // The entry box, as the WiFi one: the text with its tail in view and a _ cursor; only the
+    // field after a key.
+    template<class C>
+    void paintDwText(C& c)
+    {
+        using namespace menudraw;
+        const bool host = dwEdit_ == DwEdit::Host;
+        const bool all = !dwTextDrawn_;
+        if (!all && !dwFieldDirty_) return;
+        const int ry = sv_render_popup(c, host ? "DriveWire server" : "DriveWire port",
+                                       host ? "IPv4 address or name; empty for none." : "The server's TCP port, 1 to 65535.",
+                                       "ENTER saves, ESC cancels.", 1, all);
+        dwTextDrawn_ = true;
+        dwFieldDirty_ = false;
+        char field[kDwHostMax + 2];
+        const size_t len = strlen(wfText_), keep = 39;
+        snprintf(field, sizeof field, "%s_", len > keep ? wfText_ + len - keep : wfText_);
+        c.setTextFont(2);
+        const char* shown = field;
+        while (shown[1] && c.textWidth(shown) > kFieldMaxW) shown++;
+        sv_render_popup_row(c, ry, shown, nullptr, true);
+    }
+
     // --- painting -----------------------------------------------------------------
 
     int cursorNow() const
@@ -1792,10 +2155,10 @@ private:
             }
             break;
         default: {
-            uint8_t rows = dirtyRows_;
-            if (drawnCursor_ != cursor) rows |= uint8_t((1u << drawnCursor_) | (1u << cursor));
+            uint16_t rows = dirtyRows_;
+            if (drawnCursor_ != cursor) rows |= uint16_t((1u << drawnCursor_) | (1u << cursor));
             if (screen_ == MenuScreen::Setup && drawnSetupTop_ != setupTop_) {
-                rows = 0xFF;                    // a scroll: the whole list
+                rows = 0xFFFF;                  // a scroll: the whole list
                 drawnSetupTop_ = setupTop_;
             }
             for (int i = topRow(); i < topRow() + visibleRows(); i++)
@@ -1862,9 +2225,11 @@ private:
             }
         } else {
             static const char* const kLabel[] = {"Joystick", "Keyboard Mode", "Keyboard Language", "Key Mapper",
-                                                 "Perf overlay", "Network", "WiFi", "Debug Server"};
+                                                 "Perf overlay", "Network", "DriveWire", "WiFi", "Debug Server"};
             static const uint8_t kIcon[] = {ROW_ICON_JOYSTICK, ROW_ICON_KEYBOARD, ROW_ICON_LANGUAGE, ROW_ICON_KEYCAP,
-                                            ROW_ICON_WIFI, ROW_ICON_WIFI, ROW_ICON_WIFI, ROW_ICON_CHECK};
+                                            ROW_ICON_WIFI, ROW_ICON_WIFI, ROW_ICON_HARDDISK, ROW_ICON_WIFI, ROW_ICON_CHECK};
+            static_assert(sizeof kLabel / sizeof kLabel[0] == size_t(SetupRow::Count), "a label a row");
+            static_assert(sizeof kIcon == size_t(SetupRow::Count), "an icon a row");
             label = kLabel[i];
             icon = kIcon[i];
             switch (SetupRow(i)) {
@@ -1882,6 +2247,7 @@ private:
                          settings_.network != netRunning_ ? " (restart)" : "");
                 value = buf;
                 break;
+            case SetupRow::DriveWire: value = dwSetupText(); break;
             case SetupRow::Wifi:     value = wifi_; break;
             case SetupRow::Debug:    value = debugText_[0] ? debugText_ : "Off"; break;
             default:                 value = settings_.perfOn ? "On" : "Off"; break;
@@ -2061,6 +2427,15 @@ private:
     int wfDrawn_ = -1, wfPopDrawn_ = -1, netDrawn_ = -1, netDrawnTop_ = 0;
     bool wfTextDrawn_ = false, wfFieldDirty_ = false, wfPanelDirty_ = false, wfRowsDirty_ = false;
     char wfDrawnStatus_[kMenuCols + 1] = {};
+    // The DriveWire screen: the file's values and this boot's, the save asked for, the panel,
+    // where the user is, and what is painted (dwDrawn_ -1 = all of it).
+    bool dwSavedOn_ = false, dwRunOn_ = false, dwPendOn_ = false;
+    NetDw dwSaved_ = {"", kDwDefaultPort, false}, dwRun_ = {"", kDwDefaultPort, false}, dwPend_ = {};
+    char dwLink_[64] = "Off";
+    uint32_t dwTo_ = 0, dwFrom_ = 0;
+    int dwRow_ = 0, dwPopSel_ = 0, dwDrawn_ = -1, dwPopDrawn_ = -1;
+    DwEdit dwEdit_ = DwEdit::None;
+    bool dwConfirm_ = false, dwTextDrawn_ = false, dwFieldDirty_ = false, dwPanelDirty_ = false, dwRowsDirty_ = false;
     int listCursor_ = 0, listTop_ = 0;
     unsigned heapK_ = 0, psramK_ = 0;
     const char* buildDate_ = nullptr;
@@ -2071,7 +2446,7 @@ private:
 
     // What is on the screen, so a key repaints only what it changed (s_tile_drawn).
     bool full_ = true, popFull_ = false, listDirty_ = false;
-    uint8_t dirtyRows_ = 0;
+    uint16_t dirtyRows_ = 0;
     int drawnCursor_ = 0, drawnTop_ = 0, drawnPopSel_ = 0;
     char drawnStatus_[kMenuCols + 1] = {};
 };

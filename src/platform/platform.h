@@ -233,6 +233,12 @@ bool networkConfigSaveDebug(bool on);
 // (netCfgSerializeDw), every other line kept, for the next boot. False on any failure, with
 // why a short reason; the file is then as it was. From a core 0 task, blocking it on the card.
 bool networkConfigSaveDw(bool on, const NetDw& dw, char* why, size_t whyLen);
+// DriveWire as network.cfg has it now (netCfgDwSaved, as of the boot's load and the DriveWire
+// saves since): true for drivewire=on, and *dw the host ("" for none), port and ROM variant.
+// Setup's DriveWire screen shows it and saves from it. Takes the file's lock: inputTask.
+bool networkDwSaved(NetDw* dw);
+// drivewire= as this boot read it (with dwConfig(), what this boot runs).
+bool networkDwBootOn();
 bool networkDebugSaved();       // debug= as of the boot's load and the saves since
 bool networkRunning();          // the layout this boot has
 bool networkSaved();            // what the next boot will read
@@ -296,11 +302,11 @@ struct DwStats {
     uint32_t resyncs, resyncDiscarded;      // CoCo resets on the connection; old-reply bytes thrown away
 };
 void dwStats(DwStats* out);
-// Before a deliberate restart (Task 44b's Save & Restart): the connection is closed with a
+// Before a deliberate restart (Setup's DriveWire screen, Restart now; /api/bus): the connection is closed with a
 // FIN, and the task then stays stopped. Waits up to timeoutMs; false if it did not finish.
 // A power cycle sends no FIN: single-connection servers then need a restart (README).
 bool dwShutdown(uint32_t timeoutMs);
-// What network.cfg had at boot for Setup's DriveWire screen (Task 44b): host ("" if none),
+// What network.cfg had at boot, for Setup's DriveWire screen's "Restart to apply": host ("" if none or not Ok),
 // port and the ROM variant (dw_rom=timeout).
 const NetDw& dwConfig();
 // The byte trace for the debug API's /api/becker (Task 45e): the Becker port's accesses
