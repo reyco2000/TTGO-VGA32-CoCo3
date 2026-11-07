@@ -464,8 +464,11 @@ End runLink(int s, int* err)
             // ring and goes first on the new connection. t again: the recv may have stamped
             // the pacer later than t.
             t = now();
-            const DwPortReturn::Link l{c.pacer.active(t), b.txPending() || !s_chunk.done(), b.rxPending() != 0,
-                                       c.unanswered || s_replay.pending() != 0, b.resetRequested()};
+            // g_paused: an atomic that emuTask (core 1) writes and this task (core 0) only loads.
+            // A stale true (just resumed) only delays the move.
+            const DwPortReturn::Link l{c.pacer.active(t), b.rxPending() != 0,
+                                       c.unanswered || s_replay.pending() != 0, b.resetRequested(),
+                                       g_paused.load(std::memory_order_acquire), c.pacer.quietFor(t)};
             if (s_portReturn.checkDue(l, t) && s_portReturn.move(fixedPortFree())) {
                 s_portReturns.store(s_portReturn.returns(), std::memory_order_relaxed);
                 return End::PortReturn;

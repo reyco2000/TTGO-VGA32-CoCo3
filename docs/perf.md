@@ -682,10 +682,15 @@ and with INADDR_ANY any pcb on the port is ERR_USE; the bound, unconnected pcb i
 the link is closed gracefully (the server reads a FIN and goes back to `accept()`) and the
 board reconnects from 48504 at once (`portReturns=`, `port_returns`, `dw: local port 48504
 free again`). A stale 48504 connection still on the server is cleared by that SYN, as after a
-power cycle. A request in flight is never cut: the look and the close are in the same pass of
+power cycle. A request in flight is never cut: the move also needs 2 s (`DwPortReturn::kMoveQuietMs`) with
+no byte either way, counted in running time only, and never while the machine is paused
+(`g_paused`: menu, debug API, screenshot), so it cannot fall in the gap where a READEX waits
+for the CoCo's checksum. The look and the close are in the same pass of
 the loop, nothing is sent between them, and a request the CoCo writes from then on waits in
 the tx ring and goes first on the new connection (and were one already out, Task 52's replay
-would send it again). The cost is one reconnect, a few hundred ms, at a quiet moment.
+would send it again). The cost is one reconnect at a quiet moment: a few hundred ms normally; with a stale
+48504 connection still on the server about 4 s (the SYN is dropped while the server's accept
+queue still holds the old connection, one `Failed (116)` and the 1 s retry).
 
 A pyDriveWire restart leaves the PC's side of `65504 <-> 48504` in TIME_WAIT for 60 s; the
 board's SYN into it draws an ACK, lwIP's RST clears it and the next SYN connects, unless the

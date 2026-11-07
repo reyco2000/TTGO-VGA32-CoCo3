@@ -159,7 +159,8 @@ struct DwLocalPort {
 // lives until the next drop, maybe hours: a power cycle then meets the server's stale
 // connection on that port, which the board's SYN from kPort does not name, and the old hang
 // is back. So while the link is on an ephemeral port, at an idle moment (idle(): nothing in
-// flight either way, the CoCo has read everything, no reset pending) and at most every
+// flight either way, the CoCo has read everything, no reset pending, the machine not paused,
+// and kMoveQuietMs without a byte either way, running time only) and at most every
 // kCheckMs, the caller asks whether kPort is free on the board (no lwIP pcb has it: its
 // TIME_WAIT or a FIN_WAIT after a WiFi loss is gone); if so (move), it closes the link
 // gracefully and reconnects from kPort at once. The server sees a FIN and accepts the new
@@ -168,24 +169,34 @@ struct DwLocalPort {
 class DwPortReturn {
 public:
     static constexpr uint32_t kCheckMs = 10000;
+    // No byte either way for this long, with the machine running (not paused for any of it): a
+    // READEX has a moment where only the CoCo is owed (its checksum after the 256 data bytes),
+    // which the pacer's 20 ms cannot tell from idle once the emulator has been stopped there.
+    static constexpr uint32_t kMoveQuietMs = 2000;
     struct Link {
         bool active;            // DwPacer: a reply due, or bytes moving in the last kQuietMs
-        bool txQueued;          // the tx ring or the chunk holds bytes
         bool rxUnread;          // the CoCo has not read all the server sent
         bool unanswered;        // bytes sent on this connection since the server's last (or a copy held)
         bool resetPending;      // a CoCo reset not yet resynced
+        bool paused;            // the machine is paused (g_paused: menu, debug API, screenshot)
+        uint32_t quietMs;       // ms since the last byte either way (DwPacer::quietFor)
     };
-    static bool idle(const Link& l) { return !(l.active || l.txQueued || l.rxUnread || l.unanswered || l.resetPending); }
+    static bool idle(const Link& l) { return !(l.active || l.rxUnread || l.unanswered || l.resetPending || l.paused); }
 
     void connected(bool fixed, uint32_t nowMs)
     {
         away_ = !fixed;
         checkAt_ = nowMs;
+        pausedAt_ = nowMs - kMoveQuietMs;
     }
-    // Each idle look while connected: true when the caller checks kPort now.
+    // Each idle look while connected: true when the caller checks kPort now. Every look
+    // while paused restarts the quiet, so it counts running time only.
     bool checkDue(const Link& l, uint32_t nowMs)
     {
+        if (l.paused) pausedAt_ = nowMs;
         if (!away_ || !idle(l) || nowMs - checkAt_ < kCheckMs) return false;
+        const uint32_t sincePause = nowMs - pausedAt_;
+        if ((l.quietMs < sincePause ? l.quietMs : sincePause) < kMoveQuietMs) return false;
         checkAt_ = nowMs;
         return true;
     }
@@ -202,7 +213,7 @@ public:
 
 private:
     bool away_ = false;
-    uint32_t checkAt_ = 0, returns_ = 0;
+    uint32_t checkAt_ = 0, pausedAt_ = 0, returns_ = 0;
 };
 
 // How the client waits while connected (dw_client.cpp). Idle: no lwIP call but a recv every
@@ -237,6 +248,8 @@ public:
         if (awaiting_ && nowMs - sentAt_ < kAwaitMaxMs) return true;
         return nowMs - lastAt_ < kQuietMs;
     }
+    // ms since the last byte either way (a send or a receive).
+    uint32_t quietFor(uint32_t nowMs) const { return nowMs - lastAt_; }
     bool awaiting(uint32_t nowMs) const { return awaiting_ && nowMs - sentAt_ < kAwaitMaxMs; }
     // While idle: true every kLivenessMs (the caller then does one recv).
     bool livenessDue(uint32_t nowMs)

@@ -151,9 +151,12 @@ at least 2 minutes (TCP's TIME_WAIT, longer while a FIN it could not send is ret
 reconnect goes from another port (serial: `dw: local port 48504 not usable`,
 `portFallbacks=`, `port_fallbacks` in the debug API), and the server may still hold the old
 connection. The board then goes back to 48504 by itself: once the port is free on the board,
-at a moment when no request is waiting for a reply (it looks at most every 10 s), it closes
-the connection properly and reconnects from 48504 (`dw: local port 48504 free again`,
-`portReturns=`, `port_returns` in the debug API). A restart from the menu closes the
+at a moment when no request is waiting for a reply and the CoCo has been quiet for 2 s, with the
+machine not paused (it looks at most every 10 s), it closes the connection properly and
+reconnects from 48504 (`dw: local port 48504 free again`, `portReturns=`, `port_returns` in
+the debug API). It needs a quiet CoCo: NitrOS-9 polling DriveWire all the time can keep it off
+the fixed port. Before a power cycle, check that `port_returns` has gone up (or that
+`port_fallbacks` is 0); on an ephemeral port a power cycle can hang the DriveWire boot as before. A restart from the menu closes the
 connection properly first. On the server's PC, `net.ipv4.tcp_rfc1337 = 1` makes a reconnect
 after a pyDriveWire restart take up to about 60 s (the PC's TIME_WAIT on the same port pair);
 the default, 0, does not.

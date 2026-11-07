@@ -226,9 +226,9 @@ connection: only one whole HDB-DOS disk request (READEX or WRITE), only with the
 ROM, never after the reply has started or a CoCo reset, on up to 3 connections and within
 120 s (README, DriveWire). `port_fallbacks` counts the connection tries that went from an
 ephemeral port because the board's fixed local port (48504) was still in use on the board
-(its own TIME_WAIT after a close it started, README). `port_returns` counts the times the
+(its own TIME_WAIT after a close it started, or a FIN_WAIT after a WiFi loss, README). `port_returns` counts the times the
 link, on an ephemeral port, was closed at an idle moment to reconnect from 48504 once it was
-free again. `replay_skipped` counts the unanswered copies not sent again (not
+free again; each adds 1 to `connects` and shows `Connecting` for a moment (not a drop). `replay_skipped` counts the unanswered copies not sent again (not
 one whole request, the timeout ROM, too old, too many tries). `replay_overflows` counts the
 times more than 512 bytes went unanswered, so nothing was kept to send again. `server_lost` counts the connections dropped because the server
 vanished (powered off, off the network): TCP keepalive probes it after 5 s with nothing

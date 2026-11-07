@@ -3879,14 +3879,16 @@ void test_dw_local_port_open_order()
 void test_dw_port_return_rule()
 {
     using L = DwPortReturn::Link;
-    const L idle{};
+    const uint32_t q = DwPortReturn::kMoveQuietMs;
+    TEST_ASSERT_EQUAL_UINT(2000, q);
+    const L idle{false, false, false, false, false, q};
     // Busy: each reason alone.
     TEST_ASSERT_TRUE(DwPortReturn::idle(idle));
-    TEST_ASSERT_FALSE(DwPortReturn::idle(L{true, false, false, false, false}));    // the pacer: a reply due, bytes moving
-    TEST_ASSERT_FALSE(DwPortReturn::idle(L{false, true, false, false, false}));    // the tx ring or the chunk
-    TEST_ASSERT_FALSE(DwPortReturn::idle(L{false, false, true, false, false}));    // rx the CoCo has not read
-    TEST_ASSERT_FALSE(DwPortReturn::idle(L{false, false, false, true, false}));    // sent, not answered (the copy too)
-    TEST_ASSERT_FALSE(DwPortReturn::idle(L{false, false, false, false, true}));    // a CoCo reset pending
+    TEST_ASSERT_FALSE(DwPortReturn::idle(L{true, false, false, false, false, q}));     // the pacer: a reply due, bytes moving
+    TEST_ASSERT_FALSE(DwPortReturn::idle(L{false, true, false, false, false, q}));     // rx the CoCo has not read
+    TEST_ASSERT_FALSE(DwPortReturn::idle(L{false, false, true, false, false, q}));     // sent, not answered (the copy too)
+    TEST_ASSERT_FALSE(DwPortReturn::idle(L{false, false, false, true, false, q}));     // a CoCo reset pending
+    TEST_ASSERT_FALSE(DwPortReturn::idle(L{false, false, false, false, true, q}));     // the machine paused
 
     const uint32_t k = DwPortReturn::kCheckMs;
     TEST_ASSERT_EQUAL_UINT(10000, k);
@@ -3901,7 +3903,7 @@ void test_dw_port_return_rule()
     TEST_ASSERT_TRUE(p.away());
     TEST_ASSERT_FALSE(p.checkDue(idle, t0 + k - 1));
     // Busy -> stay, however long it lasts.
-    const L busy{false, false, false, true, false};
+    const L busy{false, false, true, false, false, q};
     TEST_ASSERT_FALSE(p.checkDue(busy, t0 + k));
     TEST_ASSERT_FALSE(p.checkDue(busy, t0 + 5 * k));
     // Idle, the port still taken -> stay; the next check kCheckMs later.
@@ -3925,6 +3927,36 @@ void test_dw_port_return_rule()
     TEST_ASSERT_TRUE(p.checkDue(idle, t0 + 31 * k));
     TEST_ASSERT_TRUE(p.move(true));
     TEST_ASSERT_EQUAL_UINT(2, p.returns());
+}
+
+// Task 53c (N1): the move waits for kMoveQuietMs with no byte either way, and never while the
+// machine is paused, nor right after (the quiet counts running time only: a pause between a
+// READEX's 256 bytes and its checksum must not look like two quiet seconds).
+void test_dw_port_return_waits_for_quiet_and_running()
+{
+    using L = DwPortReturn::Link;
+    const uint32_t q = DwPortReturn::kMoveQuietMs, k = DwPortReturn::kCheckMs;
+    const uint32_t t0 = 0xFFFFF000u;
+    const auto link = [](bool paused, uint32_t quiet) { return L{false, false, false, false, paused, quiet}; };
+    DwPortReturn p;
+    // Quiet under kMoveQuietMs: stay (and the check is not used up).
+    p.connected(false, t0);
+    TEST_ASSERT_FALSE(p.checkDue(link(false, 0), t0 + k));
+    TEST_ASSERT_FALSE(p.checkDue(link(false, q - 1), t0 + k));
+    TEST_ASSERT_TRUE(p.checkDue(link(false, q), t0 + k));
+    // Paused: stay, however long.
+    p.connected(false, t0);
+    TEST_ASSERT_FALSE(p.checkDue(link(true, 100 * q), t0 + k));
+    TEST_ASSERT_FALSE(p.checkDue(link(true, 100 * q), t0 + 5 * k));
+    // Resumed: the quiet is counted from the last look at the pause, not from the last byte.
+    TEST_ASSERT_FALSE(p.checkDue(link(false, 100 * q), t0 + 5 * k + 1));
+    TEST_ASSERT_FALSE(p.checkDue(link(false, 100 * q), t0 + 5 * k + q - 1));
+    TEST_ASSERT_TRUE(p.checkDue(link(false, 100 * q), t0 + 5 * k + q));
+    // Both short: the shorter wins (a byte after the pause restarts the quiet).
+    p.connected(false, t0);
+    TEST_ASSERT_FALSE(p.checkDue(link(true, 0), t0 + k));
+    TEST_ASSERT_FALSE(p.checkDue(link(false, 5), t0 + k + 2 * q));
+    TEST_ASSERT_TRUE(p.checkDue(link(false, q + 5), t0 + k + 2 * q + 1));
 }
 
 void test_dw_replay_cleared_by_a_reply_or_a_reset()
@@ -5398,6 +5430,7 @@ int main(int, char**)
     RUN_TEST(test_dw_local_port_fallback);
     RUN_TEST(test_dw_local_port_open_order);
     RUN_TEST(test_dw_port_return_rule);
+    RUN_TEST(test_dw_port_return_waits_for_quiet_and_running);
     RUN_TEST(test_dw_replay_start_skipped_after_its_tries);
     RUN_TEST(test_dw_replay_cleared_by_a_reply_or_a_reset);
     RUN_TEST(test_dw_replay_overflow_keeps_nothing);
