@@ -1689,6 +1689,17 @@ private:
         if (wfForget_) paintForget(c);
     }
 
+    // src copied to dst (size n), cut and ended with a ~ until it is no wider than maxW.
+    template<class C>
+    static void cutToWidth(C& c, char* dst, size_t n, const char* src, int maxW)
+    {
+        snprintf(dst, n, "%s", src);
+        for (size_t k = strlen(dst); k > 1 && c.textWidth(dst) > maxW; k--) {
+            dst[k - 2] = '~';
+            dst[k - 1] = 0;
+        }
+    }
+
     // draw_status_panel: big signal bars (accent when connected, grey otherwise), the State,
     // SSID, IP and DriveWire lines, and a fifth for a note. Never the password.
     template<class C>
@@ -1704,8 +1715,11 @@ private:
             c.fillRect(x + 16 + b * 16, y + 10 + 28 - h, 12, h, up ? SVW_DKBLUE : SVW_GRAY);
         }
         const char* const labels[4] = {"State", "SSID", "IP", "DriveWire"};
-        const char* const values[4] = {panel_.state, panel_.ssid[0] ? panel_.ssid : "-", panel_.ip,
-                                       panel_.dw[0] ? panel_.dw : "Off"};
+        // The SSID and the DriveWire line can be wider than the panel: cut, with a ~.
+        char ssid[sizeof panel_.ssid], dw[sizeof panel_.dw];
+        cutToWidth(c, ssid, sizeof ssid, panel_.ssid[0] ? panel_.ssid : "-", w - 160 - 8);
+        cutToWidth(c, dw, sizeof dw, panel_.dw[0] ? panel_.dw : "Off", w - 160 - 8);
+        const char* const values[4] = {panel_.state, ssid, panel_.ip, dw};
         c.setTextFont(1);
         c.setTextDatum(TL_DATUM);
         for (int i = 0; i < 4; i++) {
@@ -2040,11 +2054,7 @@ private:
         c.setTextDatum(TL_DATUM);
         // A long host can make the link line wider than the panel: cut, with a ~.
         char link[sizeof dwLink_];
-        snprintf(link, sizeof link, "%s", dwLink_);
-        for (size_t n = strlen(link); n > 1 && c.textWidth(link) > w - 64 - 8; n--) {
-            link[n - 2] = '~';
-            link[n - 1] = 0;
-        }
+        cutToWidth(c, link, sizeof link, dwLink_, w - 64 - 8);
         const char* const values[2] = {link, bytes};
         for (int i = 0; i < 2; i++) {
             const int ty = y + 6 + i * WIFI_PANEL_PITCH;

@@ -3517,15 +3517,26 @@ void test_wifi_panel_shows_the_drivewire_line()
     WifiPanel q = p;
     snprintf(q.dw, sizeof q.dw, "Failed (113)");
     TEST_ASSERT_TRUE(m.setWifiPanel(q));
-    // A 63-character line ends inside the panel; the note goes under it.
+    // A 63-character line is cut with a ~ and ends inside the panel; the note goes under it.
     memset(q.dw, 'x', 63);
     q.dw[63] = 0;
     m.setWifiPanel(q);
     m.setWifiNote("Not saved: cannot write the card");
     renderChanges(m);
-    const Text* longest = find(q.dw);
+    const Text* longest = find("xxxx");
     TEST_ASSERT_NOT_NULL(longest);
-    TEST_ASSERT_TRUE(longest->x + 63 * 6 <= SVW_LIST_X + SVW_LIST_W - 1);
+    TEST_ASSERT_TRUE(longest->s.size() < 63);
+    TEST_ASSERT_EQUAL_CHAR('~', longest->s.back());
+    TEST_ASSERT_TRUE(longest->x + g_canvas.textWidth(longest->s.c_str()) <= SVW_LIST_X + SVW_LIST_W - 8);
+    // A 32-character SSID ends inside the panel too (cut with a ~ only if it is wider).
+    WifiPanel r = q;
+    snprintf(r.ssid, sizeof r.ssid, "%s", std::string(32, 'S').c_str());
+    m.setWifiPanel(r);
+    renderChanges(m);
+    const Text* ssid = find("SSSS");
+    TEST_ASSERT_NOT_NULL(ssid);
+    TEST_ASSERT_TRUE(ssid->s.size() == 32 || ssid->s.back() == '~');
+    TEST_ASSERT_TRUE(ssid->x + g_canvas.textWidth(ssid->s.c_str()) <= SVW_LIST_X + SVW_LIST_W - 8);
     const Text* note = find("Not saved: cannot write the card");
     TEST_ASSERT_TRUE(note->y >= longest->y + 9);
     TEST_ASSERT_TRUE(note->y + 8 <= WIFI_PANEL_Y + WIFI_PANEL_H);
