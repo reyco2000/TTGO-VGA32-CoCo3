@@ -468,6 +468,15 @@ bool dumpFileExists(const char* name)
     return exists(full);
 }
 
+// stat() on the mount root is not reliable; opendir() is what the Disks browser uses.
+bool cardPresent()
+{
+    DIR* d = opendir(kSdMountPath);
+    if (!d) return false;
+    closedir(d);
+    return true;
+}
+
 // The dump page at rest: the name the next dump takes and the RAM it writes.
 DumpView dumpIdleView()
 {
@@ -476,7 +485,7 @@ DumpView dumpIdleView()
     bool hd6309;
     emuMachineNow(&blocks, &hd6309);
     v.ramKB = blocks * 8;
-    v.card = exists(kSdMountPath);
+    v.card = cardPresent();
     if (v.card) dbgDumpName(dumpFileExists, v.name);
     return v;
 }
