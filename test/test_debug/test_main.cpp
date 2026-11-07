@@ -655,6 +655,21 @@ void test_send_guard_error_zero_and_limits()
 }
 
 // Task 45e: /api/becker's event entries and the chunk framing around them.
+// Task 51: /api/key during an API pause. A key for the CoCo waits (its scan does not run);
+// the firmware's own keys and anything while the menu is open go at once.
+void test_inject_waits_while_api_paused()
+{
+    TEST_ASSERT_FALSE(dbgInjectWaits(kVkA, false, false));          // running
+    TEST_ASSERT_TRUE(dbgInjectWaits(kVkA, true, false));            // API pause, menu shut
+    TEST_ASSERT_TRUE(dbgInjectWaits(kVkReturn, true, false));
+    TEST_ASSERT_FALSE(dbgInjectWaits(kVkA, true, true));            // the menu takes it
+    TEST_ASSERT_FALSE(dbgInjectWaits(kVkA, false, true));
+    for (uint16_t vk : {kVkF3, kVkF11, kVkF12}) TEST_ASSERT_FALSE(dbgInjectWaits(vk, true, false));
+    TEST_ASSERT_TRUE(dbgInjectWaits(kVkF1, true, false));           // the CoCo's F1
+    // The queue's depth bounds the wait: a key sent to the full queue is refused (503).
+    TEST_ASSERT_EQUAL_INT(8, kDbgInjectDepth);
+}
+
 void test_becker_event_json()
 {
     char b[64];
@@ -725,6 +740,7 @@ int main()
     RUN_TEST(test_pause_holders);
     RUN_TEST(test_hid_table);
     RUN_TEST(test_trace_ring);
+    RUN_TEST(test_inject_waits_while_api_paused);
     RUN_TEST(test_becker_event_json);
     RUN_TEST(test_net_event_json);
     RUN_TEST(test_chunk_frame);

@@ -715,6 +715,20 @@ constexpr uint16_t kVkF12 = 170;   // VK_F12
 
 struct DbgKey { uint16_t vk; bool shift; };
 
+// /api/key's queue to inputTask (input_ps2.cpp): this many keys at most. A key sent to a full
+// queue is refused with 503, never dropped.
+constexpr int kDbgInjectDepth = 8;
+// While the API holds the pause and the menu is shut, the CoCo's keyboard scan does not run,
+// so a key pressed and let go then would be lost: such a key, the next out of the queue,
+// waits (and one already down stays down) until the machine runs again. The firmware's own keys,
+// F3 (the menu), F11 (perf overlay) and F12 (reset), go at once, and so does every key while
+// the menu is open (the menu reads it).
+inline bool dbgInjectWaits(uint16_t vk, bool apiPaused, bool menuOpen)
+{
+    if (!apiPaused || menuOpen) return false;
+    return vk != kVkF3 && vk != kVkF11 && vk != kVkF12;
+}
+
 // USB HID keyboard usage (0x04..0x63) to the FabGL key. False for a usage not in the table.
 // The US layout without shift: shifted symbols are sent as shift plus the key by the caller.
 inline bool dbgHidToKey(uint8_t hid, DbgKey* out)

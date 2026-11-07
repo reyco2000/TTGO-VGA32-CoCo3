@@ -272,11 +272,13 @@ enum class KeyboardRow : uint8_t { Mode, Language, KeyMapper, Count };
 // Off, On (no host), On (Network Off)); Enter opens the DriveWire screen. Debug is the Debug
 // Server row (On / Off, saved as debug= in network.cfg).
 enum class NetworkRow : uint8_t { Network, Wifi, DriveWire, Debug, Count };
-// A list longer than the window scrolls (rowsTop_); none is now, but Disks and Machine must fit.
+// Every list fits its window: none scrolls (the Setup scroll of Task 45c went with Task 47).
 static_assert(int(SetupRow::Count) <= 16 && int(KeyboardRow::Count) <= 16 && int(NetworkRow::Count) <= 16 &&
               int(DisksRow::Count) <= 16 && int(MachineRow::Count) <= 16, "dirtyRows_ is 16 bits");
-static_assert(int(DisksRow::Count) <= menudraw::SVW_LIST_ROWS && int(MachineRow::Count) <= menudraw::SVW_LIST_ROWS,
-              "the Disks and Machine lists must fit");
+static_assert(int(SetupRow::Count) <= menudraw::SVW_LIST_ROWS && int(KeyboardRow::Count) <= menudraw::SVW_LIST_ROWS &&
+              int(NetworkRow::Count) <= menudraw::SVW_LIST_ROWS && int(DisksRow::Count) <= menudraw::SVW_LIST_ROWS &&
+              int(MachineRow::Count) <= menudraw::SVW_LIST_ROWS,
+              "every list must fit its window");
 
 class MenuModel {
 public:
@@ -485,7 +487,6 @@ public:
         markRow(MenuScreen::Network, int(NetworkRow::Debug));
         return true;
     }
-    int rowsTop() const { return rowsTop_; }       // the list window's first row
 
     // --- the WiFi screen (sv_wifi.cpp) ---------------------------------------------
     // Name and password entry: every key but F3 comes through textKey, repeats too (first
@@ -730,7 +731,7 @@ public:
     int rowY(int i) const
     {
         using namespace menudraw;
-        return SVW_LIST_Y + (SVW_LIST_ROWS - visibleRows()) / 2 * SVW_ROW_H + (i - topRow()) * SVW_ROW_H;
+        return SVW_LIST_Y + (SVW_LIST_ROWS - rowCount()) / 2 * SVW_ROW_H + i * SVW_ROW_H;
     }
     // What the status line shows: the last message, or on the file list its note.
     const char* statusText() const
@@ -785,7 +786,6 @@ private:
     {
         screen_ = s;
         if (s != MenuScreen::Main) row_ = 0;
-        rowsTop_ = 0;
         full_ = true;
     }
     // Back from a screen to the list row that opened it.
@@ -793,7 +793,6 @@ private:
     {
         goScreen(s);
         row_ = row;
-        keepRowShown();
     }
 
     // sv_menu_on_key: the arrows don't wrap; Esc closes.
@@ -823,18 +822,6 @@ private:
         return MenuAct::None;
     }
 
-    // The rows the window shows, and the first of them (a list longer than the window
-    // scrolls; none is now).
-    int visibleRows() const { return std::min(rowCount(), menudraw::SVW_LIST_ROWS); }
-    int topRow() const { return rowsTop_; }
-    bool rowShown(int i) const { return i >= topRow() && i < topRow() + visibleRows(); }
-    // Scroll the window just far enough to show the cursor.
-    void keepRowShown()
-    {
-        if (row_ < rowsTop_) rowsTop_ = row_;
-        if (row_ >= rowsTop_ + menudraw::SVW_LIST_ROWS) rowsTop_ = row_ - menudraw::SVW_LIST_ROWS + 1;
-    }
-
     int rowCount() const
     {
         switch (screen_) {
@@ -854,11 +841,9 @@ private:
         switch (k) {
         case MenuKey::Up:
             if (row_ > 0) row_--;
-            keepRowShown();
             return MenuAct::None;
         case MenuKey::Down:
             if (row_ < rowCount() - 1) row_++;
-            keepRowShown();
             return MenuAct::None;
         case MenuKey::Esc:
             if (screen_ == MenuScreen::Keyboard) backTo(MenuScreen::Setup, int(SetupRow::Keyboard));
@@ -1115,7 +1100,7 @@ private:
 
     void markRow(MenuScreen s, int r)
     {
-        if (screen_ == s && rowShown(r)) dirtyRows_ |= uint16_t(1u << r);
+        if (screen_ == s) dirtyRows_ |= uint16_t(1u << r);
     }
     // The rows that show the Network setting: its own, DriveWire's (On (Network Off)) and
     // Setup's summary.
@@ -1723,6 +1708,7 @@ private:
     template<class C>
     static void cutToWidth(C& c, char* dst, size_t n, const char* src, int maxW)
     {
+        if (!n) return;     // snprintf writes nothing then, and dst is not a string
         snprintf(dst, n, "%s", src);
         for (size_t k = strlen(dst); k > 1 && c.textWidth(dst) > maxW; k--) {
             dst[k - 2] = '~';
@@ -1871,10 +1857,19 @@ private:
         const int ry = sv_render_popup(c, pass ? "WiFi password" : "Network name", msg1, msg2, 1, all);
         wfTextDrawn_ = true;
         wfFieldDirty_ = false;
-        char field[kWifiPassMax + 2];
+        paintEntryField(c, ry);
+    }
+
+    // The entry field of the WiFi and DriveWire text popups, at row ry: wfText_ with its tail
+    // in view (the last 39 characters, fewer if wide glyphs would run past the row in font 2,
+    // as the row draws it) and a _ cursor. The copy is wiped: it may hold a password.
+    template<class C>
+    void paintEntryField(C& c, int ry) const
+    {
+        using namespace menudraw;
+        char field[sizeof wfText_ + 1];
         const size_t len = strlen(wfText_), keep = 39;
         snprintf(field, sizeof field, "%s_", len > keep ? wfText_ + len - keep : wfText_);
-        // Fewer if wide glyphs would run past the row (font 2, as the row draws it).
         c.setTextFont(2);
         const char* shown = field;
         while (shown[1] && c.textWidth(shown) > kFieldMaxW) shown++;
@@ -2158,8 +2153,7 @@ private:
         dwPopDrawn_ = dwPopSel_;
     }
 
-    // The entry box, as the WiFi one: the text with its tail in view and a _ cursor; only the
-    // field after a key.
+    // The entry box, as the WiFi one (paintEntryField); only the field after a key.
     template<class C>
     void paintDwText(C& c)
     {
@@ -2172,13 +2166,7 @@ private:
                                        "ENTER saves, ESC cancels.", 1, all);
         dwTextDrawn_ = true;
         dwFieldDirty_ = false;
-        char field[kDwHostMax + 2];
-        const size_t len = strlen(wfText_), keep = 39;
-        snprintf(field, sizeof field, "%s_", len > keep ? wfText_ + len - keep : wfText_);
-        c.setTextFont(2);
-        const char* shown = field;
-        while (shown[1] && c.textWidth(shown) > kFieldMaxW) shown++;
-        sv_render_popup_row(c, ry, shown, nullptr, true);
+        paintEntryField(c, ry);
     }
 
     // --- painting -----------------------------------------------------------------
@@ -2229,8 +2217,7 @@ private:
                                 : screen_ == MenuScreen::Network  ? "Network"
                                                                   : "Settings";
             sv_render_wide_frame(c, title, kListHint);
-            for (int i = topRow(); i < topRow() + visibleRows(); i++) paintRow(c, i, i == row_);
-            drawnRowsTop_ = rowsTop_;
+            for (int i = 0; i < rowCount(); i++) paintRow(c, i, i == row_);
             draw_status(c, statusText());
             return;
         }
@@ -2267,11 +2254,7 @@ private:
         default: {
             uint16_t rows = dirtyRows_;
             if (drawnCursor_ != cursor) rows |= uint16_t((1u << drawnCursor_) | (1u << cursor));
-            if (drawnRowsTop_ != rowsTop_) {
-                rows = 0xFFFF;                  // a scroll: the whole list
-                drawnRowsTop_ = rowsTop_;
-            }
-            for (int i = topRow(); i < topRow() + visibleRows(); i++)
+            for (int i = 0; i < rowCount(); i++)
                 if (rows & (1u << i)) paintRow(c, i, i == cursor);
             break;
         }
@@ -2398,13 +2381,6 @@ private:
         const int y = rowY(i);
         sv_render_wide_row(c, y, label, value, hl);
         draw_row_icon(c, icon, SVW_ICON_X, y + 2, hl ? SVW_DKBLUE : SVW_GREEN, hl ? SVW_WHITE : SVW_BLACK);
-        // Hidden rows: a small arrow at the list's right edge, on the first / last row shown.
-        const uint16_t ink = hl ? SVW_WHITE : SVW_DKBLUE;
-        const int ax = SVW_LIST_X + SVW_LIST_W - 6;
-        if (i == topRow() && topRow() > 0)
-            for (int k = 0; k < 4; k++) c.fillRect(ax - k, y + 4 + k, 2 * k + 1, 1, ink);
-        if (i == topRow() + visibleRows() - 1 && i < rowCount() - 1)
-            for (int k = 0; k < 4; k++) c.fillRect(ax - (3 - k), y + 4 + k, 2 * (3 - k) + 1, 1, ink);
     }
 
     template<class C>
@@ -2551,7 +2527,6 @@ private:
     char wifi_[kMenuNameCols + 1] = "Off"; // the WiFi row's value
     WifiState wifiState_ = WifiState::Off; // the station's, for Setup's Network summary
     char debugText_[24] = {};              // the Debug Server row's value
-    int rowsTop_ = 0, drawnRowsTop_ = 0;   // the list window's first row, and as painted
     // The WiFi screen: where the user is, the scan's list (the caller's block), the entry.
     WifiView wfView_ = WifiView::Main;
     int wfRow_ = 0, wfPopSel_ = 0;

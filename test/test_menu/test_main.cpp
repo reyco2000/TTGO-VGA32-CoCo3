@@ -1187,9 +1187,10 @@ void test_setup_has_four_rows_in_order()
         TEST_ASSERT_FALSE_MESSAGE(shown(t), t);
     TEST_ASSERT_EQUAL_INT(SVW_LIST_Y + (SVW_LIST_ROWS - 4) / 2 * SVW_ROW_H, m.rowY(0));
     TEST_ASSERT_TRUE(m.rowY(3) + SVW_ROW_H < STATUS_Y - 1);
-    // Four rows fit: the window never scrolls, and a move repaints two rows only.
+    // Four rows fit (no list scrolls): the cursor stops on the last, and a move repaints two
+    // rows only.
     for (int i = 0; i < 6; i++) m.key(MenuKey::Down, true);
-    TEST_ASSERT_EQUAL_INT(0, m.rowsTop());
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Network), m.row());
     render(m);
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::Up, true);

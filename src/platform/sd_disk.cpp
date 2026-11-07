@@ -400,6 +400,12 @@ bool control(MsgKind kind)
     return s_ctl.ok;
 }
 
+bool takeCallers(uint32_t waitMs)
+{
+    const TickType_t t = waitMs == kDiskWaitForever ? portMAX_DELAY : pdMS_TO_TICKS(waitMs);
+    return xSemaphoreTake(s_callers, t) == pdTRUE;
+}
+
 } // namespace
 
 // ff_memalloc prefers PSRAM in this sdkconfig (FATFS_ALLOC_PREFER_EXTRAM), and it holds
@@ -517,11 +523,14 @@ void vhdUnmount(int unit)
     xSemaphoreGive(s_callers);
 }
 
-void diskFlushAll()
+bool diskFlushAll(uint32_t waitMs)
 {
-    xSemaphoreTake(s_callers, portMAX_DELAY);
+    // Not taken in time: nothing was sent and nothing touched. The mount or flush that holds
+    // s_callers carries on alone, and the 500 ms flush in diskTask still runs.
+    if (!takeCallers(waitMs)) return false;
     control(MsgKind::FlushAll);
     xSemaphoreGive(s_callers);
+    return true;
 }
 
 namespace {
@@ -538,16 +547,6 @@ bool info(const char* full, const SdDiskBackend& b, char* path, size_t pathLen, 
     *readOnly = b.readOnly();
     *dirty = b.dirty();
     return true;
-}
-
-} // namespace
-
-namespace {
-
-bool takeCallers(uint32_t waitMs)
-{
-    const TickType_t t = waitMs == kDiskWaitForever ? portMAX_DELAY : pdMS_TO_TICKS(waitMs);
-    return xSemaphoreTake(s_callers, t) == pdTRUE;
 }
 
 } // namespace

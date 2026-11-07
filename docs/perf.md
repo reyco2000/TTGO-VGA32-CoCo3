@@ -623,11 +623,10 @@ emulator's side, not the network's.
 Serial: `ROMs loaded: coco3.rom, cartridge hdbdw3bc3.rom, Becker port on`, the presence of both
 HDB-DOS files, then `dw: Waiting for WiFi`, `dw: Connecting host:port`, `dw: Connected
 host:port`, `dw: Failed (errno), retry in N s`, each with a counters line (`to server`, `from
-server`, `coco read/wrote`, `txDropped`, `underruns`, `connects`, `lost` for servers lost to the TCP keepalive
-(`dw: Server lost`, Task 49), `maxReplyMs`, `slow` for
-replies over 400 ms, `resets` and `discarded` for CoCo resets on the connection and the
-old-reply bytes thrown away); with VGA_STATS the counters line comes every second, with the task's
-`stackFree`.
+server`, `coco read/wrote`, `txDropped`, `underruns`, `connects`, `lost` for servers lost to
+the TCP keepalive (`dw: Server lost`, Task 49), `maxReplyMs`, `slow` for replies over 400 ms,
+`resets` and `discarded` for CoCo resets on the connection and the old-reply bytes thrown
+away); with VGA_STATS the counters line comes every second, with the task's `stackFree`.
 
 | Build (Task 44) | `.iram0.text` | IRAM free | `.dram0.data` | `.dram0.bss` | static DRAM left |
 |---|---|---|---|---|---|

@@ -763,7 +763,10 @@ esp_err_t hKey(httpd_req_t* req)
     const bool shift = !toggle && a.flag("shift");
     const bool ctrl = !toggle && a.flag("ctrl");
     const bool menuWas = menuActive();
-    if (!inputInjectKey(k.vk, shift || k.shift, ctrl)) return sendErr(req, "503 Service Unavailable", "key queue full");
+    // During an API pause the CoCo's keys wait in the queue (dbgInjectWaits), so it can fill.
+    if (!inputInjectKey(k.vk, shift || k.shift, ctrl))
+        return sendErr(req, "503 Service Unavailable",
+                       pauseHeld(PauseOwner::Api) ? "key queue full (paused: the keys go on resume)" : "key queue full");
     // F3 replies once the menu has opened or shut, so the next key goes where it is meant to.
     if (toggle) {
         const uint32_t t0 = millis();

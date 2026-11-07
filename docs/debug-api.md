@@ -168,9 +168,14 @@ goes where a PS/2 key would: the CoCo keyboard when the menu is shut, the menu w
 open. `shift=1` and `ctrl=1` are extras. `toggle=1` replies once the menu has opened or shut,
 with `osd_state`. Reply: `{"ok":true,"hid":4}`.
 
-- Keys sent while the API holds the pause are lost (the CoCo is not running to see them).
+- Keys sent while the API holds the pause (and the menu is shut) are kept: they wait in the
+  queue, in order, and reach the CoCo once `/api/resume` lets it run. A key already down when
+  the pause starts stays down until then. F3, F11 and F12 (the board's own keys) are not held
+  back, but they wait behind any CoCo key queued before them, so a `toggle=1` sent then
+  replies with the menu still shut.
 - Keypad `+ - * /` (HID 0x57, 0x56, 0x55, 0x54) are the way to type those symbols.
-- The queue is 8 deep; a full queue is a 503.
+- The queue is 8 deep, plus the key being typed; a full queue is a 503 (`key queue full`,
+  with `paused: the keys go on resume` during a pause). No key is dropped without that reply.
 
 ### GET /api/disk, POST /api/disk
 
@@ -182,10 +187,12 @@ curl -X POST "$H/api/disk?op=eject&drive=0"
 curl -X POST "$H/api/disk?op=flush"
 ```
 
-Floppy drives are 0 and 1. The hard disks are `hd0` and `hd1`, which are also drives 2 and 3
-(TTGO's rule: floppy count + N). A `.DSK` sent to drive 2 mounts as `hd0`. Paths are from
-the card root, such as `/coco/disks/NAME.DSK` (a leading `/sdcard` is dropped). `flush`
-writes every drive's pending changes. Mounts are not remembered across a power cycle.
+Floppy drives are 0 and 1, the only floppies. `drive=2` is `hd0` and `drive=3` is `hd1`, the
+hard disks, not floppy drives 2 and 3 (TTGO's rule: floppy count + N; the docstring of TTGO's
+MCP bridge says floppies 0-3, which is not so here). A `.DSK` sent to drive 2 mounts as
+`hd0`. Paths are from the card root, such as `/coco/disks/NAME.DSK` (a leading `/sdcard` is
+dropped). `flush` writes every drive's pending changes. Mounts are not remembered across a
+power cycle.
 
 GET reply: `drives` (drive, mounted, and when mounted path, bytes, read_only, dirty),
 `hd_enabled`, `hard_disks` (same, with `"hd0"`, `"hd1"`). POST reply: `ok op drive`.
@@ -209,8 +216,10 @@ GET fields: `mode mode_name host port rom_timeout cart_rom link link_up` and the
 resyncs resync_discarded`. `server_lost` counts the connections dropped because the server
 vanished (powered off, off the network): TCP keepalive probes it after 5 s with nothing
 received, and the link goes to `Server lost` about 11 s after the server's last packet,
-whether the CoCo was idle or waiting on a reply; it then reconnects as usual. `cart_rom` is the cartridge ROM loaded at boot, as on TTGO: the HDB-DOS
-file with DriveWire on, `disk11.rom` otherwise.
+whether the CoCo was idle or waiting on a reply. `Server lost` shows once (serial: `dw: Server
+lost, retry in 1 s`), then the usual `Failed (errno)` while the board retries. `cart_rom` is
+the cartridge ROM loaded at boot, as on TTGO: the HDB-DOS file with DriveWire on,
+`disk11.rom` otherwise.
 
 ### GET /api/becker
 
@@ -246,10 +255,12 @@ with DriveWire enabled.
 
 - CoCo 3 only. `POST /api/machine` changes `cpu` and `ram` with a hard reset, not a reboot.
 - `/api/key` reaches the CoCo keyboard when the menu is shut, and the menu when it is open.
+  During an API pause the CoCo's keys wait in the queue until the resume.
 - The core-1 routes (registers, memory, inject) answer with the menu open. TTGO gives 504.
 - A reset while paused takes effect at once, and a hard reset replies once the RAM is clear.
 - `/api/nvram` returns `network.cfg`, not NVS.
-- Disks: two floppies, `hd0`/`hd1`, mounts not remembered at boot.
+- Disks: two floppies, `hd0`/`hd1` (also `drive=2`/`drive=3`, never floppies 2 and 3), mounts
+  not remembered at boot.
 - `/api/becker` is new.
 
 ## MCP bridge

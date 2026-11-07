@@ -130,8 +130,12 @@ has a `DriveWire` line: `Off`, `No host`, `Bad network.cfg`, `Waiting for WiFi`,
 `Connecting host:port`, `Connected host:port`, `Server lost`, or `Failed (errno)` (`Failed
 (DNS)` when the name does not resolve), with retries after 1, 2, 4, 8, 16, then every 30 s.
 **A server that vanishes** (powered off, off the network) is noticed by TCP keepalive: about
-11 s after its last packet the line shows `Server lost` and the board reconnects as above
-(`lost=` on the serial counters line, `server_lost` in the debug API).
+11 s after its last packet the line shows `Server lost` once (serial: `dw: Server lost, retry
+in 1 s`), then the usual `Failed (errno)` while the board retries as above (`lost=` on the
+serial counters line, `server_lost` in the debug API). So an outage of the server or its
+network longer than about 11 s drops the session even if the server comes back, and a
+one-connection server (pyDriveWire) may then need a restart, as after a power cycle of the
+board.
 
 **Setup > Network > DriveWire** (F3 menu) edits these keys: a panel with the link, the bytes to and
 from the server and `Restart to apply` when the file differs from what this boot runs, then

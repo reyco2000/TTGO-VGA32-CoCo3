@@ -48,6 +48,7 @@ uint32_t s_polledAt;
 // How often an open menu looks at the WiFi state, which changes on its own.
 constexpr uint32_t kPollWifiMs = 250;
 constexpr uint32_t kSyncWaitMs = 200;       // menuOpen's wait for the disk layer (syncDrives)
+constexpr uint32_t kFlushWaitMs = 3000;     // menuOpen's wait for a mount in progress (diskFlushAll)
 
 void show() { s_model.render(s_canvas); }
 
@@ -401,7 +402,12 @@ void menuOpen()
     pauseHold(PauseOwner::Menu, true);
     while (!g_paused.load(std::memory_order_acquire)) vTaskDelay(1);
     audioMute(true);
-    diskFlushAll();
+    // A mount from the debug API may hold the disk layer: the menu does not wait for it past
+    // kFlushWaitMs. The mount goes on by itself, the writes still flush 500 ms after the
+    // first, and syncDrives shows the drives once the layer is free (s_syncPending).
+    if (!diskFlushAll(kFlushWaitMs))
+        Serial.printf("menu: disk layer busy for %u ms (a mount in progress?), opened without the flush\n",
+                      unsigned(kFlushWaitMs));
     syncDrives(kSyncWaitMs);
     perfOverlaySuspend(true);
     s_model.setPerfOn(perfOverlayOn());
@@ -413,8 +419,7 @@ void menuOpen()
         NetDwFile f;
         networkDwSaved(&f);
         s_model.setDwSaved(f);
-        s_model.setDwRunning(networkDwBoot());
-        pollDw();
+        s_model.setDwRunning(networkDwBoot());     // the link: apply() and menuPoll, on its screen
     }
     pollWifiState();
     s_model.setWifiSaved(networkSavedSsid());
@@ -562,6 +567,8 @@ static void apply(MenuAct act)
         reset(kResetHard);
         return;
     }
+    // Fresh numbers when the key opened the DriveWire screen (menuPoll keeps them so there).
+    if (s_model.screen() == MenuScreen::DriveWire) pollDw();
     show();
 }
 
@@ -577,7 +584,9 @@ void menuPoll()
     }
     const bool wifi = pollWifiState();
     const bool dbg = pollDebugText();
-    const bool dw = pollDw();
+    // The link and byte counts show on the DriveWire screen only (Setup and Network show the
+    // saved setting, not the link): no polling elsewhere.
+    const bool dw = s_model.screen() == MenuScreen::DriveWire && pollDw();
     const bool drives = s_syncPending;
     if (drives) syncDrives(0);      // a try only: the poll never waits on the disks
     if (wifi || dbg || dw || drives) show();    // a row or a panel alone, if on show
