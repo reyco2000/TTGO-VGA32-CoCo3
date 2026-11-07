@@ -45,6 +45,32 @@ void Coco3::loadRoms(const uint8_t* coco3, const uint8_t* disk)
     gime.setFloatingBus(mem.romVector(0xFFFF));
 }
 
+void Coco3::attachPak(const uint8_t* image, uint32_t size, PakKind kind)
+{
+    mem.attachPak(image, size, kind);
+    pakIn_ = mem.pakKind() != PakKind::None;
+    if (pakIn_) fdc = nullptr;
+}
+
+// MAME cococart.cpp set_line for line_value::Q, with the CART line's delay of 0: each step
+// flips the line and, while q_count++ < 4, sets a timer for the next, so 5 flips back to back
+// (the line ends inverted), from the pak's device_reset and from every write to $FF20-$FF2F
+// (coco.cpp ff20_write -> twiddle_q_lines, which zeroes q_count). Each flip is cart_w: PIA1
+// CB1 and the GIME's EI0 (coco3_m.cpp). Here the flips are all at the write, not 5 timer
+// callbacks after it: a zero-delay timer ends MAME's timeslice, so they fire once the writing
+// instruction is done, and the PIA's and the GIME's flags are the same when the next one
+// looks. Nothing runs per cycle. One instruction that writes twice (STD $FF22) gives 6 flips in
+// MAME, whose two chains share q_count, and 10 here; both are even, so the final level, the
+// CB1 flag and EI0 come out the same.
+void Coco3::twiddleCart()
+{
+    for (int q = 0; q < 5; q++) {
+        cartLine_ = !cartLine_;
+        pia1.setCb1(cartLine_);
+        if (cartLine_) gime.cartEdge();
+    }
+}
+
 void Coco3::attachVhd(Vhd* v)
 {
     vhd_ = v;
@@ -96,6 +122,13 @@ void Coco3::reset(bool hard, ClearMode clear)
     soundAt_ = 0;
     soundSum_ = 0;
     refreshPia0Inputs();
+
+    // The pak's device_reset: bank 0 (coco_pak_banked), and the CART line set to Q.
+    if (pakIn_) {
+        fdc = nullptr;
+        mem.setPakBank(0);
+        twiddleCart();
+    }
 
     // The cartridge lines first: the CPU keeps HALT's level through a reset.
     if (fdc) fdc->reset();
@@ -237,7 +270,12 @@ EMU_HOT void Coco3::writeScs(uint16_t a, uint8_t v)
         beckerWrite(off, v);
         return;
     }
-    if (!fdc) return;
+    if (!fdc) {
+        // coco_pak_banked scs_write: offset 0 is the bank. A plain pak or an empty slot
+        // ignores the write.
+        if (off == 0) mem.setPakBank(v);
+        return;
+    }
     if (off < 8) fdc->writeLatch(v);
     else if (off < 12) fdc->write(uint8_t(off - 8), v);
     else return;
@@ -278,7 +316,11 @@ EMU_HOT void Coco3::writeHigh(uint16_t a, uint8_t v)
 
     if (a >= 0xFF90)      gime.write(a, v);
     else if (a < 0xFF10)  pia0.write(a & 3, v);
-    else if (a >= 0xFF20 && a < 0xFF30) pia1.write(a & 3, v);
+    else if (a >= 0xFF20 && a < 0xFF30) {
+        pia1.write(a & 3, v);
+        // MAME coco.cpp ff20_write: the cartridge's Q lines move on every write here.
+        if (__builtin_expect(pakIn_, 0)) twiddleCart();
+    }
     else if (a >= 0xFF40 && a < 0xFF60) { writeScs(a, v); return; }
     else { writeOther(a, v); return; }
     syncIrqLines();

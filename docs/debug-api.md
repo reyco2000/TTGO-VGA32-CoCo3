@@ -118,6 +118,10 @@ A hard reset clears the RAM first, paced so the picture keeps its PSRAM time, wi
 held: about 0.15 s at 512 KB and 0.6 to 0.8 s at 2 MB, paused or running. The reply waits
 for that (up to 2 s, then 504), so memory, register and inject writes after it stay.
 
+A reset (soft or hard, by any route) while the menu's Debug > Dump page is writing a dump
+cancels that dump and removes its files, the finished CPU file included; the page shows
+"Cancelled: machine reset".
+
 While a reset is under way (asked for from the menu, say, or a 504 reply's), `POST
 /api/mem`, `POST /api/registers` and `POST /api/inject` answer 503 `{"error":"reset in
 progress"}` and change nothing. Reads still answer, with RAM part cleared.
@@ -236,7 +240,8 @@ received, and the link goes to `Server lost` about 11 s after the server's last 
 whether the CoCo was idle or waiting on a reply. `Server lost` shows once (serial: `dw: Server
 lost, retry in 1 s`), then the usual `Failed (errno)` while the board retries. `cart_rom` is
 the cartridge ROM loaded at boot, as on TTGO: the HDB-DOS file with DriveWire on,
-`disk11.rom` otherwise.
+`disk11.rom` otherwise, or the ROM pak's file name when one is in the slot (Task 55,
+README "ROM paks").
 
 ### GET /api/becker
 
@@ -274,6 +279,8 @@ with DriveWire enabled.
 - `/api/key` reaches the CoCo keyboard when the menu is shut, and the menu when it is open.
   During an API pause the CoCo's keys wait in the queue until the resume.
 - The core-1 routes (registers, memory, inject) answer with the menu open. TTGO gives 504.
+  The menu's Debug screen reads the machine through the same request slot (Task 54); a request
+  that finds the slot taken, as can happen during a RAM dump to the card, gets 504 at once.
 - A reset while paused takes effect at once, and a hard reset replies once the RAM is clear.
 - `/api/nvram` returns `network.cfg`, not NVS.
 - Disks: two floppies, `hd0`/`hd1` (also `drive=2`/`drive=3`, never floppies 2 and 3), mounts

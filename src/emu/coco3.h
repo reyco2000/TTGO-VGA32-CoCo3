@@ -43,6 +43,13 @@ public:
     void setCpuModel(CpuModel m) { cpuModel_ = m; }
     // coco3: 0x8000 bytes. disk: 0x2000 bytes, or null for an empty slot.
     void loadRoms(const uint8_t* coco3, const uint8_t* disk);
+    // A ROM pak in the cartridge slot (Task 55, emu/cart_pak.h): image is pakImageSize bytes,
+    // mirrored, kept by pointer. Before reset(). It is the one slot (MAME's coco3 has one): no
+    // FD-502 then, fdc is let go here and at every reset. Its CART line is tied to Q (MAME
+    // coco_pak device_reset, "Cart Auto-Start" on), so BASIC starts it; a banked pak takes
+    // its 16K bank from writes to $FF40. Null or PakKind::None: the slot is the disk ROM's.
+    void attachPak(const uint8_t* image, uint32_t size, PakKind kind);
+    PakKind pakKind() const { return mem.pakKind(); }
     // How a hard reset clears the RAM. Now: one memset, fine before the display runs.
     // Spread: the caller clears it with clearStep(), paced in real time (ClearPacer,
     // emu/clear_pacer.h), and the CPU is held (time, video and sound going on) until all
@@ -74,6 +81,18 @@ public:
         if (a < 0xFE00) mem.write(a, v);
         else writeHigh(a, v);
     }
+    // A debugger's read (the F3 menu's Debug screen, Task 54): what read(a) gives, with no
+    // side effects. False, *v untouched, for $FF00-$FFDF, where a read acts on the chips (the
+    // PIAs, the FDC, the Becker port, the GIME's interrupt flags). In flash: core 0 asks for
+    // it through the debug slot, never the CPU.
+    bool peek(uint16_t a, uint8_t* v) const
+    {
+        if (a < 0xFE00) *v = mem.read(a);
+        else if (a < 0xFF00) *v = gime.constPage() ? mem.blockPtr(0x3F)[0x1E00 | (a & 0xFF)] : mem.read(a);
+        else if (a >= 0xFFE0) *v = mem.romVector(a);
+        else return false;
+        return true;
+    }
 
     // keys and joy are the only fields written from another core. Everything
     // else, the CPU input lines above all, belongs to the emulation core.
@@ -103,6 +122,7 @@ private:
     EMU_HOT void syncFdcLines();
     uint8_t beckerRead(unsigned off);   // $FF41/$FF42 with the Becker port on, in flash
     void beckerWrite(unsigned off, uint8_t v);
+    void twiddleCart();                 // the CART line's Q, in flash: only with a pak
     uint8_t readOther(uint16_t a);      // $FF30-$FF3F, $FF60-$FF8F: the VHD or floating
     void writeOther(uint16_t a, uint8_t v);
     int holdLine(int budget);           // a line with the CPU held: clear, VHD
@@ -144,6 +164,8 @@ private:
     uint32_t clearPos_ = 0, clearEnd_ = 0;  // bytes of RAM, the spread clear's progress
     Vhd*    vhd_ = nullptr;
     bool    beckerOn_ = false;
+    bool    pakIn_ = false;             // a ROM pak in the slot: its CART line is Q
+    bool    cartLine_ = false;          // the CART line's level, MAME coco_cartridge_line::line
     uint32_t traceStamp_ = 0;           // traceStamp()
 #ifdef GIME_TRACE
     uint16_t traceLine_ = 0;            // line of the frame the CPU is running

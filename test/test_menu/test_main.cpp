@@ -210,13 +210,13 @@ static MenuAct enterOn(MenuModel& m, const char* name)
 // From the main menu: onto this tile and into it.
 static void openTile(MenuModel& m, MenuTile t)
 {
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < TILE_COLS; i++) {
         m.key(MenuKey::Up, true);
         m.key(MenuKey::Left, true);
     }
     const int n = int(t);
-    if (n >= 3) m.key(MenuKey::Down, true);
-    for (int i = 0; i < n % 3; i++) m.key(MenuKey::Right, true);
+    if (n >= TILE_COLS) m.key(MenuKey::Down, true);
+    for (int i = 0; i < n % TILE_COLS; i++) m.key(MenuKey::Right, true);
     TEST_ASSERT_EQUAL_INT(n, m.tile());
     m.key(MenuKey::Enter, true);
 }
@@ -760,15 +760,21 @@ void test_blank_name_skips_what_exists()
 
 // --- the main menu -------------------------------------------------------------
 
-void test_main_menu_shows_six_tiles_on_disks()
+// sv_menu.cpp's 4x2 grid and order, Machine in the source's WiFi place (Task 54).
+void test_main_menu_shows_eight_tiles_on_disks()
 {
     MenuModel m;
     TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
+    TEST_ASSERT_EQUAL_INT(4, TILE_COLS);
+    TEST_ASSERT_EQUAL_INT(8, int(MenuTile::Count));
     render(m);
     TEST_ASSERT_TRUE(shown("COCO SUPERVISOR"));
     TEST_ASSERT_TRUE(shown("Arrows   ENTER Select   ESC/F3 Exit"));
-    const char* const labels[] = {"Disks", "Machine", "Setup", "Reset", "About", "Resume"};
-    for (int i = 0; i < 6; i++) {
+    const char* const labels[] = {"Disks", "Cartridge", "Setup", "Machine", "Reset", "Debug", "About", "Resume"};
+    // The grid sits centred in the box, as the source's.
+    TEST_ASSERT_EQUAL_INT(SVW_BOX_X + SVW_BOX_W - (tileX(3) + TILE_W), tileX(0) - SVW_BOX_X);
+    TEST_ASSERT_EQUAL_INT(12, tileX(0) - SVW_BOX_X);
+    for (int i = 0; i < 8; i++) {
         const Text* t = find(labels[i]);
         TEST_ASSERT_NOT_NULL_MESSAGE(t, labels[i]);
         TEST_ASSERT_EQUAL_INT(tileX(i) + TILE_W / 2, t->x);     // centred: TC_DATUM
@@ -787,19 +793,23 @@ void test_grid_moves_stop_at_the_edges()
     TEST_ASSERT_EQUAL_INT(1, m.tile());
     m.key(MenuKey::Right, true);
     m.key(MenuKey::Right, true);
-    TEST_ASSERT_EQUAL_INT(2, m.tile());
+    TEST_ASSERT_EQUAL_INT(3, m.tile());
+    m.key(MenuKey::Right, true);
+    TEST_ASSERT_EQUAL_INT(3, m.tile());
     m.key(MenuKey::Up, true);
-    TEST_ASSERT_EQUAL_INT(2, m.tile());
+    TEST_ASSERT_EQUAL_INT(3, m.tile());
     m.key(MenuKey::Down, true);
-    TEST_ASSERT_EQUAL_INT(5, m.tile());
+    TEST_ASSERT_EQUAL_INT(7, m.tile());
     m.key(MenuKey::Down, true);
     m.key(MenuKey::Right, true);
-    TEST_ASSERT_EQUAL_INT(5, m.tile());
+    TEST_ASSERT_EQUAL_INT(7, m.tile());
+    m.key(MenuKey::Left, true);
+    TEST_ASSERT_EQUAL_INT(6, m.tile());
+    m.key(MenuKey::Left, true);
     m.key(MenuKey::Left, true);
     TEST_ASSERT_EQUAL_INT(4, m.tile());
     m.key(MenuKey::Left, true);
-    m.key(MenuKey::Left, true);
-    TEST_ASSERT_EQUAL_INT(3, m.tile());
+    TEST_ASSERT_EQUAL_INT(4, m.tile());
     m.key(MenuKey::Up, true);
     TEST_ASSERT_EQUAL_INT(0, m.tile());
     render(m);
@@ -807,13 +817,13 @@ void test_grid_moves_stop_at_the_edges()
 }
 void test_enter_on_each_tile()
 {
-    const MenuScreen screens[] = {MenuScreen::Disks, MenuScreen::Machine, MenuScreen::Setup,
-                                  MenuScreen::Main, MenuScreen::About};
-    for (int t = 0; t < 5; t++) {
+    const MenuScreen screens[] = {MenuScreen::Disks, MenuScreen::Cartridge, MenuScreen::Setup, MenuScreen::Machine,
+                                  MenuScreen::Main,  MenuScreen::Debug,     MenuScreen::About};
+    for (int t = 0; t < 7; t++) {
         MenuModel m;
         openTile(m, MenuTile(t));
         TEST_ASSERT_TRUE(m.screen() == screens[t]);
-        TEST_ASSERT_TRUE(m.popup() == (t == 3 ? MenuPopup::Reset : MenuPopup::None));
+        TEST_ASSERT_TRUE(m.popup() == (MenuTile(t) == MenuTile::Reset ? MenuPopup::Reset : MenuPopup::None));
     }
     MenuModel m;
     for (int i = 0; i < 3; i++) m.key(MenuKey::Right, true);
@@ -823,7 +833,8 @@ void test_enter_on_each_tile()
 }
 void test_esc_goes_back_to_the_tile_that_opened_the_screen()
 {
-    const MenuTile tiles[] = {MenuTile::Disks, MenuTile::Machine, MenuTile::Setup, MenuTile::About};
+    const MenuTile tiles[] = {MenuTile::Disks, MenuTile::Cartridge, MenuTile::Setup, MenuTile::Machine,
+                              MenuTile::Debug, MenuTile::About};
     for (MenuTile t : tiles) {
         MenuModel m;
         openTile(m, t);
@@ -878,7 +889,7 @@ void test_held_keys_only_move_the_cursor()
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, false) == MenuAct::None);
     TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
     m.key(MenuKey::Down, false);
-    TEST_ASSERT_EQUAL_INT(3, m.tile());
+    TEST_ASSERT_EQUAL_INT(TILE_COLS, m.tile());
     m.key(MenuKey::Up, true);
     openTile(m, MenuTile::Setup);
     TEST_ASSERT_TRUE(m.key(MenuKey::Right, false) == MenuAct::None);
@@ -1814,7 +1825,7 @@ void test_a_tile_move_repaints_only_the_two_tiles()
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::Down, true);
     renderChanges(m);
-    assertChangesOnlyIn({{tileX(1), tileY(1), TILE_W, TILE_H}, {tileX(4), tileY(4), TILE_W, TILE_H}}, "down");
+    assertChangesOnlyIn({{tileX(1), tileY(1), TILE_W, TILE_H}, {tileX(5), tileY(5), TILE_W, TILE_H}}, "down");
     // And it looks as a full repaint would.
     memcpy(g_before, g_fb, sizeof g_fb);
     render(m);
@@ -5286,6 +5297,853 @@ void test_every_dw_view_paints_inside_the_box()
     TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour outside the menu palette");
 }
 
+// --- the Debug screen (Task 54, sv_debug.cpp) ------------------------------------
+
+void test_menu_key_hex_digits()
+{
+    const MenuKey keys[16] = {MenuKey::Key0, MenuKey::Key1, MenuKey::Key2, MenuKey::Key3, MenuKey::Key4, MenuKey::Key5,
+                              MenuKey::Key6, MenuKey::Key7, MenuKey::Key8, MenuKey::Key9, MenuKey::KeyA, MenuKey::KeyB,
+                              MenuKey::KeyC, MenuKey::KeyD, MenuKey::KeyE, MenuKey::KeyF};
+    for (int i = 0; i < 16; i++) TEST_ASSERT_EQUAL_INT(i, menuKeyHex(keys[i]));
+    for (MenuKey k : {MenuKey::None, MenuKey::Up, MenuKey::Enter, MenuKey::KeyT, MenuKey::KeyR, MenuKey::Esc})
+        TEST_ASSERT_EQUAL_INT(-1, menuKeyHex(k));
+}
+// sv_debug_on_key's rolling entry: four digits set the address, a fifth rolls the first out.
+void test_debug_address_rolls_in()
+{
+    uint16_t a = 0x1234;
+    for (int d : {0xC, 0, 0, 0}) a = dbgRollAddr(a, d);
+    TEST_ASSERT_EQUAL_HEX16(0xC000, a);
+    a = dbgRollAddr(a, 0xF);
+    TEST_ASSERT_EQUAL_HEX16(0x000F, a);
+    TEST_ASSERT_EQUAL_HEX16(0xFFF0, dbgRollAddr(0xFFFF, 0));
+}
+void test_debug_row_and_line_formats()
+{
+    uint8_t b[16];
+    for (int i = 0; i < 16; i++) b[i] = uint8_t(i == 1 ? 'A' : i == 15 ? 0x7F : i);
+    char row[64];
+    TEST_ASSERT_EQUAL_INT(kDbgRowChars - 1, dbgScreenRow(row, sizeof row, 0xC000, b, 0));   // no trailing blank
+    TEST_ASSERT_EQUAL_STRING("C000: 00 41 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 7F", row);
+    dbgScreenRow(row, sizeof row, 0xFF00, b, 0xFFFF);
+    TEST_ASSERT_EQUAL_STRING("FF00: -- -- -- -- -- -- -- --  -- -- -- -- -- -- -- --", row);
+    dbgScreenRow(row, sizeof row, 0xFFD0, b, 0x0003);
+    TEST_ASSERT_EQUAL_STRING("FFD0: -- -- 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 7F", row);
+
+    char line[kDbgLineMax];
+    int n = dbgHexLine(line, 0xC000, b, 0, 4);
+    TEST_ASSERT_EQUAL_STRING("C000: 00 41 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 7F |.A..............|\n", line);
+    TEST_ASSERT_EQUAL_INT(int(strlen(line)), n);
+    dbgHexLine(line, 0x1FFF0, b, 0x8001, 5);
+    TEST_ASSERT_EQUAL_STRING("1FFF0: -- 41 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E -- |.A..............|\n", line);
+    n = dbgHexLine(line, 0x1FFFF0, b, 0, 6);
+    TEST_ASSERT_EQUAL_INT(6 + 2 + 48 + 18 + 1, n);
+    TEST_ASSERT_TRUE(n < kDbgLineMax);
+    TEST_ASSERT_EQUAL_INT(4, dbgRamDigits(0x10000));
+    TEST_ASSERT_EQUAL_INT(5, dbgRamDigits(512 * 1024));
+    TEST_ASSERT_EQUAL_INT(6, dbgRamDigits(2048 * 1024));
+}
+static DebugState sampleState(bool hd6309)
+{
+    DebugState s;
+    s.hd6309 = hd6309;
+    s.r.pc = 0xA1B2;
+    s.r.s = 0x3FF0;
+    s.r.u = 0x1234;
+    s.r.x = 0x0400;
+    s.r.y = 0x0E00;
+    s.r.a = 0x12;
+    s.r.b = 0x34;
+    s.r.dp = 0x20;
+    s.r.cc = 0x94;      // E, I, Z
+    s.r.w = 0xBEEF;
+    s.r.v = 0xCAFE;
+    s.r.md = 0x01;
+    for (int i = 0; i < 16; i++) {
+        s.gime[i] = uint8_t(0x90 + i);
+        s.mmu[i] = uint8_t(0x30 + i);
+    }
+    s.gime[0] = 0x4C;   // MMU on
+    s.gime[1] = 0x01;   // task 1
+    s.gime[13] = 0xD8;
+    s.gime[14] = 0x01;
+    s.cycles = 123456789;
+    return s;
+}
+void test_debug_status_lines()
+{
+    char l[kDbgCols + 8];
+    const DebugState m = sampleState(false), h = sampleState(true);
+    dbgStatusLine(m, kDbgStatusHeadCpu, l, sizeof l);
+    TEST_ASSERT_EQUAL_STRING("CPU Registers (MC6809)", l);
+    dbgStatusLine(m, kDbgStatusPc, l, sizeof l);
+    TEST_ASSERT_EQUAL_STRING("PC=A1B2  S=3FF0  U=1234", l);
+    dbgStatusLine(m, kDbgStatusX, l, sizeof l);
+    TEST_ASSERT_EQUAL_STRING(" X=0400  Y=0E00  A=12  B=34", l);
+    dbgStatusLine(m, kDbgStatusCc, l, sizeof l);
+    TEST_ASSERT_EQUAL_STRING("DP=20  CC=94 [E--I-Z--]", l);
+    // The HD6309's W, V and MD at the end of the same three lines.
+    dbgStatusLine(h, kDbgStatusHeadCpu, l, sizeof l);
+    TEST_ASSERT_EQUAL_STRING("CPU Registers (HD6309)", l);
+    dbgStatusLine(h, kDbgStatusPc, l, sizeof l);
+    TEST_ASSERT_EQUAL_STRING("PC=A1B2  S=3FF0  U=1234  W=BEEF", l);
+    dbgStatusLine(h, kDbgStatusX, l, sizeof l);
+    TEST_ASSERT_EQUAL_STRING(" X=0400  Y=0E00  A=12  B=34  V=CAFE", l);
+    dbgStatusLine(h, kDbgStatusCc, l, sizeof l);
+    TEST_ASSERT_EQUAL_STRING("DP=20  CC=94 [E--I-Z--]  MD=01 native", l);
+    dbgStatusLine(m, kDbgStatusCycles, l, sizeof l);
+    TEST_ASSERT_EQUAL_STRING("Cycles=123456789", l);
+    dbgStatusLine(m, kDbgStatusFf90, l, sizeof l);
+    TEST_ASSERT_EQUAL_STRING("FF90: 4C 01 92 93 94 95 96 97  98 99 9A 9B 9C D8 01 9F", l);
+    dbgStatusLine(m, kDbgStatusMode, l, sizeof l);
+    TEST_ASSERT_EQUAL_STRING("MMU On  Task 1  VMODE=98  VRES=99  VOFF=6C008", l);
+    dbgStatusLine(m, kDbgStatusTask0, l, sizeof l);
+    TEST_ASSERT_EQUAL_STRING("Task 0 FFA0: 30 31 32 33 34 35 36 37", l);
+    dbgStatusLine(m, kDbgStatusTask1, l, sizeof l);
+    TEST_ASSERT_EQUAL_STRING("Task 1 FFA8: 38 39 3A 3B 3C 3D 3E 3F  <", l);
+    for (int i = 0; i < kDbgStatusLines; i++) {
+        dbgStatusLine(h, i, l, sizeof l);
+        TEST_ASSERT_TRUE(strlen(l) <= size_t(kDbgCols));
+    }
+}
+void test_debug_dump_names()
+{
+    std::vector<std::string> taken;
+    auto exists = [&](const char* f) { return std::find(taken.begin(), taken.end(), f) != taken.end(); };
+    char name[kDbgDumpNameSize];
+    TEST_ASSERT_TRUE(dbgDumpName(exists, name));
+    TEST_ASSERT_EQUAL_STRING("DUMP001", name);
+    taken = {"DUMP001-RAM.txt", "DUMP002-CPU.txt"};     // a dump cancelled after its CPU file
+    TEST_ASSERT_TRUE(dbgDumpName(exists, name));
+    TEST_ASSERT_EQUAL_STRING("DUMP003", name);
+    TEST_ASSERT_FALSE(dbgDumpName([](const char*) { return true; }, name));
+    TEST_ASSERT_EQUAL_STRING("", name);
+}
+static std::string slurp(const std::string& p)
+{
+    std::string out;
+    FILE* f = fopen(p.c_str(), "rb");
+    if (!f) return "<none>";
+    char b[512];
+    size_t n;
+    while ((n = fread(b, 1, sizeof b, f)) > 0) out.append(b, n);
+    fclose(f);
+    return out;
+}
+static bool fileThere(const std::string& p)
+{
+    struct stat st;
+    return stat(p.c_str(), &st) == 0;
+}
+// Written through the small buffer, renamed when whole; abandoned or failed, no file stays.
+void test_hex_dump_file_commit_and_abandon()
+{
+    const std::string tmp = std::string(g_root) + "/D-RAM.tmp", fin = std::string(g_root) + "/D-RAM.txt";
+    uint8_t mem[64];
+    for (int i = 0; i < 64; i++) mem[i] = uint8_t(0x40 + i);
+    char buf[100];      // a line and a bit: flushes on every second line
+    {
+        HexDumpFile f;
+        TEST_ASSERT_TRUE(f.open(tmp.c_str(), buf, sizeof buf));
+        const uint16_t unread[4] = {0, 0, 0x0001, 0};
+        TEST_ASSERT_TRUE(f.lines(0x7FFC0, mem, unread, 64, 5));
+        TEST_ASSERT_EQUAL_UINT64(4 * 74, f.size());
+        TEST_ASSERT_TRUE(f.commit(tmp.c_str(), fin.c_str()));
+    }
+    TEST_ASSERT_FALSE(fileThere(tmp));
+    const std::string text = slurp(fin);
+    TEST_ASSERT_EQUAL_INT(4 * 74, int(text.size()));
+    char want[kDbgLineMax];
+    dbgHexLine(want, 0x7FFC0, mem, 0, 5);
+    TEST_ASSERT_EQUAL_STRING(want, text.substr(0, 74).c_str());
+    dbgHexLine(want, 0x7FFE0, mem + 32, 1, 5);
+    TEST_ASSERT_EQUAL_STRING(want, text.substr(148, 74).c_str());
+    {
+        HexDumpFile f;
+        TEST_ASSERT_TRUE(f.open(tmp.c_str(), buf, sizeof buf));
+        TEST_ASSERT_TRUE(f.lines(0, mem, nullptr, 64, 4));
+        f.abandon(tmp.c_str());
+    }
+    TEST_ASSERT_FALSE(fileThere(tmp));
+    // The rename fails (a folder is in the way): the temporary file goes too.
+    const std::string dir = std::string(g_root) + "/D-CPU.txt";
+    mkdir(dir.c_str(), 0700);
+    {
+        HexDumpFile f;
+        TEST_ASSERT_TRUE(f.open(tmp.c_str(), buf, sizeof buf));
+        TEST_ASSERT_TRUE(f.lines(0, mem, nullptr, 64, 4));
+        TEST_ASSERT_FALSE(f.commit(tmp.c_str(), dir.c_str()));
+    }
+    TEST_ASSERT_FALSE(fileThere(tmp));
+    // No file to write to: nothing written, and it says so.
+    HexDumpFile f;
+    TEST_ASSERT_FALSE(f.open((std::string(g_root) + "/no/such/dir/x.tmp").c_str(), buf, sizeof buf));
+    TEST_ASSERT_FALSE(f.lines(0, mem, nullptr, 16, 4));
+}
+// A hard reset during a dump cancels it: the file being written and a finished CPU file go.
+void test_dump_reset_watch_and_discard()
+{
+    DbgResetWatch w;
+    w.start = 7;
+    TEST_ASSERT_FALSE(w.hit(7, false));
+    TEST_ASSERT_TRUE(w.hit(8, false));      // core 1 took a reset
+    TEST_ASSERT_TRUE(w.hit(7, true));       // one asked for, not taken yet
+    const std::string tmp = std::string(g_root) + "/R-RAM.tmp", cpu = std::string(g_root) + "/R-CPU.txt";
+    FILE* c = fopen(cpu.c_str(), "wb");
+    fputs("x", c);
+    fclose(c);
+    char buf[100];
+    uint8_t mem[16] = {};
+    HexDumpFile f;
+    TEST_ASSERT_TRUE(f.open(tmp.c_str(), buf, sizeof buf));
+    TEST_ASSERT_TRUE(f.lines(0, mem, nullptr, 16, 4));
+    dbgDumpDiscard(f, tmp.c_str(), cpu.c_str());
+    TEST_ASSERT_FALSE(fileThere(tmp));
+    TEST_ASSERT_FALSE(fileThere(cpu));
+    // In the CPU file: no finished file to remove.
+    TEST_ASSERT_TRUE(f.open(tmp.c_str(), buf, sizeof buf));
+    dbgDumpDiscard(f, tmp.c_str(), nullptr);
+    TEST_ASSERT_FALSE(fileThere(tmp));
+    // Cancelled with a reason shows it (every cancel removes the dump's files: dumpCancel in menu.cpp).
+    MenuModel m;
+    openTile(m, MenuTile::Debug);
+    m.key(MenuKey::Left, true);
+    DumpView v;
+    v.phase = DumpPhase::Cancelled;
+    snprintf(v.error, sizeof v.error, "machine reset");
+    m.debug().setDump(v);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Cancelled: machine reset"));
+    TEST_ASSERT_TRUE(shown("Nothing was saved."));
+}
+// No card: the Dump page says so and Enter does nothing.
+void test_dump_page_without_card()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Debug);
+    m.key(MenuKey::Left, true);
+    DumpView v;
+    v.card = false;
+    m.debug().setDump(v);
+    render(m);
+    TEST_ASSERT_TRUE(shown("No SD card"));
+    TEST_ASSERT_FALSE(shown("[ENTER] Save"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    v.card = true;
+    snprintf(v.name, sizeof v.name, "DUMP001");
+    m.debug().setDump(v);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::DumpStart);
+}
+// A failed rename is told apart from a failed write.
+void test_hex_dump_file_rename_failure_flag()
+{
+    const std::string tmp = std::string(g_root) + "/F-RAM.tmp", dir = std::string(g_root) + "/F-DIR.txt";
+    mkdir(dir.c_str(), 0700);
+    char buf[100];
+    uint8_t mem[16] = {};
+    HexDumpFile f;
+    TEST_ASSERT_TRUE(f.open(tmp.c_str(), buf, sizeof buf));
+    TEST_ASSERT_TRUE(f.lines(0, mem, nullptr, 16, 4));
+    TEST_ASSERT_FALSE(f.commit(tmp.c_str(), dir.c_str()));
+    TEST_ASSERT_TRUE(f.renameFailed());
+    const std::string ok = std::string(g_root) + "/F-OK.txt";
+    TEST_ASSERT_TRUE(f.open(tmp.c_str(), buf, sizeof buf));
+    TEST_ASSERT_TRUE(f.commit(tmp.c_str(), ok.c_str()));
+    TEST_ASSERT_FALSE(f.renameFailed());
+}
+// The hex keys clear the status line on the Debug screen only.
+void test_hex_keys_leave_status_outside_debug()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Disks);
+    m.setStatus("Cannot write the disk: card full?");
+    for (MenuKey k : {MenuKey::KeyA, MenuKey::Key5, MenuKey::KeyF})
+        TEST_ASSERT_TRUE(m.key(k, true) == MenuAct::None);
+    TEST_ASSERT_EQUAL_STRING("Cannot write the disk: card full?", m.statusText());
+    m.key(MenuKey::Esc, true);
+    openTile(m, MenuTile::Debug);
+    m.setStatus("x");
+    m.key(MenuKey::Right, true);
+    m.key(MenuKey::KeyA, true);
+    TEST_ASSERT_EQUAL_STRING("", m.statusText());
+}
+// From the Debug tile: Left/Right wrap over the three pages, Esc goes back to the tile.
+void test_debug_pages_and_back()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Debug);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Debug);
+    TEST_ASSERT_TRUE(m.debug().page() == DebugPage::Status);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::DebugRead);
+    TEST_ASSERT_TRUE(m.debug().page() == DebugPage::Memory);
+    m.key(MenuKey::Right, true);
+    TEST_ASSERT_TRUE(m.debug().page() == DebugPage::DumpRam);
+    m.key(MenuKey::Right, true);
+    TEST_ASSERT_TRUE(m.debug().page() == DebugPage::Status);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::DebugRead);
+    TEST_ASSERT_TRUE(m.debug().page() == DebugPage::DumpRam);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
+    TEST_ASSERT_EQUAL_INT(int(MenuTile::Debug), m.tile());
+    // Back in: the page it was left on; Enter there is the dump's.
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.debug().page() == DebugPage::DumpRam);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::DumpStart);
+    m.key(MenuKey::Right, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::DebugPrint);     // Status: to Serial
+    TEST_ASSERT_TRUE(m.key(MenuKey::Key5, true) == MenuAct::None);            // no address here
+    TEST_ASSERT_TRUE(m.key(MenuKey::F3, true) == MenuAct::Close);
+}
+void test_debug_memory_page_address_keys()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Debug);
+    m.key(MenuKey::Right, true);
+    for (MenuKey k : {MenuKey::KeyC, MenuKey::Key0, MenuKey::Key0, MenuKey::Key0})
+        TEST_ASSERT_TRUE(m.key(k, true) == MenuAct::DebugRead);
+    TEST_ASSERT_EQUAL_HEX16(0xC000, m.debug().addr());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Key1, false) == MenuAct::None);  // a held digit types once
+    TEST_ASSERT_EQUAL_HEX16(0xC000, m.debug().addr());
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_HEX16(0xC080, m.debug().addr());
+    m.key(MenuKey::Down, false);                                    // held: scrolls on
+    TEST_ASSERT_EQUAL_HEX16(0xC100, m.debug().addr());
+    m.key(MenuKey::Up, true);
+    m.key(MenuKey::Up, true);
+    m.key(MenuKey::Up, true);
+    TEST_ASSERT_EQUAL_HEX16(0xBF80, m.debug().addr());
+    for (MenuKey k : {MenuKey::KeyF, MenuKey::KeyF, MenuKey::KeyC, MenuKey::Key0}) m.key(k, true);
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_HEX16(0x00C0, m.debug().addr());             // wraps at the top of memory
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::DebugPrint);
+}
+// While a dump runs the page stays: Esc cancels it, the rest waits; F3 still closes.
+void test_debug_keys_while_dumping()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Debug);
+    m.key(MenuKey::Left, true);
+    DumpView v;
+    v.phase = DumpPhase::Running;
+    m.debug().setDump(v);
+    for (MenuKey k : {MenuKey::Left, MenuKey::Right, MenuKey::Enter, MenuKey::Up}) {
+        TEST_ASSERT_TRUE(m.key(k, true) == MenuAct::None);
+        TEST_ASSERT_TRUE(m.debug().page() == DebugPage::DumpRam);
+    }
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::DumpCancel);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Debug);
+    TEST_ASSERT_TRUE(m.key(MenuKey::F3, true) == MenuAct::Close);
+    v.phase = DumpPhase::Cancelled;
+    m.debug().setDump(v);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
+}
+void test_debug_status_page_shows_the_snapshot()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Debug);
+    m.debug().setState(sampleState(true));
+    render(m);
+    TEST_ASSERT_TRUE(shown("CPU / GIME Status"));
+    TEST_ASSERT_TRUE(shown("Left/Right Page   ENTER To serial   ESC Back   F3 Exit"));
+    TEST_ASSERT_TRUE(shown("CPU Registers (HD6309)"));
+    TEST_ASSERT_TRUE(shown("PC=A1B2  S=3FF0  U=1234  W=BEEF"));
+    TEST_ASSERT_TRUE(shown("FF90: 4C 01"));
+    TEST_ASSERT_TRUE(shown("Task 1 FFA8:"));
+    // A new snapshot rewrites the text only, the frame stays; a shorter line erases a longer.
+    m.debug().setState(sampleState(false));
+    renderChanges(m);
+    TEST_ASSERT_FALSE(shown("CPU / GIME Status"));
+    const Text* t = find("PC=A1B2");
+    TEST_ASSERT_NOT_NULL(t);
+    TEST_ASSERT_EQUAL_INT(kDbgCols, int(t->s.size()));
+    TEST_ASSERT_FALSE(shown("W="));
+    m.debug().setNote("Sent to Serial");
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("Sent to Serial"));
+    renderChanges(m);
+    TEST_ASSERT_FALSE(shown("Sent to Serial"));         // drawn once
+}
+// Typing an address repaints the field and the rows, not the frame (sv_debug_invalidate).
+void test_debug_memory_page_repaints_only_the_text()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Debug);
+    m.key(MenuKey::Right, true);
+    DebugWindow w;
+    w.addr = 0xFF00;
+    for (int i = 0; i < kDbgDumpBytes; i++) w.bytes[i] = uint8_t(i);
+    for (int r = 0; r < kDbgDumpRows; r++) w.unread[r] = r < 6 ? 0xFFFF : 0;   // $FF00-$FF5F
+    m.debug().setWindow(w);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Memory Hex Dump"));
+    TEST_ASSERT_TRUE(shown("ADDR  +0 +1 +2 +3 +4 +5 +6 +7  +8 +9 +A +B +C +D +E +F"));
+    TEST_ASSERT_TRUE(shown("FF00: -- --"));
+    TEST_ASSERT_TRUE(shown("FF70: 70 71 72 73 74 75 76 77  78 79 7A 7B 7C 7D 7E 7F"));
+    TEST_ASSERT_TRUE(shown(" $0000 "));
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::KeyC, true);
+    w.addr = m.debug().addr();
+    m.debug().setWindow(w);
+    renderChanges(m);
+    TEST_ASSERT_FALSE(shown("Memory Hex Dump"));
+    TEST_ASSERT_TRUE(shown(" $000C "));
+    TEST_ASSERT_TRUE(highlighted(" $000C "));
+    TEST_ASSERT_TRUE(shown("000C: -- --"));
+    const int x = DebugScreen::kDumpX;
+    assertChangesOnlyIn({{x, DebugScreen::kY, kDbgRowChars * 8, SVW_HINT_Y - DebugScreen::kY - 4}}, "a digit");
+}
+void test_debug_dump_page_phases()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Debug);
+    m.key(MenuKey::Left, true);
+    DumpView v;
+    snprintf(v.name, sizeof v.name, "DUMP004");
+    v.ramKB = 2048;
+    m.debug().setDump(v);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Dump RAM to SD"));
+    TEST_ASSERT_TRUE(shown("Writes two hex-text files to /coco/dumps/:"));
+    TEST_ASSERT_TRUE(shown("  DUMP004-CPU.txt  64KB CPU address space"));
+    TEST_ASSERT_TRUE(shown("  DUMP004-RAM.txt  2048KB physical RAM"));
+    TEST_ASSERT_TRUE(shown("ENTER Save"));
+    // Running: a new frame (its hint is ESC Cancel), then only the bar as it moves.
+    v.phase = DumpPhase::Running;
+    v.total = 0x10000 + 2048 * 1024;
+    v.done = 0x2000;
+    m.debug().setDump(v);
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("ESC Cancel"));
+    TEST_ASSERT_TRUE(shown("Writing /coco/dumps/DUMP004-CPU.txt"));
+    TEST_ASSERT_TRUE(shown("  0%"));
+    memcpy(g_before, g_fb, sizeof g_fb);
+    v.done = v.total / 2;
+    v.file = 1;
+    m.debug().setDump(v);
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("Writing /coco/dumps/DUMP004-RAM.txt"));
+    TEST_ASSERT_TRUE(shown(" 50%"));
+    TEST_ASSERT_FALSE(shown("ESC Cancel"));
+    memcpy(g_before, g_fb, sizeof g_fb);
+    v.done += 0x2000;           // still 50%: nothing to paint
+    m.debug().setDump(v);
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    v.done = v.total * 3 / 4;
+    m.debug().setDump(v);
+    renderChanges(m);
+    const int barY = DebugScreen::kY + 4 + 46;
+    assertChangesOnlyIn({{DebugScreen::kX, barY, DebugScreen::kBarW + 8 + 4 * 8, DebugScreen::kBarH}}, "the bar");
+    // The ends.
+    v.phase = DumpPhase::Done;
+    v.kb[0] = 300;
+    v.kb[1] = 9600;
+    m.debug().setDump(v);
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("Saved to /coco/dumps/:"));
+    TEST_ASSERT_TRUE(shown("  DUMP004-RAM.txt (9600 KB)"));
+    v.phase = DumpPhase::Failed;
+    v.kb[1] = -1;
+    snprintf(v.error, sizeof v.error, "Cannot write the card: card full?");
+    m.debug().setDump(v);
+    renderChanges(m);
+    const Text* t = find("ERROR: Cannot write the card: card full?");
+    TEST_ASSERT_NOT_NULL(t);
+    TEST_ASSERT_EQUAL_HEX16(SVW_RED, t->fg);
+    TEST_ASSERT_TRUE(shown("  DUMP004-CPU.txt (300 KB)"));
+    TEST_ASSERT_TRUE(shown("The file above is whole"));
+}
+// --- the Cartridge screen (Task 55) ------------------------------------------------------
+
+void test_cart_config_parse()
+{
+    char out[kCartPathMax];
+    cartCfgParse(nullptr, out, sizeof out);
+    TEST_ASSERT_EQUAL_STRING("", out);
+    cartCfgParse("network=on\n", out, sizeof out);
+    TEST_ASSERT_EQUAL_STRING("", out);
+    cartCfgParse("cart=/coco/carts/game.ccc\n", out, sizeof out);
+    TEST_ASSERT_EQUAL_STRING("/coco/carts/game.ccc", out);
+    cartCfgParse("x=1\r\n  CART = /My Paks/Big Game.rom \r\ny=2", out, sizeof out);
+    TEST_ASSERT_EQUAL_STRING("/My Paks/Big Game.rom", out);
+    cartCfgParse("cart=/a.ccc\ncart=/b.rom\n", out, sizeof out);       // the last counts
+    TEST_ASSERT_EQUAL_STRING("/b.rom", out);
+    cartCfgParse("cart=/a.ccc\ncart=\n", out, sizeof out);             // empty: none
+    TEST_ASSERT_EQUAL_STRING("", out);
+    cartCfgParse("cart=carts/a.ccc", out, sizeof out);                 // not from the root
+    TEST_ASSERT_EQUAL_STRING("", out);
+    const std::string longer = "cart=/" + std::string(kCartPathMax, 'x');
+    cartCfgParse(longer.c_str(), out, sizeof out);                     // too long
+    TEST_ASSERT_EQUAL_STRING("", out);
+    cartCfgParse("cartridge=/a.ccc", out, sizeof out);                 // another key
+    TEST_ASSERT_EQUAL_STRING("", out);
+}
+
+void test_cart_config_serialize_keeps_the_other_lines()
+{
+    char out[kMachineCfgMax + kMachineCfgSlack];
+    TEST_ASSERT_TRUE(cartCfgSerialize("/coco/carts/a.ccc", nullptr, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("cart=/coco/carts/a.ccc\n", out);
+    TEST_ASSERT_TRUE(cartCfgSerialize("/b.rom", "ram=2m\r\ncart=/a.ccc\n# note", out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("ram=2m\n# note\ncart=/b.rom\n", out);
+    TEST_ASSERT_TRUE(cartCfgSerialize("", "ram=2m\ncart=/a.ccc\n", out, sizeof out));   // unload
+    TEST_ASSERT_EQUAL_STRING("ram=2m\n", out);
+    TEST_ASSERT_TRUE(cartCfgSerialize("", nullptr, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("", out);
+    // What the parse would not give back as it is.
+    TEST_ASSERT_FALSE(cartCfgSerialize("a.ccc", nullptr, out, sizeof out));
+    TEST_ASSERT_FALSE(cartCfgSerialize("/a.ccc ", nullptr, out, sizeof out));
+    TEST_ASSERT_FALSE(cartCfgSerialize("/a\n.ccc", nullptr, out, sizeof out));
+    TEST_ASSERT_FALSE(cartCfgSerialize(("/" + std::string(kCartPathMax, 'x')).c_str(), nullptr, out, sizeof out));
+    char small[12];
+    TEST_ASSERT_FALSE(cartCfgSerialize("/coco/carts/a.ccc", nullptr, small, sizeof small));
+    // Round trip, at the longest path and the biggest old file.
+    const std::string path = "/" + std::string(kCartPathMax - 2, 'p');
+    const std::string old(kMachineCfgMax - 1, 'z');
+    TEST_ASSERT_TRUE(cartCfgSerialize(path.c_str(), old.c_str(), out, sizeof out));
+    char back[kCartPathMax];
+    cartCfgParse(out, back, sizeof back);
+    TEST_ASSERT_EQUAL_STRING(path.c_str(), back);
+}
+
+void test_cart_file_names_and_list()
+{
+    TEST_ASSERT_TRUE(menuIsCartName("game.ccc"));
+    TEST_ASSERT_TRUE(menuIsCartName("GAME.CCC"));
+    TEST_ASSERT_TRUE(menuIsCartName("pak.Rom"));
+    TEST_ASSERT_FALSE(menuIsCartName(".ccc"));
+    TEST_ASSERT_FALSE(menuIsCartName("._game.ccc"));
+    TEST_ASSERT_FALSE(menuIsCartName("game.dsk"));
+    TEST_ASSERT_FALSE(menuIsCartName("game.ccc.txt"));
+    touch(g_a, "b.ccc");
+    touch(g_a, "A.ROM");
+    touch(g_a, "c.dsk");
+    touch(g_a, "d.vhd");
+    mkdir((std::string(g_a) + "/sub").c_str(), 0700);
+    FolderList l;
+    TEST_ASSERT_TRUE(l.load(g_a, false, g_block, sizeof g_block, kMenuMaxDisks, FolderList::Files::Cart));
+    TEST_ASSERT_EQUAL_INT(3, l.size());
+    TEST_ASSERT_EQUAL_STRING("sub", l.name(0));
+    TEST_ASSERT_EQUAL_STRING("A.ROM", l.name(1));
+    TEST_ASSERT_EQUAL_STRING("b.ccc", l.name(2));
+    TEST_ASSERT_TRUE(l.load(g_a, false, g_block, sizeof g_block, kMenuMaxDisks, FolderList::Files::Dsk));
+    TEST_ASSERT_TRUE(has(l, "c.dsk") && !has(l, "b.ccc"));
+}
+
+static std::string cartValue(MenuModel& m) { return rowValue(m, int(CartRow::Name), "Cartridge"); }
+
+// Task 55b: with a pak that runs, the Disks screen says the floppies are not seen, on opening and
+// after a mount; with none (or one that did not load) the status stays empty.
+void test_disks_screen_says_a_pak_has_no_fdc()
+{
+    touch(g_root, "R.DSK");
+    MenuModel m;
+    openTile(m, MenuTile::Disks);
+    render(m);
+    TEST_ASSERT_FALSE(shown("Pak in slot"));
+    m.setCart("/coco/carts/game.ccc", "/coco/carts/game.ccc", false);    // did not load
+    render(m);
+    TEST_ASSERT_FALSE(shown("Pak in slot"));
+    m.setCart("/coco/carts/game.ccc", "/coco/carts/game.ccc", true);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Pak in slot: no FDC"));
+    m.key(MenuKey::Esc, true);                                           // out and in again
+    openTile(m, MenuTile::Disks);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Pak in slot: no FDC"));
+    browse(m, "/");
+    TEST_ASSERT_TRUE(enterOn(m, "R.DSK") == MenuAct::Mount);
+    m.hideList();                                                        // after a mount
+    render(m);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Disks);
+    TEST_ASSERT_TRUE(shown("Pak in slot: no FDC"));
+}
+
+void test_cartridge_screen_rows_and_the_name()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Cartridge);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Cartridge);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Cartridge"));
+    TEST_ASSERT_TRUE(shown("Load cartridge..."));
+    TEST_ASSERT_TRUE(shown("Unload cartridge"));
+    TEST_ASSERT_EQUAL_STRING("None", cartValue(m).c_str());
+    m.setCart("/coco/carts/game.ccc", "/coco/carts/game.ccc", true);    // it runs
+    TEST_ASSERT_EQUAL_STRING("game.ccc", cartValue(m).c_str());
+    m.setCart("/coco/carts/other.rom", "/coco/carts/game.ccc", true);   // saved for the next boot
+    TEST_ASSERT_EQUAL_STRING("other.rom (restart)", cartValue(m).c_str());
+    m.setCart("", "/coco/carts/game.ccc", true);
+    TEST_ASSERT_EQUAL_STRING("None (restart)", cartValue(m).c_str());
+    m.setCart("/coco/carts/game.ccc", "/coco/carts/game.ccc", false);   // this boot could not load it
+    TEST_ASSERT_EQUAL_STRING("game.ccc (not loaded)", cartValue(m).c_str());
+    m.setCart("", "/coco/carts/game.ccc", false);                       // unloaded: none runs either
+    TEST_ASSERT_EQUAL_STRING("None", cartValue(m).c_str());
+    // Esc goes back to the tile.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
+    TEST_ASSERT_EQUAL_INT(int(MenuTile::Cartridge), m.tile());
+}
+
+void test_cartridge_name_at_its_widest_fits_the_row()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Cartridge);
+    const std::string path = "/" + std::string(60, 'N') + ".ccc";
+    m.setCart(path.c_str(), path.c_str(), false);
+    const std::string v = cartValue(m);
+    TEST_ASSERT_EQUAL_STRING((std::string(31, 'N') + "~ (not loaded)").c_str(), v.c_str());
+    const int y = m.rowY(int(CartRow::Name)) + 1;
+    const Text* label = nullptr;
+    const Text* value = nullptr;
+    for (const Text& t : g_canvas.texts)
+        if (t.y == y) (t.s == "Cartridge" ? label : value) = &t;
+    TEST_ASSERT_NOT_NULL(label);
+    TEST_ASSERT_NOT_NULL(value);
+    TEST_ASSERT_TRUE(label->x + g_canvas.textWidth(label->s.c_str()) + 16 <= value->x - g_canvas.textWidth(value->s.c_str()));
+}
+
+// Load opens the Disks browser on /coco/carts/ (or the card's root, sv_cart.cpp), listing
+// .ccc and .rom; Esc there is back on Load, and the Disks browser keeps its own folder.
+static void openCartBrowser(MenuModel& m)
+{
+    openTile(m, MenuTile::Cartridge);
+    m.key(MenuKey::Down, true);                 // Load cartridge...
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListCarts);
+    TEST_ASSERT_EQUAL_INT(kMenuCartSlot, m.actDrive());
+    m.readFolder(g_root, g_block, sizeof g_block);
+    m.showList(m.actDrive());
+}
+
+void test_cartridge_browser_starts_in_coco_carts_or_the_root()
+{
+    makeDir("/coco");
+    makeDir("/coco/carts");
+    touch(volumePath("/coco/carts").c_str(), "game.ccc");
+    touch(volumePath("/coco/carts").c_str(), "disk.dsk");
+    touch(g_root, "top.rom");
+    MenuModel m;
+    m.setFolder("/coco/disks/");                // where the Disks browser was
+    openCartBrowser(m);
+    TEST_ASSERT_TRUE(m.inList());
+    TEST_ASSERT_EQUAL_STRING("/coco/carts/", m.folder());
+    TEST_ASSERT_EQUAL_INT(2, m.list().size());  // .. and game.ccc
+    TEST_ASSERT_TRUE(has(m.list(), "game.ccc"));
+    render(m);
+    TEST_ASSERT_TRUE(shown("Cartridge: pick a .ccc or .rom"));
+    TEST_ASSERT_TRUE(enterOn(m, "..") == MenuAct::ReadFolder);
+    TEST_ASSERT_EQUAL_STRING("/coco/", m.folder());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::CloseList);
+    m.hideList();
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Cartridge);
+    TEST_ASSERT_EQUAL_INT(int(CartRow::Load), m.row());
+    TEST_ASSERT_EQUAL_STRING("/coco/disks/", m.folder());   // the Disks one, back
+    openCartBrowser(m);
+    TEST_ASSERT_EQUAL_STRING("/coco/", m.folder());         // the cartridge one, kept
+    m.hideList();
+
+    // No /coco/carts on the card: the root.
+    removeDir(volumePath("/coco/carts").c_str());
+    MenuModel n;
+    openCartBrowser(n);
+    TEST_ASSERT_EQUAL_STRING("/", n.folder());
+    TEST_ASSERT_TRUE(has(n.list(), "top.rom"));
+    TEST_ASSERT_TRUE(n.statusText()[0] == 0);
+}
+
+void test_cartridge_pick_asks_restart_now()
+{
+    makeDir("/coco");
+    makeDir("/coco/carts");
+    touch(volumePath("/coco/carts").c_str(), "game.ccc");
+    MenuModel m;
+    openCartBrowser(m);
+    TEST_ASSERT_TRUE(enterOn(m, "game.ccc") == MenuAct::CartPick);
+    // Refused, the list stays.
+    TEST_ASSERT_TRUE(m.cartPicked(0) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.inList());
+    TEST_ASSERT_EQUAL_STRING("Empty file: not a cartridge", m.statusText());
+    TEST_ASSERT_TRUE(m.cartPicked(0x20001) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.inList());
+    TEST_ASSERT_EQUAL_STRING("Over 128 KB: not a cartridge", m.statusText());
+    TEST_ASSERT_TRUE(m.cartPicked(-1) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.inList());
+    // Taken: Restart now? over the Cartridge screen, No first.
+    TEST_ASSERT_TRUE(m.cartPicked(0x20000) == MenuAct::None);
+    TEST_ASSERT_FALSE(m.inList());
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Cartridge);
+    TEST_ASSERT_EQUAL_STRING("/coco/carts/game.ccc", m.cartTarget());
+    render(m);
+    TEST_ASSERT_TRUE(shown("Load cartridge"));
+    TEST_ASSERT_TRUE(shown("game.ccc, 128 KB banked"));
+    TEST_ASSERT_TRUE(shown("Restart the CoCo now to start it?"));
+    TEST_ASSERT_TRUE(highlighted("No"));
+    TEST_ASSERT_TRUE(shown("on next restart"));
+    TEST_ASSERT_TRUE(shown("restart now"));
+    // Esc drops the change.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_FALSE(shown("Restart the CoCo now to start it?"));
+    // No: saved for the next boot.
+    openCartBrowser(m);
+    enterOn(m, "game.ccc");
+    m.cartPicked(0x2000);
+    render(m);
+    TEST_ASSERT_TRUE(shown("game.ccc, 8 KB"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::CartSave);
+    m.setCart("/coco/carts/game.ccc", "", false);
+    m.cartSaveResult(true);
+    TEST_ASSERT_EQUAL_STRING("Applies after restart", m.statusText());
+    TEST_ASSERT_EQUAL_STRING("game.ccc (restart)", cartValue(m).c_str());
+    // Yes: saved, and the board restarts.
+    openCartBrowser(m);
+    enterOn(m, "game.ccc");
+    m.cartPicked(0x4000);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::CartRestart);
+    m.cartSaveResult(false);
+    TEST_ASSERT_EQUAL_STRING("Cannot write machine.cfg", m.statusText());
+}
+
+// Back to what this boot runs: saved at once, no question (sv_cart.cpp choose_target).
+void test_cartridge_back_to_what_runs_needs_no_restart()
+{
+    makeDir("/coco");
+    makeDir("/coco/carts");
+    touch(volumePath("/coco/carts").c_str(), "game.ccc");
+    MenuModel m;
+    m.setCart("", "/coco/carts/game.ccc", true);
+    openCartBrowser(m);
+    enterOn(m, "game.ccc");
+    TEST_ASSERT_TRUE(m.cartPicked(0x2000) == MenuAct::CartSave);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Cartridge);
+    m.setCart("/coco/carts/game.ccc", "/coco/carts/game.ccc", true);
+    m.cartSaveResult(true);
+    TEST_ASSERT_EQUAL_STRING("", m.statusText());
+    render(m);
+    TEST_ASSERT_FALSE(shown("Restart the CoCo now to start it?"));
+}
+
+void test_cartridge_unload()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Cartridge);
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Down, true);                 // Unload cartridge
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_EQUAL_STRING("No cartridge loaded", m.statusText());
+    m.setCart("/coco/carts/game.ccc", "/coco/carts/game.ccc", true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Unload cartridge"));
+    TEST_ASSERT_TRUE(shown("The cartridge is removed after a restart."));
+    TEST_ASSERT_TRUE(shown("Restart the CoCo now?"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::CartSave);
+    TEST_ASSERT_EQUAL_STRING("", m.cartTarget());
+    // Saved but not yet running (picked with No): unloaded with no question.
+    m.setCart("/coco/carts/game.ccc", "", false);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::CartSave);
+}
+
+void test_cartridge_screen_and_popup_paint_inside_the_box()
+{
+    g_offPalette = 0;
+    for (int s = 0; s < 3; s++) {
+        memset(g_fb, kUntouched, sizeof g_fb);
+        MenuModel m;
+        const std::string path = "/" + std::string(70, 'W') + ".rom";
+        m.setCart(path.c_str(), "", false);
+        openTile(m, MenuTile::Cartridge);
+        if (s == 1) {
+            m.key(MenuKey::Down, true);
+            m.key(MenuKey::Down, true);
+            m.key(MenuKey::Enter, true);        // Unload's popup
+        }
+        render(m);
+        if (s == 2) {
+            makeDir("/coco");
+            makeDir("/coco/carts");
+            touch(volumePath("/coco/carts").c_str(), (std::string(80, 'W') + ".rom").c_str());
+            openCartBrowser(m);
+            render(m);
+            m.key(MenuKey::Down, true);
+            const std::string name = std::string(80, 'W') + ".rom";
+            enterOn(m, name.c_str());
+            m.cartPicked(0x1F000);
+            render(m);
+        }
+        assertOnlyInsideTheBox(std::to_string(s).c_str());
+    }
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour outside the menu palette");
+}
+
+void test_cart_icons_stay_in_their_slot()
+{
+    for (int sel = 0; sel < 2; sel++) {
+        memset(g_fb, kUntouched, sizeof g_fb);
+        draw_row_icon(g_canvas, ROW_ICON_CART, 100, 100, sel ? SVW_DKBLUE : SVW_GREEN, sel ? SVW_WHITE : SVW_BLACK);
+        int painted = 0;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                if (px(x, y) == kUntouched) continue;
+                painted++;
+                TEST_ASSERT_TRUE(x >= 100 && x < 132 && y >= 100 && y < 112);
+            }
+        TEST_ASSERT_TRUE(painted > 60);
+    }
+    memset(g_fb, kUntouched, sizeof g_fb);
+    draw_tiny_cart(g_canvas, 100, 100);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+            if (px(x, y) != kUntouched) TEST_ASSERT_TRUE(x >= 100 && x < 114 && y >= 100 && y < 108);
+}
+void test_debug_and_cartridge_paint_inside_the_box()
+{
+    g_offPalette = 0;
+    for (int s = 0; s < 6; s++) {
+        memset(g_fb, kUntouched, sizeof g_fb);
+        MenuModel m;
+        openTile(m, s == 5 ? MenuTile::Cartridge : MenuTile::Debug);
+        DumpView v;
+        snprintf(v.name, sizeof v.name, "DUMP999");
+        v.ramKB = 2048;
+        v.total = 100;
+        v.done = 100;
+        v.kb[0] = v.kb[1] = 99999;
+        snprintf(v.error, sizeof v.error, "%s", std::string(40, 'E').c_str());
+        if (s >= 2 && s <= 4) {
+            m.key(MenuKey::Left, true);
+            v.phase = s == 2 ? DumpPhase::Idle : s == 3 ? DumpPhase::Running : DumpPhase::Failed;
+        }
+        if (s == 1) m.key(MenuKey::Right, true);
+        m.debug().setState(sampleState(true));
+        m.debug().setDump(v);
+        m.debug().setNote(std::string(40, 'N').c_str());
+        render(m);
+        assertOnlyInsideTheBox(std::to_string(s).c_str());
+    }
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour outside the menu palette");
+}
+// The two new icons stay in their 64x28 slot on both tile colours.
+void test_new_tile_icons_stay_in_their_slot()
+{
+    for (int sel = 0; sel < 2; sel++)
+        for (int icon : {int(ICON_CART), int(ICON_DEBUG)}) {
+            memset(g_fb, kUntouched, sizeof g_fb);
+            draw_icon(g_canvas, icon, 100, 100, sel ? SVW_DKBLUE : SVW_WHITE, sel ? SVW_WHITE : SVW_BLACK);
+            int painted = 0;
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++) {
+                    if (px(x, y) == kUntouched) continue;
+                    painted++;
+                    TEST_ASSERT_TRUE(x >= 100 && x < 100 + ICON_W && y >= 100 && y < 100 + ICON_H);
+                }
+            TEST_ASSERT_TRUE(painted > 200);
+        }
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -5328,7 +6186,7 @@ int main(int, char**)
     RUN_TEST(test_a_disk_path_too_long_is_refused_and_the_list_stays);
     RUN_TEST(test_a_folder_at_the_limit_shows_shortened_from_the_left);
     RUN_TEST(test_blank_name_skips_what_exists);
-    RUN_TEST(test_main_menu_shows_six_tiles_on_disks);
+    RUN_TEST(test_main_menu_shows_eight_tiles_on_disks);
     RUN_TEST(test_grid_moves_stop_at_the_edges);
     RUN_TEST(test_enter_on_each_tile);
     RUN_TEST(test_esc_goes_back_to_the_tile_that_opened_the_screen);
@@ -5476,5 +6334,35 @@ int main(int, char**)
     RUN_TEST(test_dw_rows_show_bad_saved_values);
     RUN_TEST(test_dw_restart_now_asks_first);
     RUN_TEST(test_every_dw_view_paints_inside_the_box);
+    RUN_TEST(test_menu_key_hex_digits);
+    RUN_TEST(test_debug_address_rolls_in);
+    RUN_TEST(test_debug_row_and_line_formats);
+    RUN_TEST(test_debug_status_lines);
+    RUN_TEST(test_debug_dump_names);
+    RUN_TEST(test_hex_dump_file_commit_and_abandon);
+    RUN_TEST(test_dump_reset_watch_and_discard);
+    RUN_TEST(test_dump_page_without_card);
+    RUN_TEST(test_hex_dump_file_rename_failure_flag);
+    RUN_TEST(test_hex_keys_leave_status_outside_debug);
+    RUN_TEST(test_debug_pages_and_back);
+    RUN_TEST(test_debug_memory_page_address_keys);
+    RUN_TEST(test_debug_keys_while_dumping);
+    RUN_TEST(test_debug_status_page_shows_the_snapshot);
+    RUN_TEST(test_debug_memory_page_repaints_only_the_text);
+    RUN_TEST(test_debug_dump_page_phases);
+    RUN_TEST(test_cart_config_parse);
+    RUN_TEST(test_cart_config_serialize_keeps_the_other_lines);
+    RUN_TEST(test_cart_file_names_and_list);
+    RUN_TEST(test_disks_screen_says_a_pak_has_no_fdc);
+    RUN_TEST(test_cartridge_screen_rows_and_the_name);
+    RUN_TEST(test_cartridge_name_at_its_widest_fits_the_row);
+    RUN_TEST(test_cartridge_browser_starts_in_coco_carts_or_the_root);
+    RUN_TEST(test_cartridge_pick_asks_restart_now);
+    RUN_TEST(test_cartridge_back_to_what_runs_needs_no_restart);
+    RUN_TEST(test_cartridge_unload);
+    RUN_TEST(test_cartridge_screen_and_popup_paint_inside_the_box);
+    RUN_TEST(test_cart_icons_stay_in_their_slot);
+    RUN_TEST(test_debug_and_cartridge_paint_inside_the_box);
+    RUN_TEST(test_new_tile_icons_stay_in_their_slot);
     return UNITY_END();
 }

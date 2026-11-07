@@ -26,6 +26,8 @@ public:
     // Called once per scanline. Both flags are single edges: the source pulses.
     EMU_HOT void lineTick(bool hsyncEdge, bool vsyncEdge);
     void keyboardEdge() { risingEdge(GI_EI1); }
+    // The CART line rising (MAME coco3_state::cart_w -> set_il0).
+    void cartEdge() { risingEdge(GI_EI0); }
 
     // Lines as seen by the CPU, gated by FF90 bit5/bit4. Sources latch regardless.
     bool irq() const { return (regs_[0] & 0x20) && irq_; }
@@ -41,6 +43,7 @@ public:
 
     const uint8_t* regs() const { return regs_; }         // FF90-FF9F
     const uint8_t* palette() const { return palette_; }   // 16 x 6-bit
+    const uint8_t* mmu() const { return mmu_; }           // FFA0-FFAF as written
     uint8_t samVdgMode() const { return sam_ & 0x07; }    // V0-V2
     // F0-F6 as a byte offset, as MAME display_offset().
     uint16_t samVideoOffset() const { return uint16_t(((sam_ >> 3) & 0x7F) << 9); }

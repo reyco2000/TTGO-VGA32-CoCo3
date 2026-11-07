@@ -50,6 +50,41 @@ RomError loadOne(const char* name, size_t size, uint8_t** out)
 }
 
 const char* s_cartLoaded = "";       // this boot's cartridge ROM, set once by loadRoms
+char s_pakName[kMenuNameCols + 1];   // a pak's name for s_cartLoaded
+
+// A ROM pak (Task 55): the file whole into a PSRAM image of pakImageSize bytes, mirrored as
+// MAME's cococart call_load. Null and why on Serial's line otherwise.
+const char* loadPak(const char* volumePath, RomSet& roms)
+{
+    char path[160];
+    snprintf(path, sizeof path, "%s%s", kSdMountPath, volumePath);
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return "missing";
+    if (st.st_size <= 0) return "empty";
+    if (uint64_t(st.st_size) > emu::kPakMaxFile) return "over 128 KB";
+    const uint32_t n = uint32_t(st.st_size);
+    const uint32_t size = emu::pakImageSize(n);
+    FILE* f = fopen(path, "rb");
+    if (!f) return "cannot open";
+    auto* buf = static_cast<uint8_t*>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM));
+    if (!buf) {
+        fclose(f);
+        return "no memory";
+    }
+    const size_t got = fread(buf, 1, n, f);
+    const bool atEnd = fgetc(f) == EOF;
+    fclose(f);
+    if (got != n || !atEnd) {
+        heap_caps_free(buf);
+        return "read error";
+    }
+    emu::pakMirror(buf, n, size);
+    roms.pak = buf;
+    roms.pakSize = size;
+    roms.pakFile = n;
+    roms.pakKind = emu::pakKindForSize(n);
+    return nullptr;
+}
 
 const char* romErrorText(RomError e)
 {
@@ -85,12 +120,24 @@ bool dwRomPresent(bool timeout) { return romFileSize(dwRomFile(timeout)) == long
 
 const char* cartRomLoaded() { return s_cartLoaded; }
 
-RomError loadRoms(RomSet& roms, const char** failedName, size_t* expected, const char* cartRom)
+RomError loadRoms(RomSet& roms, const char** failedName, size_t* expected, const char* cartRom, const char* pakPath)
 {
-    roms = RomSet{nullptr, nullptr, ""};
+    roms = RomSet{};
     if (!sdMount()) return RomError::NoCard;
 
-    // The DriveWire boot's HDB-DOS first; anything wrong with it is a line and Disk BASIC.
+    // A ROM pak first: it is the slot, with no Disk BASIC or HDB-DOS. Anything wrong with it
+    // is a line, and the slot as it would be without it.
+    if (pakPath && pakPath[0]) {
+        if (const char* why = loadPak(pakPath, roms)) {
+            Serial.printf("rom: cartridge %s %s, using %s\n", pakPath, why, cartRom ? cartRom : "disk11.rom");
+        } else {
+            menuDisplayName(cartBaseName(pakPath), s_pakName);
+            roms.cartName = s_pakName;
+            cartRom = nullptr;
+        }
+    }
+
+    // The DriveWire boot's HDB-DOS next; anything wrong with it is a line and Disk BASIC.
     if (cartRom) {
         const RomError e = loadOne(cartRom, kDiskRomSize, &roms.disk);
         if (e == RomError::Ok) roms.cartName = cartRom;
@@ -103,10 +150,12 @@ RomError loadRoms(RomSet& roms, const char** failedName, size_t* expected, const
     };
     uint8_t** const slots[] = {&roms.coco3, &roms.disk};
     for (size_t i = 0; i < 2; i++) {
-        if (i == 1 && roms.disk) break;
+        if (i == 1 && (roms.disk || roms.pak)) break;
         const RomError e = loadOne(kFiles[i].name, kFiles[i].size, slots[i]);
         if (e != RomError::Ok) {
             freeRoms(roms);
+            heap_caps_free(roms.pak);
+            roms = RomSet{};
             *failedName = kFiles[i].name;
             *expected = kFiles[i].size;
             return e;
@@ -121,7 +170,7 @@ void freeRoms(RomSet& roms)
 {
     heap_caps_free(roms.coco3);
     heap_caps_free(roms.disk);
-    roms = RomSet{nullptr, nullptr, ""};
+    roms.coco3 = roms.disk = nullptr;
 }
 
 void fatalHalt(const char* msg)

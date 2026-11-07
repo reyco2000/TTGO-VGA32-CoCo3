@@ -52,6 +52,7 @@ void setUp()
     memset(g_cart, 0x12, sizeof g_cart);
     put(0x0000, {0x20, 0xFE});                  // BRA *
     put(0x7FFE, {0x80, 0x00});
+    g_m.attachPak(nullptr, 0, PakKind::None);
     g_m.fdc = nullptr;
     g_m.setBeckerEnabled(false);
     g_m.becker.setLinkUp(false);
@@ -130,6 +131,40 @@ void test_constant_page()
     TEST_ASSERT_EQUAL_UINT8(0x77, g_blocks[0x3F][0x1E11]);
     g_m.write(0xFF90, 0x08);
     TEST_ASSERT_EQUAL_UINT8(0xA5, g_m.read(0xFE10));
+}
+
+// Task 54: the Debug screen's read. What read() gives, through the MMU and the constant page,
+// the ROM vectors included; the I/O page $FF00-$FFDF is not read, so no flag is touched.
+void test_peek_reads_as_the_cpu_with_no_side_effects()
+{
+    g_blocks[0x10][0x0123] = 0x42;
+    g_blocks[0x3F][0x1E10] = 0xA5;
+    g_m.write(0xFFA0, 0x10);                    // task 0, $0000-$1FFF: block 0x10
+    g_m.write(0xFF90, 0x40);                    // MMU on
+    uint8_t v = 0;
+    TEST_ASSERT_TRUE(g_m.peek(0x0123, &v));
+    TEST_ASSERT_EQUAL_UINT8(0x42, v);
+    TEST_ASSERT_EQUAL_UINT8(g_m.read(0x0123), v);
+    for (uint32_t a : {0x8000u, 0xC000u, 0xFDFFu, 0xFE10u, 0xFFE0u, 0xFFFEu, 0xFFFFu}) {
+        TEST_ASSERT_TRUE(g_m.peek(uint16_t(a), &v));
+        TEST_ASSERT_EQUAL_UINT8(g_m.read(uint16_t(a)), v);
+    }
+    g_m.write(0xFF90, 0x48);                    // the constant page
+    TEST_ASSERT_TRUE(g_m.peek(0xFE10, &v));
+    TEST_ASSERT_EQUAL_UINT8(0xA5, v);
+    v = 0x99;
+    for (uint32_t a = 0xFF00; a < 0xFFE0; a++) TEST_ASSERT_FALSE(g_m.peek(uint16_t(a), &v));
+    TEST_ASSERT_EQUAL_UINT8(0x99, v);           // untouched
+
+    // A VSYNC flag in PIA0: a read of $FF02 clears it, a peek leaves it.
+    g_m.write(0xFF90, 0x40);
+    g_m.write(0xFF03, 0x04);                    // CB1 high-to-low, IRQ off, data register
+    g_m.runFrame();
+    TEST_ASSERT_TRUE(g_m.read(0xFF03) & 0x80);
+    TEST_ASSERT_FALSE(g_m.peek(0xFF02, &v));
+    TEST_ASSERT_TRUE(g_m.read(0xFF03) & 0x80);
+    g_m.read(0xFF02);
+    TEST_ASSERT_FALSE(g_m.read(0xFF03) & 0x80);
 }
 
 static void selectMux(bool sel1, bool sel2)
@@ -973,6 +1008,194 @@ void test_sound_edges_keep_their_place_inside_a_line()
     TEST_ASSERT_TRUE_MESSAGE(rms < 0.05, msg);
 }
 
+// --- ROM paks (Task 55) ------------------------------------------------------
+
+static uint8_t g_pakImg[kPakBankRegion];
+
+static uint8_t pakByte(uint32_t i) { return uint8_t((i >> 14) * 0x11 ^ (i & 0xFF)); }
+
+// A synthetic file of n bytes, mirrored and attached as rom_loader.cpp does, then a hard reset.
+static void bootPak(uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) g_pakImg[i] = pakByte(i);
+    pakMirror(g_pakImg, n, pakImageSize(n));
+    g_m.attachPak(g_pakImg, pakImageSize(n), pakKindForSize(n));
+    g_m.loadRoms(g_rom, nullptr);
+    g_m.reset(true);
+}
+
+// coco_pak_banked scs_write offset 0, through coco3_m.cpp ff40_write (FF90 bit 2), and
+// device_reset back to bank 0. A plain pak's window does not move.
+void test_banked_pak_bank_at_ff40_and_reset_to_bank_0()
+{
+    bootPak(0x20000);
+    TEST_ASSERT_EQUAL_INT(int(PakKind::Banked), int(g_m.pakKind()));
+    g_m.write(0xFF90, 0x04);                    // SCS on, ROM mode 0: $C000 external
+    TEST_ASSERT_EQUAL_HEX8(pakByte(0), g_m.read(0xC000));
+    g_m.write(0xFF40, 3);
+    TEST_ASSERT_EQUAL_HEX8(pakByte(3 * 0x4000), g_m.read(0xC000));
+    TEST_ASSERT_EQUAL_HEX8(pakByte(3 * 0x4000 + 0x2001), g_m.read(0xE001));
+    g_m.write(0xFF41, 6);                       // offsets 1-31 are nothing to the pak
+    g_m.write(0xFF5F, 6);
+    TEST_ASSERT_EQUAL_HEX8(pakByte(3 * 0x4000), g_m.read(0xC000));
+    g_m.write(0xFF90, 0x00);                    // SCS off: the write does not reach it
+    g_m.write(0xFF40, 5);
+    TEST_ASSERT_EQUAL_HEX8(pakByte(3 * 0x4000), g_m.read(0xC000));
+    g_m.write(0xFF90, 0x04);
+    g_m.write(0xFF40, 5);
+    TEST_ASSERT_EQUAL_HEX8(pakByte(5 * 0x4000), g_m.read(0xC000));
+    g_m.reset(false);                           // soft reset: device_reset, bank 0
+    TEST_ASSERT_EQUAL_HEX8(pakByte(0), g_m.read(0xC000));
+    g_m.write(0xFF90, 0x04);
+    g_m.write(0xFF40, 2);
+    g_m.reset(true);
+    TEST_ASSERT_EQUAL_HEX8(pakByte(0), g_m.read(0xC000));
+
+    bootPak(0x10000);                           // 64K: bank 4 is bank 0 again
+    g_m.write(0xFF90, 0x04);
+    g_m.write(0xFF40, 4);
+    TEST_ASSERT_EQUAL_HEX8(pakByte(0), g_m.read(0xC000));
+    g_m.write(0xFF40, 1);
+    TEST_ASSERT_EQUAL_HEX8(pakByte(0x4000), g_m.read(0xC000));
+
+    bootPak(0x8000);                            // plain 32K
+    TEST_ASSERT_EQUAL_INT(int(PakKind::Plain), int(g_m.pakKind()));
+    g_m.write(0xFF90, 0x07);                    // SCS on, ROM mode 3: all 32K external
+    TEST_ASSERT_EQUAL_HEX8(pakByte(0x4000), g_m.read(0x8000));
+    TEST_ASSERT_EQUAL_HEX8(pakByte(0x0000), g_m.read(0xC000));
+    g_m.write(0xFF40, 1);
+    TEST_ASSERT_EQUAL_HEX8(pakByte(0x4000), g_m.read(0x8000));
+}
+
+// Code in bank 0 of a 128K pak switches to bank 1 with STA $FF40 and the next fetch, at the next
+// address, is bank 1's code (the CPU, not g_m.read). A reset is bank 0 again.
+void test_banked_pak_code_switches_bank_on_the_cpu()
+{
+    memset(g_pakImg, 0x12, sizeof g_pakImg);
+    const uint8_t b0[] = {0x86, 0x04, 0xB7, 0xFF, 0x90,         // LDA #4; STA $FF90 (SCS on)
+                          0x86, 0x01, 0xB7, 0xFF, 0x40,         // LDA #1; STA $FF40 (bank 1)
+                          0x20, 0xFE};                          // bank 0 at $C00A: BRA * (never reached)
+    const uint8_t b1[] = {0x86, 0x77, 0xB7, 0x01, 0x00,         // bank 1 at $C00A: LDA #$77; STA $0100
+                          0x20, 0xFE};                          // BRA *
+    memcpy(g_pakImg, b0, sizeof b0);
+    memcpy(g_pakImg + 0x4000 + 0x0A, b1, sizeof b1);
+    put(0x0000, {0x7E, 0xC0, 0x00});                            // the reset vector is the ROM's: JMP $C000
+    g_m.attachPak(g_pakImg, kPakBankRegion, PakKind::Banked);
+    g_m.loadRoms(g_rom, nullptr);
+    g_m.reset(true);
+    g_m.write(0x0100, 0);
+    for (int f = 0; f < 2; f++) g_m.runFrame();
+    TEST_ASSERT_EQUAL_HEX8(0x77, g_m.read(0x0100));             // bank 1's code ran
+    TEST_ASSERT_EQUAL_HEX8(0x86, g_m.read(0xC00A));             // and $C000.. is bank 1 now
+    g_m.reset(false);                                           // device_reset: bank 0
+    TEST_ASSERT_EQUAL_HEX8(0x20, g_m.read(0xC00A));
+    g_m.write(0x0100, 0);
+    for (int f = 0; f < 2; f++) g_m.runFrame();
+    TEST_ASSERT_EQUAL_HEX8(0x77, g_m.read(0x0100));             // the same switch again from bank 0
+}
+
+// $FF40 written with an empty slot (no FDC, no pak): nothing happens.
+void test_ff40_write_with_no_pak_does_nothing()
+{
+    g_m.write(0xFF90, 0x04);
+    const uint8_t c000 = g_m.read(0xC000);
+    for (int a = 0xFF40; a < 0xFF60; a++) g_m.write(uint16_t(a), 0x5A);
+    TEST_ASSERT_EQUAL_HEX8(c000, g_m.read(0xC000));
+    for (int a = 0xFF40; a < 0xFF60; a++) TEST_ASSERT_EQUAL_HEX8(0, g_m.read(uint16_t(a)));
+}
+
+// One slot (MAME coco3: COCOCART_SLOT, "fdc" its default): with a pak in it there is no FDC,
+// whatever was attached, before or after the pak. $FF48-$FF4B read 0 (coco_pak scs_read).
+void test_pak_takes_the_slot_from_the_fdc()
+{
+    FdcRig r;
+    g_m.reset(false);
+    g_m.write(0xFF90, 0x04);
+    g_m.write(0xFF4B, 0x34);
+    TEST_ASSERT_EQUAL_HEX8(0x34, g_m.read(0xFF4B));   // the FDC is there
+
+    bootPak(0x2000);
+    TEST_ASSERT_NULL(g_m.fdc);
+    g_m.fdc = &r.wd;                            // attached again after the pak: a reset lets go
+    g_m.reset(false);
+    TEST_ASSERT_NULL(g_m.fdc);
+    g_m.write(0xFF90, 0x04);
+    g_m.write(0xFF40, 0x09);
+    g_m.write(0xFF4B, 0x56);
+    TEST_ASSERT_EQUAL_HEX8(0x34, r.wd.read(3));
+    TEST_ASSERT_NOT_EQUAL(0x09, r.wd.latch());
+    for (int a = 0xFF40; a < 0xFF60; a++) TEST_ASSERT_EQUAL_HEX8(0, g_m.read(uint16_t(a)));
+    g_m.runFrame();                             // no FDC ticks
+}
+
+// The Becker port keeps $FF41/$FF42 with a pak in the slot (coco.cpp ff40_read/_write take
+// them before the cartridge); $FF40 is still the pak's bank.
+void test_becker_port_beside_a_banked_pak()
+{
+    bootPak(0x10000);
+    g_m.setBeckerEnabled(true);
+    g_m.becker.setLinkUp(true);
+    g_m.write(0xFF90, 0x04);
+    g_m.write(0xFF42, 0x41);
+    TEST_ASSERT_TRUE(g_m.becker.txPending());
+    g_m.write(0xFF40, 2);
+    TEST_ASSERT_EQUAL_HEX8(pakByte(0x8000), g_m.read(0xC000));
+    const uint8_t reply[] = {0x77};
+    g_m.becker.rxPush(reply, 1);
+    TEST_ASSERT_EQUAL_HEX8(0x02, g_m.read(0xFF41));
+    TEST_ASSERT_EQUAL_HEX8(0x77, g_m.read(0xFF42));
+    TEST_ASSERT_EQUAL_HEX8(pakByte(0x8000), g_m.read(0xC000));
+}
+
+// The CART line tied to Q (coco_pak device_reset; cococart.cpp set_line): the pak's reset
+// and every write to $FF20-$FF2F (ff20_write -> twiddle_q_lines) flip it 5 times, which
+// sets PIA1's CB1 flag, whichever edge CRB picks, and the GIME's EI0. No pak: never.
+void test_pak_cart_line_toggles_cb1_and_ei0()
+{
+    // No pak: CB1 never moves.
+    g_m.reset(true);
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF23) & 0x80);
+    g_m.write(0xFF23, 0x04);
+    g_m.write(0xFF20, 0x00);
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF23) & 0x80);
+
+    bootPak(0x2000);
+    TEST_ASSERT_EQUAL_HEX8(0x80, g_m.read(0xFF23) & 0x80);   // the reset's flips
+    g_m.write(0xFF23, 0x04);                    // data register, CB1 falling, no interrupt
+    (void)g_m.read(0xFF22);                     // clears the flag
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF23) & 0x80);
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF23) & 0x80);      // reading CRB is no write
+    g_m.write(0xFF20, 0x00);
+    TEST_ASSERT_EQUAL_HEX8(0x80, g_m.read(0xFF23) & 0x80);
+    (void)g_m.read(0xFF22);
+    g_m.write(0xFF23, 0x06);                    // CB1 rising: set as well
+    TEST_ASSERT_EQUAL_HEX8(0x80, g_m.read(0xFF23) & 0x80);
+    (void)g_m.read(0xFF22);
+    g_m.write(0xFF2D, 0x00);                    // a mirror of $FF21 (PIA1 $FF20-$FF2F)
+    TEST_ASSERT_EQUAL_HEX8(0x80, g_m.read(0xFF23) & 0x80);
+    (void)g_m.read(0xFF22);
+    g_m.write(0xFF00, 0x00);                    // PIA0: not the cartridge's
+    g_m.write(0xFF90, 0x04);
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF23) & 0x80);
+
+    // CB1 with its interrupt on: PIA1's IRQB, which is the CPU's FIRQ.
+    g_m.write(0xFF23, 0x05);
+    TEST_ASSERT_TRUE(g_m.pia1.irqB());
+    (void)g_m.read(0xFF22);
+    TEST_ASSERT_FALSE(g_m.pia1.irqB());
+
+    // GIME EI0 (coco3_m.cpp cart_w -> set_il0): FF93 bit 0 with FIRQs on at FF90.
+    g_m.write(0xFF23, 0x04);
+    (void)g_m.read(0xFF22);
+    g_m.write(0xFF90, 0x14);
+    g_m.write(0xFF93, 0x01);
+    TEST_ASSERT_FALSE(g_m.gime.firq());
+    g_m.write(0xFF22, 0x00);
+    TEST_ASSERT_TRUE(g_m.gime.firq());
+    TEST_ASSERT_EQUAL_HEX8(0x01, g_m.read(0xFF93) & 0x01);   // read clears it
+    TEST_ASSERT_FALSE(g_m.gime.firq());
+}
+
 // --- real ROMs -------------------------------------------------------------
 
 static bool readRom(const std::string& path, uint8_t* out, size_t len)
@@ -1002,6 +1225,45 @@ void test_boot_to_ok()
     g_m.reset(true);
     for (int f = 0; f < 120; f++) g_m.runFrame();
     TEST_ASSERT_TRUE_MESSAGE(screenHasOk(0x70400, 0x705FF), "no OK in 32-column screen at phys 0x70400");
+}
+
+// The whole autostart: Color BASIC 3 with an 8K pak at $C000 and no Disk BASIC. The CART
+// line's flips set PIA1's CB1 flag and BASIC jumps to $C000 (its CART FIRQ). The pak stores
+// $A5 at $0600 and $5A at $0601 and spins; with no pak the bytes stay 0 and BASIC says OK.
+static void bootBasicWithPak(const uint8_t* coco3, uint32_t n)
+{
+    memset(g_pakImg, 0x12, n);                  // NOP
+    const uint8_t prog[] = {0x86, 0xA5, 0xB7, 0x06, 0x00,     // LDA #$A5; STA $0600
+                            0x86, 0x5A, 0xB7, 0x06, 0x01,     // LDA #$5A; STA $0601
+                            0x20, 0xFE};                      // BRA *
+    memcpy(g_pakImg, prog, sizeof prog);
+    pakMirror(g_pakImg, n, pakImageSize(n));
+    g_m.attachPak(g_pakImg, pakImageSize(n), pakKindForSize(n));
+    g_m.loadRoms(coco3, nullptr);
+    g_m.reset(true);
+    for (int f = 0; f < 120; f++) g_m.runFrame();
+}
+
+void test_basic_autostarts_a_pak()
+{
+    const char* dir = getenv("COCO_ROMS");
+    if (!dir) TEST_IGNORE_MESSAGE("COCO_ROMS not set");
+    static uint8_t coco3[0x8000];
+    TEST_ASSERT_TRUE_MESSAGE(readRom(std::string(dir) + "/coco3.rom", coco3, sizeof coco3), "coco3.rom");
+    for (uint32_t n : {0x2000u, 0x4000u, 0x20000u}) {
+        bootBasicWithPak(coco3, n);
+        char msg[32];
+        snprintf(msg, sizeof msg, "pak of %u bytes", unsigned(n));
+        TEST_ASSERT_EQUAL_HEX8_MESSAGE(0xA5, g_m.mem.readPhys(0x70600), msg);
+        TEST_ASSERT_EQUAL_HEX8_MESSAGE(0x5A, g_m.mem.readPhys(0x70601), msg);
+    }
+    // No pak: BASIC comes up (OK on the screen) and never runs $C000's code.
+    g_m.attachPak(nullptr, 0, PakKind::None);
+    g_m.loadRoms(coco3, nullptr);
+    g_m.reset(true);
+    for (int f = 0; f < 120; f++) g_m.runFrame();
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.mem.readPhys(0x70601));
+    TEST_ASSERT_TRUE_MESSAGE(screenHasOk(0x70400, 0x705FF), "no OK without a pak");
 }
 
 static std::string screenRow(int row)
@@ -1678,6 +1940,7 @@ int main(int, char**)
     RUN_TEST(test_frame_count_increments);
     RUN_TEST(test_vsync_irq_through_pia0);
     RUN_TEST(test_constant_page);
+    RUN_TEST(test_peek_reads_as_the_cpu_with_no_side_effects);
     RUN_TEST(test_dac_sample);
     RUN_TEST(test_sound_other_mux_channels_are_silent);
     RUN_TEST(test_sound_inhibit_holds_last_value);
@@ -1740,5 +2003,12 @@ int main(int, char**)
     RUN_TEST(test_dir_on_blank_disk_on_the_6309);
     RUN_TEST(test_detect_program_says_6809);
     RUN_TEST(test_detect_program_says_6309);
+    RUN_TEST(test_banked_pak_bank_at_ff40_and_reset_to_bank_0);
+    RUN_TEST(test_banked_pak_code_switches_bank_on_the_cpu);
+    RUN_TEST(test_ff40_write_with_no_pak_does_nothing);
+    RUN_TEST(test_pak_takes_the_slot_from_the_fdc);
+    RUN_TEST(test_becker_port_beside_a_banked_pak);
+    RUN_TEST(test_pak_cart_line_toggles_cb1_and_ei0);
+    RUN_TEST(test_basic_autostarts_a_pak);
     return UNITY_END();
 }

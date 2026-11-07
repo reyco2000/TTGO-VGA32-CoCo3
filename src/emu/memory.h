@@ -4,6 +4,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include "emu/cart_pak.h"
 #include "emu/config.h"
 
 namespace emu {
@@ -18,7 +19,7 @@ struct MapState {
 };
 
 // The three buffers Memory needs besides the RAM blocks: the write sink for ROM pages, the
-// 32K internal ROM and the 16K cartridge. 56 KB, so the platform keeps them off the static
+// 32K internal ROM and the 16K cartridge (a ROM pak has its own, attachPak). 56 KB, so the platform keeps them off the static
 // segment (the ESP32 allocates one in internal RAM, ram_alloc.cpp) and hands them over with
 // Memory::attachRomBuffers(). Host tests declare one and attach it in setUp().
 struct RomBuffers {
@@ -44,6 +45,17 @@ public:
     uint32_t blockMask() const { return mask_; }
     // coco3_32k: 32K internal ROM; cart is mirrored to fill 16K. Both are copied.
     void loadRoms(const uint8_t* coco3_32k, const uint8_t* cart, size_t cartLen);
+    // A ROM pak (cart_pak.h) in the slot in place of the 16K cartridge buffer: image is
+    // pakImageSize bytes, mirrored, and must outlive the Memory. Plain shows a 32K window,
+    // banked the 16K bank setPakBank picked (0 here). Not copied. Null or PakKind::None:
+    // back to the buffer. remap() after it.
+    void attachPak(const uint8_t* image, uint32_t size, PakKind kind);
+    PakKind pakKind() const { return pakKind_; }
+    // coco_pak_banked scs_write offset 0 (the bank at $FF40): a new bank remaps at once with
+    // the last MapState, as MAME's cart_base_changed -> gime update_cart_rom. Nothing for
+    // any other pak.
+    void setPakBank(uint8_t pos);
+    uint8_t pakBank() const { return pakBank_; }
     void remap(const MapState&);
 
     EMU_HOT uint8_t read(uint16_t a) const { return rd_[a >> 13][a & 0x1FFF]; }
@@ -64,6 +76,17 @@ private:
     uint8_t*       scratch_ = nullptr;
     uint8_t*       rom_ = nullptr;
     uint8_t*       cart_ = nullptr;
+    // The slot as remap() sees it, MAME's m_cart_rom and m_cart_size: the 16K buffer (mask
+    // 0x3FFF), a plain pak (0x7FFF) or a banked pak's bank (0x3FFF).
+    const uint8_t* cartRd_ = nullptr;
+    uint32_t       cartMask_ = kPakBankSize - 1;
+    const uint8_t* pak_ = nullptr;
+    uint32_t       pakSize_ = 0;
+    PakKind        pakKind_ = PakKind::None;
+    uint8_t        pakBank_ = 0;
+    bool           mapped_ = false;     // last_ holds a remap's state
+    MapState       last_ = {};
+    void pointCart();
 };
 
 } // namespace emu

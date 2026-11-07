@@ -1253,10 +1253,8 @@ void debugStatusText(char* out, size_t n)
     else snprintf(out, n, "On (no WiFi)");
 }
 
-void debugCore1Service()
-{
-    if (s_running.load(std::memory_order_relaxed)) s_slot.service();
-}
+// The server on or not: the F3 menu's Debug screen asks through the slot too (Task 54).
+void debugCore1Service() { s_slot.service(); }
 
 bool debugRunOnCore1(DbgSlot::Fn fn, void* ctx, uint32_t timeoutMs)
 {

@@ -51,6 +51,8 @@ uint64_t emuCpuCycles();
 // RAM clear is (emuTask runs it paced, paused or running: about 0.6 s at 2 MB). Once false,
 // emuMachineNow and the machine have it, RAM included.
 bool emuResetPending();
+// Hard resets core 1 has taken since power-on (a dump compares it with its start).
+uint32_t emuResetCount();
 
 // --- task_pin.cpp -----------------------------------------------------------
 // Prints the tasks asked for with no core (FabGL's are), which it put on core 0.
@@ -124,6 +126,7 @@ void menuTextKey(TextKey key, uint8_t ascii, bool first);
 bool menuActive();
 // Now and then while the menu is open (inputTask's loop calls it every pass): repaints the
 // Network screen's WiFi row (and Setup's Network summary) when the state has changed. Cheap when shut or too soon.
+// While the Debug screen's RAM dump runs, every pass writes one step of it (8K of memory) to the card.
 void menuPoll();
 
 // --- audio_out.cpp ----------------------------------------------------------
@@ -352,12 +355,14 @@ void debugTick();
 bool debugSetEnabled(bool on);
 bool debugEnabled();
 void debugStatusText(char* out, size_t n);  // "Off", "On (Network Off)", "On (no WiFi)", "On (failed)" or "http://a.b.c.d"
-// emuTask, between frames and in the pause loop: runs a request waiting for core 1.
+// emuTask, between frames and in the pause loop: runs a request waiting for core 1, the server
+// on or not (one atomic load when there is none).
 void debugCore1Service();
-// Core 0, a server handler: fn(ctx) on core 1 at its next frame boundary or pause tick (so it
-// also runs with the machine paused or the menu open). False only if core 1 had not taken it
-// within timeoutMs, and then it never runs; once taken it is waited for. Never returns while fn
-// may still run.
+// Core 0, a server handler or the F3 menu's Debug screen (Task 54): fn(ctx) on core 1 at its
+// next frame boundary or pause tick (so it also runs with the machine paused or the menu open).
+// False if another request holds the slot (try again), or if core 1 had not taken it within
+// timeoutMs, and then it never runs; once taken it is waited for. Never returns while fn may
+// still run.
 bool debugRunOnCore1(DbgSlot::Fn fn, void* ctx, uint32_t timeoutMs);
 
 // --- rom_loader.cpp ---------------------------------------------------------
@@ -365,8 +370,17 @@ constexpr const char* kSdMountPath = "/sdcard";     // FAT volume, for stdio pat
 constexpr const char* kRomDir = "/coco/roms/";      // relative to the volume
 constexpr const char* kDiskDir = "/coco/disks/";    // relative to the volume: new blank disks
 
-// cartName: the file in the cartridge slot (disk11.rom, or the DriveWire HDB-DOS).
-struct RomSet { uint8_t* coco3; uint8_t* disk; const char* cartName; };
+// cartName: the file in the cartridge slot (disk11.rom, the DriveWire HDB-DOS, or a ROM pak's
+// name). pak: a ROM pak's image (Task 55, emu/cart_pak.h), pakSize bytes of PSRAM, mirrored,
+// of a file of pakFile bytes; null, and disk then is the slot's ROM, when there is none.
+struct RomSet {
+    uint8_t* coco3 = nullptr;
+    uint8_t* disk = nullptr;
+    const char* cartName = "";
+    uint8_t* pak = nullptr;
+    uint32_t pakSize = 0, pakFile = 0;
+    emu::PakKind pakKind = emu::PakKind::None;
+};
 enum class RomError { Ok, NoCard, Missing, BadSize, NoMemory };
 
 // Mounts the card through FabGL on this board's pins. Call from core 0: the SPI
@@ -377,7 +391,12 @@ bool sdMount();
 // roms holds nothing. On success release the buffers with freeRoms().
 // cartRom: the DriveWire boot's HDB-DOS (dwRomFile), null for Disk BASIC. If it is missing,
 // not 8 KB or doesn't fit in memory, a line on Serial and disk11.rom, never an error.
-RomError loadRoms(RomSet&, const char** failedName, size_t* expected, const char* cartRom = nullptr);
+// pakPath (Task 55): a ROM pak on the card (machine.cfg's cart=, a path from the root), null
+// or "" for none. It takes the slot ahead of cartRom and disk11.rom, neither of which is then
+// loaded; missing, empty, over 128 KB or out of memory is a line on Serial and the choice
+// without it, never an error. freeRoms() keeps the pak: the machine holds it for good.
+RomError loadRoms(RomSet&, const char** failedName, size_t* expected, const char* cartRom = nullptr,
+                  const char* pakPath = nullptr);
 // The cartridge ROM loaded this boot ("" before loadRoms succeeds).
 const char* cartRomLoaded();
 // From core 0, any time: the size of /coco/roms/<name> (-1 if no card or no such file), and
@@ -389,6 +408,22 @@ void freeRoms(RomSet&);
 // before VGA output start: it brings up FabGL's text controller, which takes the
 // I2S peripheral and would clash with a running VGA driver.
 [[noreturn]] void fatalHalt(const char* msg);
+
+// --- cart_config.cpp (Task 55) -----------------------------------------------
+// /sdcard/coco/machine.cfg's cart= (cart_config.h). Load: once, from sysTask, with the card
+// mounted and before loadRoms; "" for no file, no line or a file that can't be read.
+void cartConfigLoad();
+// cart= as the file has it now, "" for none: the boot's value, then each save's. The string
+// stays where it is (the menu keeps the pointer).
+const char* cartSaved();
+// From inputTask (the menu), blocking it on the card: cart= set to path ("" removes it), the
+// file's other lines kept. False on any failure (a file there that can't be read is not
+// replaced), and cartSaved() then is as it was.
+bool cartSave(const char* path);
+// The pak this boot tried (the boot's cart=, "" for none), and whether it is in the slot.
+const char* cartBoot();
+bool cartBootOk();
+void cartSetBootOk(bool ok);    // from sysTask, once loadRoms has said
 
 // --- vga_out.cpp ------------------------------------------------------------
 // Overlay text cells: 40 x 20, each 16 x 24 VGA pixels. A cell is an ASCII code,

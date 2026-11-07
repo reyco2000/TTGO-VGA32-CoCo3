@@ -13,8 +13,12 @@
 #include <cstdio>
 #include <cctype>
 #include <cstring>
+#include "emu/cart_pak.h"
+#include "platform/cart_config.h"
 #include "platform/input_logic.h"
+#include "platform/menu_debug.h"
 #include "platform/menu_draw.h"
+#include "platform/menu_keys.h"
 #include "platform/version.h"
 #include "platform/wifi_logic.h"
 
@@ -28,6 +32,9 @@ constexpr size_t kMenuMaxDisks = 256;
 constexpr size_t kMenuPathSize = 128 - 7;
 // The menu's drives: 0 and 1 are the floppies, kMenuHardDisk0 and the next the hard disks.
 constexpr int kMenuHardDisk0 = 2, kMenuDrives = 4;
+// The file list's other use (Task 55): the Cartridge screen's browser, as a drive number.
+constexpr int kMenuCartSlot = kMenuDrives;
+static_assert(kCartPathMax == kMenuPathSize, "a cart= path is a menu path");
 
 // 36 characters at most, the 36th then being ~.
 inline void menuDisplayName(const char* name, char out[kMenuNameCols + 1])
@@ -51,6 +58,8 @@ inline bool menuHasExtension(const char* name, const char* ext)
 }
 inline bool menuIsDiskName(const char* name) { return menuHasExtension(name, ".dsk"); }
 inline bool menuIsVhdName(const char* name) { return menuHasExtension(name, ".vhd"); }
+// A ROM pak, as TTGO-VGA32-COCO's sv_cart.cpp lists them.
+inline bool menuIsCartName(const char* name) { return menuHasExtension(name, ".ccc") || menuHasExtension(name, ".rom"); }
 
 // What a card or a Mac keeps for itself, and on the host . and .., which FATFS doesn't give.
 inline bool menuIsHiddenName(const char* name)
@@ -96,13 +105,15 @@ inline void menuShortFolder(const char* folder, char out[kMenuCols + 1])
 class FolderList {
 public:
     enum class Kind : uint8_t { Up, Folder, Disk };
+    // The files it lists besides the folders: .dsk, .vhd or ROM paks (.ccc, .rom).
+    enum class Files : uint8_t { Dsk, Vhd, Cart };
 
     // block aligned for a uint16_t. False if the folder can't be read, and then no rows.
     // Folders are read in a pass of their own first, so the limits can't hide them behind
-    // disks, whatever the directory's order. vhd: list .vhd files, not .dsk.
-    bool load(const char* dir, bool up, void* block, size_t size, size_t maxEntries = kMenuMaxDisks, bool vhd = false)
+    // disks, whatever the directory's order. files: which ones are listed as Disk rows.
+    bool load(const char* dir, bool up, void* block, size_t size, size_t maxEntries = kMenuMaxDisks, Files files = Files::Dsk)
     {
-        vhd_ = vhd;
+        files_ = files;
         block_ = static_cast<uint8_t*>(block);
         top_ = std::min(size, size_t(UINT16_MAX));
         count_ = folders_ = 0;
@@ -167,7 +178,7 @@ private:
         while (dirent* e = readdir(d)) {
             // FATFS says DT_DIR or DT_REG from the attribute, never DT_UNKNOWN: docs/perf.md.
             if ((e->d_type == DT_DIR) != folders || menuIsHiddenName(e->d_name)) continue;
-            if (!folders && !(vhd_ ? menuIsVhdName(e->d_name) : menuIsDiskName(e->d_name))) continue;
+            if (!folders && !wanted(e->d_name)) continue;
             const size_t len = strlen(e->d_name) + 1;
             if (count_ >= maxEntries || (count_ + 1) * sizeof(uint16_t) + len > top_) {
                 full_ = true;
@@ -178,12 +189,21 @@ private:
             offsets()[count_++] = uint16_t(top_);
         }
     }
+    bool wanted(const char* name) const
+    {
+        switch (files_) {
+        case Files::Vhd:  return menuIsVhdName(name);
+        case Files::Cart: return menuIsCartName(name);
+        default:          return menuIsDiskName(name);
+        }
+    }
     uint16_t* offsets() const { return reinterpret_cast<uint16_t*>(block_); }
     const char* at(uint16_t offset) const { return reinterpret_cast<const char*>(block_ + offset); }
 
     uint8_t* block_ = nullptr;
     size_t top_ = 0, count_ = 0, folders_ = 0;
-    bool up_ = false, full_ = false, vhd_ = false;
+    bool up_ = false, full_ = false;
+    Files files_ = Files::Dsk;
 };
 
 // What a reset request asks for, in order: a request never lowers one already waiting.
@@ -210,10 +230,6 @@ bool menuBlankName(Exists exists, char name[16])
     return false;
 }
 
-enum class MenuKey : uint8_t { None, Up, Down, PageUp, PageDown, Home, End, Left, Right, Enter, Esc, F3, F11, F12, CtrlF12,
-                           Del, KeyT, KeyC,     // for the Key Mapper
-                           KeyR };              // Rescan, on the WiFi network list
-
 // What a key leaves for the caller to do. settings() already shows the new state.
 // Memory and Cpu, from Yes in their picker's confirmation: give the machine
 // settings().ram2M's size and settings().cpu6309's CPU with one hard reset (the other
@@ -225,12 +241,21 @@ enum class MenuKey : uint8_t { None, Up, Down, PageUp, PageDown, Home, End, Left
 // Server row in Setup > Network: Enter, Left or Right).
 // The DriveWire screen's: DwToggle (the DriveWire row) and DwSave (a host or port entered):
 // save dwPending() to network.cfg, then dwSaveResult; DwRestart (Yes in Restart now's popup).
+// The Debug screen's (menu_debug.h): DebugRead (give debug() what its page shows: setState,
+// setWindow at debug().addr(), or setDump), DebugPrint (the page to Serial), DumpStart and
+// DumpCancel (the dump to SD).
+// The Cartridge screen's (Task 55): ListCarts (as ListDisks, for the browser of ROM paks),
+// CartPick (Enter on a file there: give cartPicked() its size), CartSave (save cartTarget()
+// as cart= in machine.cfg, then cartSaveResult) and CartRestart (the same, then restart the
+// board if it was saved).
 enum class MenuAct : uint8_t { None, Close, ListDisks, ReadFolder, CloseList, Mount, Eject, NewBlank, Joystick, Keyboard, Monitor,
                                Artifact, Memory, Cpu, Perf, SoftReset, HardReset,
                                Language, KeymapChanged, Network,
                                WifiScan, WifiScanCancel, WifiCloseNets, WifiConnectNew, WifiConnectSaved,
                                WifiDisconnect, WifiForget, DebugToggle,
-                               DwToggle, DwSave, DwRestart };
+                               DwToggle, DwSave, DwRestart,
+                               DebugRead, DebugPrint, DumpStart, DumpCancel,
+                               ListCarts, CartPick, CartSave, CartRestart };
 
 struct MenuSettings {
     bool joyLeft = false, positional = false, composite = false, perfOn = false;
@@ -244,7 +269,10 @@ struct MenuSettings {
 // The screens, as the supervisor of TTGO-VGA32-COCO has them: a grid of tiles, icon
 // lists in the wide green frame, the file list, About; and popups over a screen.
 // Keyboard and Network (Task 47) are list screens under Setup, as Disks is under Main.
-enum class MenuScreen : uint8_t { Main, Disks, Browser, Machine, Setup, About, KeyMapper, Wifi, DriveWire, Keyboard, Network };
+// Debug (Task 54) is menu_debug.h's. Cartridge (Task 55) is a list screen, its browser the
+// Disks one (Browser, with actDrive() kMenuCartSlot).
+enum class MenuScreen : uint8_t { Main, Disks, Browser, Machine, Setup, About, KeyMapper, Wifi, DriveWire, Keyboard, Network,
+                                  Debug, Cartridge };
 // The WiFi screen (sv_wifi.cpp): the actions under the status panel, the scan, the network
 // list, and the name and password entry over that list.
 enum class WifiView : uint8_t { Main, Scanning, Nets, Ssid, Password };
@@ -259,11 +287,17 @@ enum class TextKey : uint8_t { Char, Backspace, Enter, Esc };
 // The Key Mapper's three states, and the popups over its list.
 enum class KmState : uint8_t { List, Capture, Test };
 enum class KmPopup : uint8_t { None, Choose, ConfirmMap, ConfirmClear };
-enum class MenuPopup : uint8_t { None, Memory, Cpu, Reset };
-// The main menu's tiles, 3 a row, and each list screen's rows, in screen order.
-enum class MenuTile : uint8_t { Disks, Machine, Setup, Reset, About, Resume, Count };
+// Cart: Restart now? (No: saved for the next boot, Yes: saved and the board restarts; Esc
+// drops the change), for the cartridge picked or unloaded (TTGO-VGA32-COCO sv_cart.cpp).
+enum class MenuPopup : uint8_t { None, Memory, Cpu, Reset, Cart };
+// The main menu's tiles, 4 a row, and each list screen's rows, in screen order. The tiles
+// are sv_menu.cpp's order, Machine where the source has WiFi (here under Setup > Network).
+enum class MenuTile : uint8_t { Disks, Cartridge, Setup, Machine, Reset, Debug, About, Resume, Count };
 enum class DisksRow : uint8_t { Drive0, Drive1, Hard0, Hard1, Eject, NewBlank, Count };
 enum class MachineRow : uint8_t { Memory, Cpu, Monitor, Artifact, Count };
+// The Cartridge screen: the pak saved for the next boot (with a note if that is not what
+// runs), the browser, and Unload.
+enum class CartRow : uint8_t { Name, Load, Unload, Count };
 // Setup's Keyboard and Network rows open those screens, and show a summary of them.
 enum class SetupRow : uint8_t { Joystick, Keyboard, Perf, Network, Count };
 enum class KeyboardRow : uint8_t { Mode, Language, KeyMapper, Count };
@@ -274,10 +308,11 @@ enum class KeyboardRow : uint8_t { Mode, Language, KeyMapper, Count };
 enum class NetworkRow : uint8_t { Network, Wifi, DriveWire, Debug, Count };
 // Every list fits its window: none scrolls (the Setup scroll of Task 45c went with Task 47).
 static_assert(int(SetupRow::Count) <= 16 && int(KeyboardRow::Count) <= 16 && int(NetworkRow::Count) <= 16 &&
-              int(DisksRow::Count) <= 16 && int(MachineRow::Count) <= 16, "dirtyRows_ is 16 bits");
+              int(DisksRow::Count) <= 16 && int(MachineRow::Count) <= 16 && int(CartRow::Count) <= 16,
+              "dirtyRows_ is 16 bits");
 static_assert(int(SetupRow::Count) <= menudraw::SVW_LIST_ROWS && int(KeyboardRow::Count) <= menudraw::SVW_LIST_ROWS &&
               int(NetworkRow::Count) <= menudraw::SVW_LIST_ROWS && int(DisksRow::Count) <= menudraw::SVW_LIST_ROWS &&
-              int(MachineRow::Count) <= menudraw::SVW_LIST_ROWS,
+              int(MachineRow::Count) <= menudraw::SVW_LIST_ROWS && int(CartRow::Count) <= menudraw::SVW_LIST_ROWS,
               "every list must fit its window");
 
 class MenuModel {
@@ -286,6 +321,8 @@ public:
     {
         const bool nav = k == MenuKey::Up || k == MenuKey::Down || k == MenuKey::PageUp || k == MenuKey::PageDown;
         if (k == MenuKey::None || (!first && !nav)) return MenuAct::None;
+        // The hex keys are the Debug screen's; elsewhere they did nothing, and left the status.
+        if (menuKeyHex(k) >= 0 && k != MenuKey::KeyC && screen_ != MenuScreen::Debug) return MenuAct::None;
         status_[0] = 0;
         switch (k) {
         case MenuKey::F3:
@@ -303,6 +340,7 @@ public:
         if (screen_ == MenuScreen::KeyMapper) return keymapKey(k);
         if (screen_ == MenuScreen::Wifi) return wifiKey(k);
         if (screen_ == MenuScreen::DriveWire) return dwKey(k);
+        if (screen_ == MenuScreen::Debug) return debugKey(k);
         if (popup_ != MenuPopup::None) return popupKey(k);
         switch (screen_) {
         case MenuScreen::Main:    return mainKey(k);
@@ -332,7 +370,7 @@ public:
     // The next render paints the whole screen.
     void invalidate() { full_ = true; }
 
-    // A list loaded into list() first.
+    // A list loaded into list() first. kMenuCartSlot: the Cartridge screen's (ListCarts).
     void showList(int drive)
     {
         drive_ = drive;
@@ -340,14 +378,54 @@ public:
         listCursor_ = listTop_ = 0;
         full_ = true;
     }
-    // Back to Disks, on the drive's row.
+    // Back to Disks, on the drive's row; or to Cartridge, on Load.
     void hideList()
     {
         if (screen_ != MenuScreen::Browser) return;
+        if (drive_ == kMenuCartSlot) {
+            leaveCartFolder();
+            backTo(MenuScreen::Cartridge, int(CartRow::Load));
+            return;
+        }
         screen_ = MenuScreen::Disks;
         full_ = true;
     }
     bool inList() const { return screen_ == MenuScreen::Browser; }
+
+    // The Cartridge screen (Task 55). saved: cart= in machine.cfg now, "" for none; boot: the
+    // one this boot tried; bootOk: it loaded (so it is what runs). The caller keeps the
+    // strings (the board's own copies) and calls this again after a save changes saved.
+    void setCart(const char* saved, const char* boot, bool bootOk)
+    {
+        cartSaved_ = saved ? saved : "";
+        cartBoot_ = boot ? boot : "";
+        cartBootOk_ = bootOk;
+        markRow(MenuScreen::Cartridge, int(CartRow::Name));
+    }
+    // What CartSave and CartRestart save: a path on the card, "" to unload.
+    const char* cartTarget() const { return cartTarget_; }
+    // After CartPick: the size of the file under the cursor (-1 if it can't be read). Over
+    // 128 KB or empty is refused on the status line and the list stays; else back on the
+    // Cartridge screen with Restart now? up, or CartSave at once when it is the pak that runs
+    // (sv_cart.cpp choose_target). The caller frees the list once inList() is false.
+    MenuAct cartPicked(long size)
+    {
+        if (size < 0) return setStatus("Cannot read the file"), MenuAct::None;
+        if (emu::pakKindForSize(uint32_t(size > long(emu::kPakMaxFile) ? emu::kPakMaxFile + 1 : size)) ==
+            emu::PakKind::None)
+            return setStatus(size == 0 ? "Empty file: not a cartridge" : "Over 128 KB: not a cartridge"), MenuAct::None;
+        if (!diskPath(cartTarget_, sizeof cartTarget_)) return setStatus("Path too long"), MenuAct::None;
+        cartTargetSize_ = uint32_t(size);
+        hideList();
+        return chooseCart();
+    }
+    // After CartSave (and a CartRestart that did not restart): saved or not.
+    void cartSaveResult(bool ok)
+    {
+        markRow(MenuScreen::Cartridge, int(CartRow::Name));
+        if (!ok) setStatus("Cannot write machine.cfg");
+        else if (strcmp(cartTarget_, cartRunning()) != 0) setStatus("Applies after restart");
+    }
 
     // Lists the current folder of the volume mounted at volume, into block, for ListDisks and
     // ReadFolder. One that can't be read gives the nearest above it that can, said on the
@@ -360,14 +438,24 @@ public:
             const bool root = strcmp(folder_, "/") == 0;
             snprintf(dir, sizeof dir, "%s%s", volume, folder_);
             if (!root) dir[strlen(dir) - 1] = 0;
-            if (list_.load(dir, !root, block, size, kMenuMaxDisks, drive_ >= kMenuHardDisk0)) break;
+            const FolderList::Files files = drive_ == kMenuCartSlot   ? FolderList::Files::Cart
+                                            : drive_ >= kMenuHardDisk0 ? FolderList::Files::Vhd
+                                                                       : FolderList::Files::Dsk;
+            if (list_.load(dir, !root, block, size, kMenuMaxDisks, files)) break;
             if (root) {
                 setStatus("Cannot read the card");
                 break;
             }
+            // The cartridge browser's first folder, /coco/carts/, or the card's root
+            // (sv_cart.cpp: CART_DIR, else "/").
+            if (drive_ == kMenuCartSlot && !cartVisited_) {
+                setFolder("/");
+                continue;
+            }
             menuParentFolder(folder_, cameFrom_);
             if (inList() && !status_[0]) join(status_, "Cannot read ", cameFrom_);
         }
+        if (drive_ == kMenuCartSlot) cartVisited_ = true;
         listCursor_ = listTop_ = 0;
         const int back = cameFrom_[0] ? list_.find(cameFrom_) : -1;
         if (back > 0) moveCursor(back);
@@ -720,6 +808,10 @@ public:
         status_[kMenuCols] = 0;
     }
 
+    // The Debug screen, for menu.cpp's reads and the dump (MenuAct::DebugRead and the rest).
+    DebugScreen& debug() { return debug_; }
+    const DebugScreen& debug() const { return debug_; }
+
     // Where the user is, for the tests and the log.
     MenuScreen screen() const { return screen_; }
     MenuPopup popup() const { return popup_; }
@@ -736,11 +828,16 @@ public:
     // What the status line shows: the last message, or on the file list its note.
     const char* statusText() const
     {
-        if (status_[0] || screen_ != MenuScreen::Browser) return status_;
+        if (status_[0]) return status_;
+        // A pak in the slot has no FDC: the floppies mount but the CoCo cannot see them.
+        if (screen_ == MenuScreen::Disks && cartBootOk_) return "Pak in slot: no FDC";
+        if (screen_ != MenuScreen::Browser) return status_;
         const int n = list_.size();
         const bool empty = n == 0 || (n == 1 && list_.kind(0) == FolderList::Kind::Up);
         return list_.full() ? "List full: not every disk is shown"
-               : empty ? (drive_ >= kMenuHardDisk0 ? "No .vhd files or folders here" : "No .dsk files or folders here")
+               : empty ? (drive_ == kMenuCartSlot    ? "No .ccc or .rom files or folders here"
+                          : drive_ >= kMenuHardDisk0 ? "No .vhd files or folders here"
+                                                     : "No .dsk files or folders here")
                        : "";
     }
 
@@ -760,6 +857,14 @@ public:
         }
         if (screen_ == MenuScreen::DriveWire) {
             renderDw(c);
+            return;
+        }
+        if (screen_ == MenuScreen::Debug) {
+            if (full_) {
+                full_ = false;
+                debug_.invalidate();
+            }
+            debug_.render(c);
             return;
         }
         if (full_) {
@@ -808,12 +913,17 @@ private:
         case MenuKey::Esc:   return MenuAct::Close;
         case MenuKey::Enter:
             switch (MenuTile(sel)) {
-            case MenuTile::Disks:   goScreen(MenuScreen::Disks); break;
-            case MenuTile::Machine: goScreen(MenuScreen::Machine); break;
-            case MenuTile::Setup:   goScreen(MenuScreen::Setup); break;
-            case MenuTile::Reset:   openPopup(MenuPopup::Reset); break;
-            case MenuTile::About:   goScreen(MenuScreen::About); break;
-            default:                return MenuAct::Close;   // Resume
+            case MenuTile::Disks:     goScreen(MenuScreen::Disks); break;
+            case MenuTile::Cartridge: goScreen(MenuScreen::Cartridge); break;
+            case MenuTile::Setup:     goScreen(MenuScreen::Setup); break;
+            case MenuTile::Machine:   goScreen(MenuScreen::Machine); break;
+            case MenuTile::Reset:     openPopup(MenuPopup::Reset); break;
+            case MenuTile::Debug:
+                goScreen(MenuScreen::Debug);
+                debug_.open();
+                return MenuAct::DebugRead;
+            case MenuTile::About:     goScreen(MenuScreen::About); break;
+            default:                  return MenuAct::Close;   // Resume
             }
             return MenuAct::None;
         default: break;
@@ -822,11 +932,26 @@ private:
         return MenuAct::None;
     }
 
+    MenuAct debugKey(MenuKey k)
+    {
+        switch (debug_.key(k)) {
+        case DebugScreen::Act::Back:
+            goScreen(MenuScreen::Main);     // on the Debug tile, which opened it
+            return MenuAct::None;
+        case DebugScreen::Act::Read:       return MenuAct::DebugRead;
+        case DebugScreen::Act::Print:      return MenuAct::DebugPrint;
+        case DebugScreen::Act::DumpStart:  return MenuAct::DumpStart;
+        case DebugScreen::Act::DumpCancel: return MenuAct::DumpCancel;
+        default:                           return MenuAct::None;
+        }
+    }
+
     int rowCount() const
     {
         switch (screen_) {
         case MenuScreen::Disks:   return int(DisksRow::Count);
         case MenuScreen::Machine: return int(MachineRow::Count);
+        case MenuScreen::Cartridge: return int(CartRow::Count);
         case MenuScreen::Setup:   return int(SetupRow::Count);
         case MenuScreen::Keyboard: return int(KeyboardRow::Count);
         case MenuScreen::Network: return int(NetworkRow::Count);
@@ -860,6 +985,7 @@ private:
         const bool enter = k == MenuKey::Enter, forward = k != MenuKey::Left;
         if (screen_ == MenuScreen::Disks) return disksRow(DisksRow(row_), enter, forward);
         if (screen_ == MenuScreen::Machine) return machineRow(MachineRow(row_), enter, forward);
+        if (screen_ == MenuScreen::Cartridge) return cartRow(CartRow(row_), enter);
         if (screen_ == MenuScreen::Keyboard) return keyboardRow(KeyboardRow(row_), enter, forward);
         if (screen_ == MenuScreen::Network) return networkRow(NetworkRow(row_), enter);
         return setupRow(SetupRow(row_), enter);
@@ -919,6 +1045,54 @@ private:
             markRow(MenuScreen::Machine, int(MachineRow::Artifact));
             return MenuAct::Artifact;
         }
+    }
+
+    // The pak this boot runs: the one it tried, if that loaded.
+    const char* cartRunning() const { return cartBootOk_ ? cartBoot_ : ""; }
+
+    MenuAct cartRow(CartRow r, bool enter)
+    {
+        if (!enter) return MenuAct::None;
+        switch (r) {
+        case CartRow::Load:
+            enterCartFolder();
+            drive_ = kMenuCartSlot;
+            return MenuAct::ListCarts;
+        case CartRow::Unload:
+            if (!cartSaved_[0] && !cartRunning()[0]) {
+                setStatus("No cartridge loaded");
+                return MenuAct::None;
+            }
+            cartTarget_[0] = 0;
+            cartTargetSize_ = 0;
+            return chooseCart();
+        default:
+            return MenuAct::None;
+        }
+    }
+    // sv_cart.cpp choose_target: no question when the change is back to what runs.
+    MenuAct chooseCart()
+    {
+        if (strcmp(cartTarget_, cartRunning()) == 0) return MenuAct::CartSave;
+        openPopup(MenuPopup::Cart);
+        return MenuAct::None;
+    }
+    // The browser keeps a folder of its own for each use: the cartridge one swaps in here
+    // and out in leaveCartFolder (hideList).
+    void enterCartFolder()
+    {
+        char t[kMenuPathSize];
+        memcpy(t, folder_, sizeof t);
+        memcpy(folder_, altFolder_, sizeof folder_);
+        memcpy(altFolder_, t, sizeof altFolder_);
+        if (!folder_[0]) setFolder("/coco/carts/");
+    }
+    void leaveCartFolder()
+    {
+        char t[kMenuPathSize];
+        memcpy(t, folder_, sizeof t);
+        memcpy(folder_, altFolder_, sizeof folder_);
+        memcpy(altFolder_, t, sizeof altFolder_);
     }
 
     MenuAct setupRow(SetupRow r, bool enter)
@@ -1027,6 +1201,11 @@ private:
             closePopup();
             return sel == 0 ? MenuAct::SoftReset : sel == 1 ? MenuAct::HardReset : MenuAct::None;
         }
+        if (popup_ == MenuPopup::Cart) {
+            const bool restart = popSel_ == 1;
+            closePopup();
+            return restart ? MenuAct::CartRestart : MenuAct::CartSave;
+        }
         const bool memory = popup_ == MenuPopup::Memory;
         if (confirming_) {
             const bool yes = popSel_ == 1;
@@ -1093,7 +1272,7 @@ private:
                 setStatus("Path too long");
                 return MenuAct::None;
             }
-            return MenuAct::Mount;
+            return drive_ == kMenuCartSlot ? MenuAct::CartPick : MenuAct::Mount;
         }
         }
     }
@@ -2202,7 +2381,8 @@ private:
         }
         case MenuScreen::Browser: {
             char title[48];
-            if (drive_ >= kMenuHardDisk0) snprintf(title, sizeof title, "Hard disk %d: pick a .vhd", drive_ - kMenuHardDisk0);
+            if (drive_ == kMenuCartSlot) snprintf(title, sizeof title, "Cartridge: pick a .ccc or .rom");
+            else if (drive_ >= kMenuHardDisk0) snprintf(title, sizeof title, "Hard disk %d: pick a .vhd", drive_ - kMenuHardDisk0);
             else snprintf(title, sizeof title, "Drive %d: pick a disk", drive_);
             sv_render_wide_frame(c, title, "Up/Dn  PgUp/PgDn  Home/End   ENTER Open   ESC Back   F3 Exit");
             paintFolderLine(c);
@@ -2213,6 +2393,7 @@ private:
         default: {
             const char* title = screen_ == MenuScreen::Disks      ? "Disk Manager"
                                 : screen_ == MenuScreen::Machine  ? "Machine"
+                                : screen_ == MenuScreen::Cartridge ? "Cartridge"
                                 : screen_ == MenuScreen::Keyboard ? "Keyboard"
                                 : screen_ == MenuScreen::Network  ? "Network"
                                                                   : "Settings";
@@ -2272,7 +2453,8 @@ private:
     template<class C>
     void paintTile(C& c, int i, bool selected) const
     {
-        static const char* const kLabel[kTiles] = {"Disks", "Machine", "Setup", "Reset", "About", "Resume"};
+        static const char* const kLabel[kTiles] = {"Disks", "Cartridge", "Setup", "Machine",
+                                                   "Reset", "Debug",     "About", "Resume"};
         menudraw::draw_tile(c, i, kLabel[i], i, selected);  // the icons are in tile order
     }
 
@@ -2315,6 +2497,17 @@ private:
             case MachineRow::Cpu:     value = settings_.cpu6309 ? "HD6309" : "MC6809"; break;
             case MachineRow::Monitor: value = settings_.composite ? "Composite" : "RGB"; break;
             default:                  value = kArtifact[settings_.artifact % 3]; break;
+            }
+        } else if (screen_ == MenuScreen::Cartridge) {
+            static const char* const kLabel[] = {"Cartridge", "Load cartridge...", "Unload cartridge"};
+            static const uint8_t kIcon[] = {ROW_ICON_CART, ROW_ICON_FOLDER, ROW_ICON_CROSS};
+            static_assert(sizeof kLabel / sizeof kLabel[0] == size_t(CartRow::Count), "a label a row");
+            static_assert(sizeof kIcon == size_t(CartRow::Count), "an icon a row");
+            label = kLabel[i];
+            icon = kIcon[i];
+            if (CartRow(i) == CartRow::Name) {
+                cartNameText(buf, sizeof buf);
+                value = buf;
             }
         } else if (screen_ == MenuScreen::Keyboard) {
             static const char* const kLabel[] = {"Keyboard Mode", "Keyboard Language", "Key Mapper"};
@@ -2383,6 +2576,26 @@ private:
         draw_row_icon(c, icon, SVW_ICON_X, y + 2, hl ? SVW_DKBLUE : SVW_GREEN, hl ? SVW_WHITE : SVW_BLACK);
     }
 
+    // The Name row's value: the pak saved for the next boot ("None"), at most 32 characters
+    // of its name, then " (restart)" when that is not what runs, or " (not loaded)" when it
+    // is the one this boot tried and could not load (the boot's Serial line says why).
+    void cartNameText(char* out, size_t n) const
+    {
+        char name[33];
+        const char* base = cartSaved_[0] ? cartBaseName(cartSaved_) : "None";
+        const size_t len = strlen(base);
+        if (len < sizeof name) {
+            memcpy(name, base, len + 1);
+        } else {
+            memcpy(name, base, sizeof name - 2);
+            name[sizeof name - 2] = '~';
+            name[sizeof name - 1] = 0;
+        }
+        const char* note = strcmp(cartSaved_, cartRunning()) != 0 ? (strcmp(cartSaved_, cartBoot_) == 0 ? " (not loaded)" : " (restart)")
+                                                                   : "";
+        snprintf(out, n, "%s%s", name, note);
+    }
+
     template<class C>
     void paintFolderLine(C& c) const
     {
@@ -2435,6 +2648,7 @@ private:
         if (idx >= list_.size()) return;
         const FolderList::Kind kind = list_.kind(idx);
         if (kind != FolderList::Kind::Disk) draw_tiny_folder(c, FB_LIST_X + 4, y + 1);
+        else if (drive_ == kMenuCartSlot) draw_tiny_cart(c, FB_LIST_X + 4, y + 1);
         else if (drive_ >= kMenuHardDisk0) draw_tiny_hd(c, FB_LIST_X + 4, y + 1);
         else draw_tiny_disk(c, FB_LIST_X + 4, y + 1);
         char name[kMenuNameCols + 1];
@@ -2457,12 +2671,32 @@ private:
         using namespace menudraw;
         const char* title;
         const char* msg;
+        const char* msg2 = nullptr;
         char line[SVP_MSG_COLS + 1];
         const char* labels[3];
+        const char* values[3] = {};
         const char* current = "(current)";
         int now = -1;
         const int count = popupCount();
-        if (popup_ == MenuPopup::Reset) {
+        if (popup_ == MenuPopup::Cart) {
+            // sv_cart.cpp draw_popup, with the pak's size and kind.
+            if (cartTarget_[0]) {
+                title = "Load cartridge";
+                const emu::PakKind kind = emu::pakKindForSize(cartTargetSize_);
+                snprintf(line, sizeof line, "%.*s, %u KB%s", int(SVP_MSG_COLS - 20), cartBaseName(cartTarget_),
+                         unsigned((cartTargetSize_ + 1023) / 1024), kind == emu::PakKind::Banked ? " banked" : "");
+                msg = line;
+                msg2 = "Restart the CoCo now to start it?";
+            } else {
+                title = "Unload cartridge";
+                msg = "The cartridge is removed after a restart.";
+                msg2 = "Restart the CoCo now?";
+            }
+            labels[0] = "No";
+            labels[1] = "Yes";
+            values[0] = "on next restart";
+            values[1] = "restart now";
+        } else if (popup_ == MenuPopup::Reset) {
             title = "Reset machine?";
             msg = "A hard reset is a power cycle.";
             labels[0] = "Soft reset";
@@ -2490,16 +2724,18 @@ private:
             now = int(cpu6309Applied_);
         }
         const bool all = popFull_;
-        const int ry = sv_render_popup(c, title, msg, nullptr, count, all);
+        const int ry = sv_render_popup(c, title, msg, msg2, count, all);
         for (int i = 0; i < count; i++) {
             if (!all && (drawnPopSel_ == popSel_ || (i != popSel_ && i != drawnPopSel_))) continue;
-            sv_render_popup_row(c, ry + i * SVP_ROW_H, labels[i], i == now ? current : nullptr, i == popSel_);
+            sv_render_popup_row(c, ry + i * SVP_ROW_H, labels[i], values[i] ? values[i] : i == now ? current : nullptr,
+                                i == popSel_);
         }
         popFull_ = false;
         drawnPopSel_ = popSel_;
     }
 
     FolderList list_;
+    DebugScreen debug_;
     MenuSettings settings_;
     int mapped_ = 0;            // keys bound in the Key Mapper, when there is no remap_ to ask
     emu::KeyRemap* remap_ = nullptr;
@@ -2560,6 +2796,13 @@ private:
     unsigned heapK_ = 0, psramK_ = 0;
     const char* buildDate_ = nullptr;
     char folder_[kMenuPathSize] = "/coco/";
+    char altFolder_[kMenuPathSize] = {};   // the other browser's folder (enterCartFolder), "" before the first
+    bool cartVisited_ = false;             // the cartridge browser has listed a folder
+    const char* cartSaved_ = "";           // setCart's
+    const char* cartBoot_ = "";
+    bool cartBootOk_ = false;
+    char cartTarget_[kMenuPathSize] = {};  // what Restart now? is about, "" to unload
+    uint32_t cartTargetSize_ = 0;
     char cameFrom_[kMenuPathSize] = {};    // a name in the new folder to put the cursor on
     char driveName_[kMenuDrives][kMenuNameCols + 1] = {};
     char status_[kMenuCols + 1] = {};

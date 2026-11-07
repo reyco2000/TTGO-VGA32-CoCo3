@@ -23,6 +23,7 @@ std::atomic<uint8_t> s_pauseMask{0};
 std::atomic<uint32_t> s_runBlocks{kBlockCount};
 std::atomic<bool> s_run6309{false};
 uint64_t s_cpuCycles;
+std::atomic<uint32_t> s_resets{0};  // serviceReset's resets, soft and hard: a dump's reset watch
 std::atomic<bool> s_resetBusy{false};   // serviceReset between taking a request and finishing it
 std::atomic<bool> s_clearing{false};    // a hard reset's RAM clear under way (set by serviceReset, cleared by runClear)
 } // namespace
@@ -61,6 +62,8 @@ void emuMachineNow(uint32_t* blocks, bool* hd6309)
 }
 
 uint64_t emuCpuCycles() { return s_cpuCycles; }
+
+uint32_t emuResetCount() { return s_resets.load(std::memory_order_acquire); }
 
 // seq_cst all: busy is set before the exchange that takes a request; clearing is set before
 // busy drops, and drops only once the hard reset's RAM is all zero.
@@ -213,12 +216,21 @@ void sysTask(void*)
     g_machine.trace.attach(traceBuf);
 #endif
 
+    // The ROM pak saved from the menu (Task 55) takes the slot ahead of Disk BASIC and HDB-DOS.
+    cartConfigLoad();
     RomSet roms{};
     const char* failedName = "";
     size_t expected = 0;
-    const RomError e = loadRoms(roms, &failedName, &expected, drivewire ? dwRomFile(dw.romTimeout) : nullptr);
+    const RomError e = loadRoms(roms, &failedName, &expected, drivewire ? dwRomFile(dw.romTimeout) : nullptr, cartBoot());
     if (e != RomError::Ok) fatalRom(e, failedName, expected);
-    Serial.printf("ROMs loaded: coco3.rom, cartridge %s%s\n", roms.cartName,
+    cartSetBootOk(roms.pak != nullptr);
+    char pakNote[64] = "";
+    if (roms.pak)
+        snprintf(pakNote, sizeof pakNote, " (ROM pak, %u bytes, %s)", unsigned(roms.pakFile),
+                 roms.pakKind == emu::PakKind::Banked ? "banked 16K at $FF40" : "plain");
+    else if (cartBoot()[0])
+        snprintf(pakNote, sizeof pakNote, " (ROM pak not loaded: see the rom: line)");
+    Serial.printf("ROMs loaded: coco3.rom, cartridge %s%s%s\n", roms.cartName, pakNote,
                   drivewire ? ", Becker port on ($FF41/$FF42)" : "");
     if (drivewire)
         Serial.printf("rom: %s %s, %s %s\n", kDwRomStandard, dwRomPresent(false) ? "present" : "missing or not 8 KB",
@@ -229,6 +241,12 @@ void sysTask(void*)
     freeRoms(roms);
     // Still early enough for fatalHalt; the reset is what starts the controller.
     diskBegin(g_machine);
+    // After diskBegin: a pak is the one slot, and lets go of the FD-502 diskBegin attached.
+    if (roms.pak) {
+        g_machine.attachPak(roms.pak, roms.pakSize, roms.pakKind);
+        Serial.printf("cartridge: %u bytes of PSRAM for the pak, psram free=%u\n", unsigned(roms.pakSize),
+                      unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+    }
     const int64_t r0 = esp_timer_get_time();
     g_machine.reset(true);
     const uint32_t resetUs = uint32_t(esp_timer_get_time() - r0);
@@ -328,6 +346,8 @@ void serviceReset()
     g_machine.setRamBlocks(g_ramBlocks.load(std::memory_order_relaxed));
     g_machine.setCpuModel(g_cpuModel.load(std::memory_order_relaxed));
     const int64_t r0 = esp_timer_get_time();
+    // Before the reset: a reader on core 1 never sees the new count with the old state.
+    s_resets.fetch_add(1, std::memory_order_release);
     g_machine.reset(request == kResetHard, Coco3::ClearMode::Spread);
     s_resetUs.store(uint32_t(esp_timer_get_time() - r0), std::memory_order_relaxed);
     s_reset6309.store(g_machine.cpu.model() == CpuModel::HD6309, std::memory_order_relaxed);
