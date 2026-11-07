@@ -186,6 +186,23 @@ void test_core_reset_flags_and_drops_rx()
     TEST_ASSERT_EQUAL_HEX8(0x00, b.readStatus());
 }
 
+// Task 52 fix 2 (N3): clearReset says whether it consumed a reset, so dw_client drops the
+// old request (the chunk and the unanswered copy) on exactly that, with no window between a
+// look at resetRequested and the clear.
+void test_clear_reset_says_whether_it_consumed_one()
+{
+    Becker& b = *g_b;
+    b.setLinkUp(true);
+    TEST_ASSERT_FALSE(b.clearReset());          // none pending
+    b.writeData(0xD2);                          // the old request
+    b.coreReset();
+    TEST_ASSERT_TRUE(b.clearReset());           // consumed: the old request is gone
+    TEST_ASSERT_FALSE(b.resetRequested());
+    uint8_t got[4];
+    TEST_ASSERT_EQUAL_UINT(0, b.txPop(got, sizeof got));
+    TEST_ASSERT_FALSE(b.clearReset());          // and only once
+}
+
 // Review M1: between a CoCo reset and core 0 acting on it, the old session's bytes still
 // landing are not read. The old request is dropped; what the CoCo writes after the reset is
 // kept (fix round 3).
@@ -358,6 +375,7 @@ int main(int, char**)
     RUN_TEST(test_rings_wrap_in_order);
     RUN_TEST(test_link_down_flushes_both_rings);
     RUN_TEST(test_core_reset_flags_and_drops_rx);
+    RUN_TEST(test_clear_reset_says_whether_it_consumed_one);
     RUN_TEST(test_reset_shows_nothing_until_core0_acts);
     RUN_TEST(test_spsc_two_threads);
     RUN_TEST(test_trace_port);

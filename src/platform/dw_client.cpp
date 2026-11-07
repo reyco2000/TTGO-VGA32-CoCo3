@@ -29,11 +29,13 @@
 // last byte, as a server restart or a lost server takes a request that went out in full with
 // the old connection, then (2) the rest of the chunk taken from the tx ring (s_chunk, its
 // sent part is in the copy), then (3) the tx ring. (1) goes only when it is one OP_READEX,
-// OP_REREADEX, OP_WRITE or OP_REWRITE, whole or with its rest in (2), with the standard ROM,
-// less than DwReplay::kMaxAgeMs old and tried on fewer than kMaxTries connections; it stays
-// until the server's first byte, so a replay into a stale server's backlog goes again on the
-// next connection. Otherwise it is dropped (replaySkipped) and only (2) and (3) go, as before
-// Task 52. No copy after a reply's first byte (the CoCo may have taken part of the reply),
+// OP_REREADEX, OP_WRITE or OP_REWRITE, whole with nothing queued or its start with exactly its
+// rest in (2) (more queued: the CoCo has moved on), with the standard ROM, less than
+// DwReplay::kMaxAgeMs old and tried on fewer than kMaxTries connections; it stays until the
+// server's first byte, so a replay into a stale server's backlog goes again on the next
+// connection. Otherwise it is dropped (replaySkipped) and only (2) and (3) go, as before
+// Task 52, less a skipped request's rest at the front of (2), which would go out as a
+// fragment. No copy after a reply's first byte (the CoCo may have taken part of the reply),
 // after a CoCo reset (the old request is dropped, with the chunk), or past kBufSize
 // unanswered bytes (an overflow). A write may so reach the server twice: the same sector
 // again, no harm.
@@ -344,12 +346,14 @@ bool resync(Conn& c, int* err)
 
 // The unanswered copy on the new connection, if the header's rule lets it go (at most
 // kReplaySendMs for room in the socket, which takes kBufSize at once in practice). The chunk
-// is topped up first, so DwReplay sees what is queued behind the copy. False on an error:
+// is topped up first, so DwReplay sees what is queued behind the copy; a skipped request's
+// rest is dropped from the chunk's front, so it never goes out alone. False on an error:
 // the copy is kept for the next connection, as no server has it.
 bool replay(Conn& c, int* err)
 {
     if (s_replay.pending()) s_chunk.topUp(popTx);
     const size_t len = s_replay.start(now(), !s_cfg.romTimeout, s_chunk.restLen());
+    s_chunk.discard(s_replay.skippedRest());
     replayCounts();             // a skip
     const uint8_t* p = s_replay.data();
     size_t off = 0;
@@ -486,12 +490,12 @@ void dwTask(void*)
         // A reset while the link was down needs no drain: drop the old request (the chunk and
         // the unanswered copy), keep what the CoCo wrote since. Otherwise what is queued is
         // the request the CoCo waits on, sent by the header's rule: the copy, the chunk's rest,
-        // the ring.
-        if (b.resetRequested()) {
+        // the ring. Keyed off clearReset's own answer, so a reset that lands just before it
+        // is never consumed without the drop.
+        if (b.clearReset()) {
             s_chunk.drop();
             s_replay.reset();
         }
-        b.clearReset();
         b.setLinkUp(true);
         {
             Lock lock;

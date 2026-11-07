@@ -105,13 +105,14 @@ void Becker::coreReset()
     resetReq_.store(true, std::memory_order_release);
 }
 
-void Becker::clearReset()
+bool Becker::clearReset()
 {
-    if (!resetReq_.load(std::memory_order_acquire)) return;
+    // The flag is taken in one step: a coreReset after it is a new reset, seen next time.
+    if (!resetReq_.exchange(false, std::memory_order_acq_rel)) return false;
     const uint32_t t = txTail_.load(std::memory_order_relaxed);
     const uint32_t to = skipTo(t, txResetMark_.load(std::memory_order_relaxed));
     if (to != t) txTail_.store(to, std::memory_order_release);
-    resetReq_.store(false, std::memory_order_release);
+    return true;
 }
 
 size_t Becker::txPop(uint8_t* buf, size_t max)

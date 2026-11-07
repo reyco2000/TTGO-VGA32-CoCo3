@@ -80,9 +80,10 @@ public:
     void setLinkUp(bool up);
     bool linkUp() const { return state_.load(std::memory_order_acquire) & 1u; }
     // A coreReset since the last clearReset. The client flushes rx (link down), drains the old
-    // reply and calls clearReset, which drops the tx bytes from before the reset.
+    // reply and calls clearReset, which drops the tx bytes from before the reset. True when
+    // it consumed a reset (the caller then drops what it holds of the old request too).
     bool resetRequested() const { return resetReq_.load(std::memory_order_acquire); }
-    void clearReset();
+    bool clearReset();
 
     // Counters, from core 1, for any core to read.
     uint32_t bytesToCoco() const { return toCoco_.load(std::memory_order_relaxed); }

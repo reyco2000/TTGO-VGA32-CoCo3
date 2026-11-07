@@ -619,8 +619,12 @@ the socket buffers only when DriveWire is on) and, on the next connection, sends
 then the unsent rest of the chunk and the tx ring. The board recovers by itself only in this
 case: `dw_rom=standard`, one whole HDB-DOS disk request in flight (`OP_READEX` $D2,
 `OP_REREADEX` $F2, 5 bytes; `OP_WRITE` $57, `OP_REWRITE` $77, 263 bytes, as pyDriveWire's
-`dwconstants.py` and `cmdReadEx`/`cmdWrite` read them; or the start of one with its rest still
-queued), and a drop before the server's first reply byte. Anything else would reach a fresh
+`dwconstants.py` and `cmdReadEx`/`cmdWrite` read them, with nothing queued behind it; or the
+start of one with exactly its rest queued), and a drop before the server's first reply byte.
+More queued than the request's own bytes means the CoCo has moved on (a client that does not
+wait after a request), so the copy would go out as a duplicate or a false start: skipped (Task
+52 fix 2). When a skipped copy is a request's start with its rest queued, the rest is dropped
+with it, so it never reaches the server as a fragment. Anything else would reach a fresh
 server as a new command and leave the link out of step: a READEX's 2-byte checksum alone (its
 first byte, about the sector's mean, often reads as an opcode), two commands, a fragment,
 NitrOS-9's virtual channels. The timeout ROM is left out too: it gave up after 2 s, so the

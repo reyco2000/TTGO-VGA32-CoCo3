@@ -3912,11 +3912,13 @@ void pushTx(DwChunk& c, DwReplay& r, TxRing& ring, Wire& w, size_t room, uint32_
         room -= k;
     }
 }
-// runLink's start: the chunk topped up, then the copy if it may go.
-void reconnect(DwChunk& c, DwReplay& r, TxRing& ring, Wire& w, uint32_t t)
+// runLink's start: the chunk topped up, then the copy if it may go; a skipped copy's rest
+// is dropped from the chunk's front.
+void reconnect(DwChunk& c, DwReplay& r, TxRing& ring, Wire& w, uint32_t t, bool allowed = true)
 {
     if (r.pending()) c.topUp([&](uint8_t* p, size_t m) { return ring.pop(p, m); });
-    const size_t n = r.start(t, true, c.restLen());
+    const size_t n = r.start(t, allowed, c.restLen());
+    c.discard(r.skippedRest());
     if (n) {
         w.put(r.data(), n);
         r.replayed(t);
@@ -3987,6 +3989,117 @@ void test_dw_replay_and_the_chunk_send_each_byte_once()
     }
 }
 
+// Task 52 fix 2 (N1): a copy goes only when it and what is queued behind it are exactly one
+// request. More queued means the CoCo has moved on (a client that does not wait after a
+// request, a timeout-capable driver).
+void test_dw_replay_nothing_queued_past_the_request()
+{
+    uint8_t buf[512];
+    DwReplay r;
+    r.attach(buf, sizeof buf);
+    // P1: a READEX checksum that reads as the start of an OP_WRITE, with 300 bytes queued
+    // behind it: skipped, not sent as an OP_WRITE's start.
+    const uint8_t sum[2] = {0x57, 0x12};
+    r.sent(sum, 2, 0);
+    TEST_ASSERT_EQUAL_UINT(0, r.start(1000, true, 300));
+    TEST_ASSERT_EQUAL_UINT(1, r.skipped());
+    // P2: a whole READEX with the CoCo's retry queued: the copy is not sent, so the server
+    // gets the request once.
+    r.received();
+    r.sent(kReadEx, 5, 0);
+    TEST_ASSERT_EQUAL_UINT(0, r.start(1000, true, 5));
+    TEST_ASSERT_EQUAL_UINT(0, r.skippedRest());     // a whole copy has no rest to drop
+    TEST_ASSERT_EQUAL_UINT(2, r.skipped());
+    TEST_ASSERT_EQUAL_UINT(0, r.replays());
+    // Exactly the rest queued still goes.
+    r.received();
+    r.sent(kReadEx, 3, 0);
+    TEST_ASSERT_EQUAL_UINT(3, r.start(1000, true, 2));
+    TEST_ASSERT_EQUAL_UINT(0, r.skippedRest());
+}
+
+// P2 and P3 through the chunk, as dw_client.cpp drives them: each request reaches the server
+// once and whole, and a skipped request's rest never goes out alone (N2).
+void test_dw_replay_skip_sends_no_fragment_and_no_duplicate()
+{
+    uint8_t w[263];
+    fillWrite(w, 0x57);
+    // P2: a whole READEX went out, the drop, and the CoCo's retry is queued: only the retry.
+    {
+        uint8_t rb[512], cb[512];
+        DwReplay r;
+        DwChunk c;
+        r.attach(rb, sizeof rb);
+        c.attach(cb, sizeof cb);
+        TxRing ring;
+        Wire w1, w2;
+        ring.write(kReadEx, 5);
+        pushTx(c, r, ring, w1, 1000, 0);
+        ring.write(kReadEx, 5);             // the retry
+        reconnect(c, r, ring, w2, 1000);
+        pushTx(c, r, ring, w2, 1000, 1000);
+        TEST_ASSERT_EQUAL_UINT(5, w2.n);
+        TEST_ASSERT_EQUAL_MEMORY(kReadEx, w2.got.data(), 5);
+    }
+    // P3: a drop 100 bytes into a WRITE, its rest queued, and the copy skipped (the timeout
+    // ROM): the 163-byte rest is dropped with it, nothing goes out.
+    {
+        uint8_t rb[512], cb[512];
+        DwReplay r;
+        DwChunk c;
+        r.attach(rb, sizeof rb);
+        c.attach(cb, sizeof cb);
+        TxRing ring;
+        Wire w1, w2;
+        ring.write(w, 263);
+        pushTx(c, r, ring, w1, 100, 0);
+        reconnect(c, r, ring, w2, 1000, false);
+        TEST_ASSERT_EQUAL_UINT(1, r.skipped());
+        TEST_ASSERT_EQUAL_UINT(163, r.skippedRest());
+        pushTx(c, r, ring, w2, 1000, 1000);
+        TEST_ASSERT_EQUAL_UINT(0, w2.n);
+    }
+    // P3 too old (the standard ROM), with the CoCo's next request queued behind the rest:
+    // the rest is dropped, the next request goes whole.
+    {
+        uint8_t rb[512], cb[512];
+        DwReplay r;
+        DwChunk c;
+        r.attach(rb, sizeof rb);
+        c.attach(cb, sizeof cb);
+        TxRing ring;
+        Wire w1, w2;
+        ring.write(w, 263);
+        pushTx(c, r, ring, w1, 100, 0);
+        ring.write(kReadEx, 5);
+        reconnect(c, r, ring, w2, 1 + DwReplay::kMaxAgeMs);
+        TEST_ASSERT_EQUAL_UINT(1, r.skipped());
+        pushTx(c, r, ring, w2, 1000, 1 + DwReplay::kMaxAgeMs);
+        TEST_ASSERT_EQUAL_UINT(5, w2.n);
+        TEST_ASSERT_EQUAL_MEMORY(kReadEx, w2.got.data(), 5);
+    }
+    // Less than the rest queued: not dropped (a checksum that reads as an OP_WRITE, with the
+    // timeout ROM's retry behind it), so the retry goes.
+    {
+        uint8_t rb[512], cb[512];
+        DwReplay r;
+        DwChunk c;
+        r.attach(rb, sizeof rb);
+        c.attach(cb, sizeof cb);
+        TxRing ring;
+        Wire w1, w2;
+        const uint8_t sum[2] = {0x57, 0x12};
+        ring.write(sum, 2);
+        pushTx(c, r, ring, w1, 1000, 0);
+        ring.write(kReadEx, 5);
+        reconnect(c, r, ring, w2, 1000, false);
+        TEST_ASSERT_EQUAL_UINT(0, r.skippedRest());
+        pushTx(c, r, ring, w2, 1000, 1000);
+        TEST_ASSERT_EQUAL_UINT(5, w2.n);
+        TEST_ASSERT_EQUAL_MEMORY(kReadEx, w2.got.data(), 5);
+    }
+}
+
 void test_dw_chunk_refill_and_top_up()
 {
     uint8_t cb[8];
@@ -4005,6 +4118,14 @@ void test_dw_chunk_refill_and_top_up()
     c.topUp(pop);                                    // the rest to the front, the room filled
     TEST_ASSERT_EQUAL_UINT(6, c.restLen());
     TEST_ASSERT_EQUAL_MEMORY(b + 6, c.rest(), 6);
+    c.discard(2);                                    // a skipped copy's rest, off the front
+    TEST_ASSERT_EQUAL_UINT(4, c.restLen());
+    TEST_ASSERT_EQUAL_MEMORY(b + 8, c.rest(), 4);
+    c.discard(0);
+    TEST_ASSERT_EQUAL_UINT(4, c.restLen());
+    c.discard(9);                                    // never past the end
+    TEST_ASSERT_TRUE(c.done());
+    c.refill(pop);
     c.drop();
     TEST_ASSERT_TRUE(c.done());
     TEST_ASSERT_EQUAL_UINT(0, c.restLen());
@@ -5122,6 +5243,8 @@ int main(int, char**)
     RUN_TEST(test_dw_replay_overflow_keeps_nothing);
     RUN_TEST(test_dw_replay_without_a_buffer_keeps_nothing);
     RUN_TEST(test_dw_replay_and_the_chunk_send_each_byte_once);
+    RUN_TEST(test_dw_replay_nothing_queued_past_the_request);
+    RUN_TEST(test_dw_replay_skip_sends_no_fragment_and_no_duplicate);
     RUN_TEST(test_dw_chunk_refill_and_top_up);
     RUN_TEST(test_wifi_link_states_and_texts);
     RUN_TEST(test_wifi_link_backoff);

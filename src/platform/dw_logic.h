@@ -215,15 +215,21 @@ private:
 // (dwconstants.py, DWServer.cmdReadEx and cmdWrite):
 //   OP_READEX $D2, OP_REREADEX $F2   opcode, drive, LSN (3)                    5 bytes
 //   OP_WRITE $57, OP_REWRITE $77     opcode, drive, LSN (3), 256 data, checksum (2)  263 bytes
-// Those are all HDB-DOS asks of the server for a disk. A copy that is the start of one of them
-// goes too when its rest is queued behind it (queued: the bytes the caller sends next), as a
-// drop mid-request leaves it. start() drops any other copy and counts it as skipped(), and
-// then keeps nothing until the server's next byte or a reset (what follows is not a request's
-// start). The same for a copy kMaxAgeMs old (since it last went out: never replayed into a
-// much later session), one tried kMaxTries times, and with the timeout ROM (allowed false:
-// that HDB-DOS gave up after 2 s and has retried by the time the board reconnects, so the
-// replay's reply would land unasked). Bounded by the caller's buffer: past it, nothing is
-// kept until a reply or a reset, and overflows() counts it. A drop needs no call.
+// Those are all HDB-DOS asks of the server for a disk. The copy and what is queued behind it
+// (queued: the bytes the caller sends next) must be exactly one of them: a whole copy with
+// nothing queued, or its start with exactly its rest queued, as a drop mid-request leaves it.
+// More queued means the CoCo has moved on (a client that does not wait after a request), so
+// the copy would go out as a duplicate or a false start. start() drops any other copy and
+// counts it as skipped(), and then keeps nothing until the server's next byte or a reset (what
+// follows is not a request's start). The same for a copy kMaxAgeMs old (since it last went
+// out: never replayed into a much later session), one tried kMaxTries times, and with the
+// timeout ROM (allowed false: that HDB-DOS gave up after 2 s and has retried by the time the
+// board reconnects, so the replay's reply would land unasked). When the skipped copy is a
+// request's start with at least its rest queued, that rest is part of the same skip:
+// skippedRest() says how many bytes at the queue's front the caller drops, so they never go
+// out alone (a fragment the server would read as commands). Bounded by the caller's buffer:
+// past it, nothing is kept until a reply or a reset, and overflows() counts it. A drop needs
+// no call.
 class DwReplay {
 public:
     static constexpr uint32_t kMaxAgeMs = 120000;
@@ -271,10 +277,14 @@ public:
     // none). allowed: false with the timeout ROM.
     size_t start(uint32_t nowMs, bool allowed, size_t queued)
     {
+        skippedRest_ = 0;
         if (!len_) return 0;
         const size_t need = requestLen(buf_[0]);
-        const bool whole = need && (len_ == need || (len_ < need && queued >= need - len_));
+        const bool whole = need && len_ + queued == need;
         if (allowed && whole && tries_ < kMaxTries && nowMs - at_ <= kMaxAgeMs) return len_;
+        // Less than the rest queued: not a request cut short (the CoCo writes a request in
+        // a few ms, the first retry comes 1 s after the drop), so what is queued is kept.
+        if (need && len_ < need && queued >= need - len_) skippedRest_ = need - len_;
         len_ = 0;
         hold_ = true;
         skipped_++;
@@ -287,6 +297,8 @@ public:
         tries_++;
         at_ = nowMs;
     }
+    // After start(): the bytes at the queue's front that belong to the copy it skipped.
+    size_t skippedRest() const { return skippedRest_; }
     size_t pending() const { return len_; }
     const uint8_t* data() const { return buf_; }
     uint32_t replays() const { return replays_; }
@@ -302,7 +314,7 @@ private:
     }
 
     uint8_t* buf_ = nullptr;
-    size_t cap_ = 0, len_ = 0;
+    size_t cap_ = 0, len_ = 0, skippedRest_ = 0;
     bool hold_ = false;         // keep nothing until a reply or a reset
     uint32_t at_ = 0, tries_ = 0;
     uint32_t replays_ = 0, overflows_ = 0, skipped_ = 0;
@@ -324,6 +336,8 @@ public:
     size_t restLen() const { return len_ - off_; }
     void sent(size_t n) { off_ += n; }
     void drop() { len_ = off_ = 0; }
+    // A skipped copy's rest (DwReplay::skippedRest), off the front of the rest.
+    void discard(size_t n) { off_ += n < restLen() ? n : restLen(); }
     // A done chunk takes what the ring has; then (either way) the rest's length.
     template <class Pop>
     size_t refill(Pop&& pop)

@@ -119,16 +119,18 @@ and lets HDB-DOS run on with junk).
 
 **When the board recovers by itself from a drop** (the server restarted, or was lost, below):
 only with `dw_rom=standard`, only when the request in flight is one whole HDB-DOS disk read or
-write (`OP_READEX`, `OP_WRITE`, or their re-tries), and only when the connection dropped
-before the server's first reply byte. The request is then sent again on the next connection,
-and HDB-DOS carries on with no CoCo reset (`replays=` on the serial counters line, `replays`
-in the debug API). It is kept until the reply starts, so it goes again if that connection
-drops too, on up to 3 connections and while it last went out less than 120 s ago. A write may
-so reach the server twice, which does no harm (the same sector). In every other case (the
-timeout ROM, a drop after the reply started, OS-9 traffic, the request older than 120 s,
-more than 512 bytes unanswered) nothing is sent again (`replaySkipped=`, `replay_skipped`)
-and the standard HDB-DOS still needs a CoCo reset. A CoCo reset keeps the connection: what the server still sends for the old
-request is thrown away, and HDB-DOS's next command carries on. The connection is opened
+write (`OP_READEX`, `OP_WRITE`, or their re-tries; NitrOS-9's disk reads and writes are these
+too), and only when the connection dropped before the server's first reply byte. The request
+is then sent again on the next connection, and HDB-DOS carries on with no CoCo reset
+(`replays=` on the serial counters line, `replays` in the debug API). It is kept until the
+reply starts, so it goes again if that connection drops too, on up to 3 connections and while
+it last went out less than 120 s ago. A write may so reach the server twice, which does no
+harm (the same sector). In every other case (the timeout ROM, a drop after the reply started,
+NitrOS-9 virtual-channel traffic, more bytes queued behind the request than its own, the
+request older than 120 s, more than 512 bytes unanswered) nothing is sent again
+(`replaySkipped=`, `replay_skipped`) and the standard HDB-DOS still needs a CoCo reset. A
+CoCo reset keeps the connection: what the server still sends for the old request is thrown
+away, and HDB-DOS's next command carries on. The connection is opened
 again only if it fails or the server closes it.
 
 **Single-connection servers** (pyDriveWire, FujiNet-PC) serve one connection at a time and
