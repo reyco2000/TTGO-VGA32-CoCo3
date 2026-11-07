@@ -3771,7 +3771,7 @@ void test_dw_replay_too_old_is_dropped()
     uint8_t buf[512];
     DwReplay r;
     r.attach(buf, sizeof buf);
-    TEST_ASSERT_EQUAL_UINT(30000, DwReplay::kMaxAgeMs);
+    TEST_ASSERT_EQUAL_UINT(120000, DwReplay::kMaxAgeMs);
     r.sent(kReadEx, 5, 0xFFFFF000u);         // the millisecond count wraps fine
     TEST_ASSERT_EQUAL_UINT(5, r.start(0xFFFFF000u + DwReplay::kMaxAgeMs, true, 0));
     r.replayed(0xFFFFF000u + DwReplay::kMaxAgeMs);
@@ -3781,6 +3781,26 @@ void test_dw_replay_too_old_is_dropped()
     TEST_ASSERT_EQUAL_UINT(0, r.start(t + 1, true, 0));
     TEST_ASSERT_EQUAL_UINT(1, r.skipped());
     TEST_ASSERT_EQUAL_UINT(1, r.replays());
+}
+
+// Task 53: the board's fixed local port. Only a busy 4-tuple (the board's own TIME_WAIT or a
+// closing connection, EADDRINUSE from lwIP's tcp_connect) or a failed option or bind moves the
+// try to an ephemeral port; every other connect error is the try's own (DwLink's backoff).
+void test_dw_local_port_fallback()
+{
+    using S = DwLocalPort::Step;
+    // Not in lwIP's ephemeral range (TCP_LOCAL_PORT_RANGE_START 0xC000): no other socket of
+    // the board is given it. And not DriveWire's own port.
+    TEST_ASSERT_TRUE(DwLocalPort::kPort < 0xC000);
+    TEST_ASSERT_TRUE(DwLocalPort::kPort >= 1024);
+    TEST_ASSERT_NOT_EQUAL(int(kDwDefaultPort), int(DwLocalPort::kPort));
+    TEST_ASSERT_TRUE(DwLocalPort::fallBack(S::Connect, EADDRINUSE));
+    TEST_ASSERT_FALSE(DwLocalPort::fallBack(S::Connect, ECONNREFUSED));
+    TEST_ASSERT_FALSE(DwLocalPort::fallBack(S::Connect, EHOSTUNREACH));
+    TEST_ASSERT_FALSE(DwLocalPort::fallBack(S::Connect, ENOMEM));
+    TEST_ASSERT_TRUE(DwLocalPort::fallBack(S::Bind, EADDRINUSE));
+    TEST_ASSERT_TRUE(DwLocalPort::fallBack(S::Bind, EINVAL));
+    TEST_ASSERT_TRUE(DwLocalPort::fallBack(S::Option, ENOPROTOOPT));
 }
 
 void test_dw_replay_cleared_by_a_reply_or_a_reset()
@@ -5097,6 +5117,7 @@ int main(int, char**)
     RUN_TEST(test_dw_replay_start_of_a_request_whose_rest_is_queued);
     RUN_TEST(test_dw_replay_not_with_the_timeout_rom);
     RUN_TEST(test_dw_replay_too_old_is_dropped);
+    RUN_TEST(test_dw_local_port_fallback);
     RUN_TEST(test_dw_replay_cleared_by_a_reply_or_a_reset);
     RUN_TEST(test_dw_replay_overflow_keeps_nothing);
     RUN_TEST(test_dw_replay_without_a_buffer_keeps_nothing);

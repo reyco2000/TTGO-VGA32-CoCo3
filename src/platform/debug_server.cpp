@@ -882,6 +882,8 @@ void dwCountersJson(DbgJson& j, const DwStats& k)
     j.key("resyncs").u(k.resyncs).key("resync_discarded").u(k.resyncDiscarded);
     // replays: the unanswered request sent again on a new connection (Task 52).
     j.key("replays").u(k.replays).key("replay_overflows").u(k.replayOverflows).key("replay_skipped").u(k.replaySkipped);
+    // port_fallbacks: tries from an ephemeral port, the fixed local port busy (Task 53).
+    j.key("port_fallbacks").u(k.portFallbacks);
 }
 
 esp_err_t hGetBus(httpd_req_t* req)

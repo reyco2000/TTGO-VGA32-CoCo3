@@ -306,11 +306,13 @@ struct DwStats {
     uint32_t lost;                          // connections lwIP aborted: the server vanished (keepalive)
     uint32_t replays, replayOverflows;      // unanswered requests sent again on a new connection; copies past 512 B (Task 52)
     uint32_t replaySkipped;                 // copies not sent again: not one whole disk request, too old, too many tries, timeout ROM
+    uint32_t portFallbacks;                 // tries from an ephemeral port, the fixed local port busy (Task 53)
 };
 void dwStats(DwStats* out);
 // Before a deliberate restart (Setup's DriveWire screen, Restart now; /api/bus): the connection is closed with a
 // FIN, and the task then stays stopped. Waits up to timeoutMs; false if it did not finish.
-// A power cycle sends no FIN: single-connection servers then need a restart (README).
+// A power cycle sends no FIN; the fixed local port (DwLocalPort, dw_logic.h) then clears the
+// server's dead connection on the next connect (README).
 bool dwShutdown(uint32_t timeoutMs);
 // What network.cfg had at boot, for Setup's DriveWire screen's "Restart to apply": host ("" if none or not Ok),
 // port and the ROM variant (dw_rom=timeout).

@@ -109,6 +109,28 @@ private:
     uint32_t retryAt_ = 0, delayMs_ = kFirstRetryMs, lastDelayMs_ = 0, connects_ = 0, lost_ = 0, changes_ = 0;
 };
 
+// The board's local TCP port (Task 53). Every connection goes from kPort, so after a power
+// cycle, a flash or a reset the board's first SYN carries the 4-tuple of the connection the
+// server still holds (a power cycle sends no FIN). The server's TCP answers a SYN on an
+// established connection with a challenge ACK (RFC 5961 4.2; Linux tcp_validate_incoming),
+// lwIP has no such connection and answers that ACK with a RST (tcp_in.c, SYN_SENT), whose
+// sequence number is the server's RCV.NXT, so the server drops its dead connection; lwIP
+// sends its SYN again at once, and the board connects to a server free again. kPort is
+// below lwIP's ephemeral range (0xC000-0xFFFF), so no other socket of the board is ever
+// given it. The 4-tuple holds the board's IP, so two boards on one server don't clash.
+//
+// The socket gets SO_REUSEADDR (lwIP SO_REUSE is on), so the board's own TIME_WAIT (2 MSL,
+// 120 s, after a close the board started) does not fail the bind; lwIP's tcp_connect still
+// refuses the same 4-tuple while that TIME_WAIT (or a closing connection) lasts, with
+// EADDRINUSE. Then, and when the option or the bind fail, that try goes from an ephemeral
+// port (fallBack), and it is counted: the server's side of that old connection was closed
+// properly, so nothing stale is left to clear. Other connect errors are the try's own.
+struct DwLocalPort {
+    static constexpr uint16_t kPort = 48504;
+    enum class Step : uint8_t { Option, Bind, Connect };
+    static bool fallBack(Step step, int err) { return step != Step::Connect || err == EADDRINUSE; }
+};
+
 // How the client waits while connected (dw_client.cpp). Idle: no lwIP call but a recv every
 // kLivenessMs (a closed or failed socket, or bytes the server sent on its own), and a 1-tick
 // sleep that only looks at the tx ring. Active: select() on the socket with a 1 ms timeout,
@@ -204,7 +226,7 @@ private:
 // kept until a reply or a reset, and overflows() counts it. A drop needs no call.
 class DwReplay {
 public:
-    static constexpr uint32_t kMaxAgeMs = 30000;
+    static constexpr uint32_t kMaxAgeMs = 120000;
     static constexpr uint32_t kMaxTries = 3;
     static constexpr uint8_t kOpReadEx = 0xD2, kOpReReadEx = 0xF2, kOpWrite = 0x57, kOpReWrite = 0x77;
     static constexpr size_t kReadExLen = 5, kWriteLen = 263;

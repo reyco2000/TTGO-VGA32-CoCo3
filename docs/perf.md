@@ -625,7 +625,7 @@ server as a new command and leave the link out of step: a READEX's 2-byte checks
 first byte, about the sector's mean, often reads as an opcode), two commands, a fragment,
 NitrOS-9's virtual channels. The timeout ROM is left out too: it gave up after 2 s, so the
 replay's reply would land after HDB-DOS's own retry. Those copies are dropped and counted
-(`replaySkipped`), as are copies older than 30 s (since they last went out) and those tried on
+(`replaySkipped`), as are copies older than 120 s (since they last went out) and those tried on
 3 connections; then the standard HDB-DOS still needs a CoCo reset. The copy stays after a
 replay until the reply's first byte, so a replay into a stale server's backlog (the server
 lost, pyDriveWire still holding the old connection, then restarted) goes again on the
@@ -634,7 +634,33 @@ the reply), and so does a CoCo reset (on the connection, or while it is down). P
 unanswered bytes nothing is kept (`replayOverflows`). A write may reach the server twice: the
 same sector, no harm. `replays=`, `replayOverflows=` and `replaySkipped=` on the counters
 line, `replays`, `replay_overflows` and `replay_skipped` in the debug API, and a `replay`
-event in `/api/becker`'s net trace.
+event in `/api/becker`'s net trace. The age limit was 30 s in the fix round and is 120 s
+since Task 53: an old READEX or WRITE is still the one the standard HDB-DOS waits on (a CoCo
+reset clears the copy), and 30 s was short for a pyDriveWire restart by hand.
+
+**A fixed local port (Task 53).** The stale connection above came back after every power
+cycle, flash or reset of the board (since Task 44): pyDriveWire kept serving the dead
+connection (ESTAB, Recv-Q 0) and the board's new one sat in its backlog (ESTAB, Recv-Q 10),
+the menu showing Connected and HDB-DOS hanging at boot until pyDriveWire was restarted. Now
+every connection goes from local port 48504 (`DwLocalPort`, dw_logic.h; below lwIP's
+ephemeral range 0xC000-0xFFFF, so no other socket of the board gets it). After a power cycle
+the board's SYN carries the dead connection's 4-tuple: Linux answers a SYN on an established
+connection with a challenge ACK (RFC 5961 4.2, `tcp_validate_incoming`), lwIP in SYN_SENT
+answers an ACK with a RST whose sequence number is that ACK's ack number, the server's
+RCV.NXT, which Linux takes (an exact match, RFC 5961 3.2) and resets the dead connection, so
+pyDriveWire's read fails and it goes back to `accept()`; lwIP sends the SYN again at once
+(esp-lwip `tcp_in.c`, SYN_SENT: "Resend SYN immediately", at most TCP_SYNMAXRTX = 6 times),
+and that one reaches the listener. So the first try connects within a few round trips, well
+inside the 3 s connect timeout and before DwLink's first 1 s backoff. Should Linux's
+per-socket challenge-ACK rate limit (500 ms) skip the ACK, the try times out after 3 s and
+the next one, 1 s later, does the dance: about 4 s, against a standard HDB-DOS that waits
+for its boot request forever. The socket gets SO_REUSEADDR (ESP-IDF builds lwIP with
+SO_REUSE = 1), so the board's own TIME_WAIT (2 MSL = 120 s, TCP_MSL 60 s) after a close it
+started does not fail the bind; lwIP's `tcp_connect` still refuses the same 4-tuple while
+that TIME_WAIT lasts (EADDRINUSE), and that try then goes from an ephemeral port
+(`portFallbacks=` on the counters line, `port_fallbacks` in the debug API, a `dw: local port
+48504 not usable` line). That connection ended with the board's FIN, so the server holds
+nothing stale. ESP-IDF builds lwIP without SO_LINGER, so the TIME_WAIT cannot be skipped.
 
 **Latency.** Core 1 runs a frame of CoCo time in a burst (about 9.4 ms of the 16.7 ms period at
 0.89 MHz, above) and then sleeps. The CoCo sees a reply only while it runs, so a request and
@@ -671,7 +697,8 @@ server`, `coco read/wrote`, `txDropped`, `underruns`, `connects`, `lost` for ser
 the TCP keepalive (`dw: Server lost`, Task 49), `maxReplyMs`, `slow` for replies over 400 ms,
 `resets` and `discarded` for CoCo resets on the connection and the old-reply bytes thrown
 away, `replays`, `replayOverflows` and `replaySkipped` for unanswered requests sent again on a
-new connection, copies past 512 B and copies not sent again); with VGA_STATS the counters line comes every second, with the task's `stackFree`.
+new connection, copies past 512 B and copies not sent again, `portFallbacks` for tries from an
+ephemeral port, the fixed local port busy); with VGA_STATS the counters line comes every second, with the task's `stackFree`.
 
 | Build (Task 44) | `.iram0.text` | IRAM free | `.dram0.data` | `.dram0.bss` | static DRAM left |
 |---|---|---|---|---|---|
