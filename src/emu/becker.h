@@ -34,10 +34,18 @@
 // room and lets the client take a whole TCP segment at a time (it reads only what fits, so
 // TCP flow control holds the rest); tx 512 B holds a whole OP_WRITE, which core 0 drains
 // within ~1 ms. Both live in the machine (internal RAM on the board): 2.5 KB.
+//
+// The byte trace (Task 45e, the debug API's /api/becker): with a ring set, each $FF42 write
+// (Write), $FF42 read (Read, or ReadEmpty with nothing waiting: 0 returned) and each $FF41
+// read whose value differs from the last one recorded (Status) goes into it, with *stamp as
+// it is at the access. Core 0 sets and clears it; core 1 loads the pointer once per access
+// and does nothing more when it is null. After clearing it, core 0 must wait for core 1 to
+// pass a frame boundary before it frees the ring (a push may be under way): dw_client.cpp.
 #pragma once
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include "emu/trace_ring.h"
 
 namespace emu {
 
@@ -82,6 +90,10 @@ public:
     uint32_t txDropped() const { return txDropped_.load(std::memory_order_relaxed); }  // tx full
     uint32_t underruns() const { return underruns_.load(std::memory_order_relaxed); }  // data read, nothing there
 
+    // The trace, from core 0: t null turns it off. stamp is read at each event; it must
+    // outlive the ring's use (the machine's traceStamp()).
+    void setTrace(TraceRing<BeckerEvent>* t, const uint32_t* stamp);
+
 private:
     // Core 1: false while a reset waits for core 0; else true, after any rx flush asked for
     // since its last look.
@@ -99,6 +111,16 @@ private:
     std::atomic<bool> resetReq_{false};
     std::atomic<uint32_t> txResetMark_{0};  // written by core 1 before resetReq_
     std::atomic<uint32_t> toCoco_{0}, fromCoco_{0}, txDropped_{0}, underruns_{0};
+
+    void trace(TraceRing<BeckerEvent>* t, BeckerEv kind, uint8_t v);
+    void traceStatus(TraceRing<BeckerEvent>* t, uint8_t v);
+    std::atomic<TraceRing<BeckerEvent>*> trace_{nullptr};
+    // Written by core 0 before trace_ (release). traceGen_ counts the setTrace calls that
+    // turn it on, so a trace (a new ring, or the same one again) starts with a Status.
+    const uint32_t* stamp_ = nullptr;
+    std::atomic<uint32_t> traceGen_{0};
+    uint32_t statusGen_ = 0;            // core 1: the traceGen_ of the last Status, and its value
+    uint8_t lastStatus_ = 0;
 };
 
 } // namespace emu

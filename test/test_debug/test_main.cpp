@@ -617,6 +617,63 @@ void test_send_guard_error_zero_and_limits()
     TEST_ASSERT_TRUE(e.failed());
 }
 
+// Task 45e: /api/becker's event entries and the chunk framing around them.
+void test_becker_event_json()
+{
+    char b[64];
+    using emu::BeckerEv;
+    using emu::BeckerEvent;
+    TEST_ASSERT_EQUAL_INT(16, dbgBeckerEventJson(b, sizeof b, BeckerEvent{0x00050007, BeckerEv::Write, 0xD2}));
+    TEST_ASSERT_EQUAL_STRING("[327687,\"w\",210]", b);
+    dbgBeckerEventJson(b, sizeof b, BeckerEvent{0, BeckerEv::Status, 2});
+    TEST_ASSERT_EQUAL_STRING("[0,\"s\",2]", b);
+    dbgBeckerEventJson(b, sizeof b, BeckerEvent{4294967295u, BeckerEv::ReadEmpty, 0});
+    TEST_ASSERT_EQUAL_STRING("[4294967295,\"e\",0]", b);
+    dbgBeckerEventJson(b, sizeof b, BeckerEvent{1, BeckerEv::Read, 255});
+    TEST_ASSERT_EQUAL_STRING("[1,\"r\",255]", b);
+    TEST_ASSERT_TRUE(kDbgBeckerEventMax >= sizeof "[4294967295,\"e\",255]");
+    char tiny[4];
+    TEST_ASSERT_EQUAL_INT(-1, dbgBeckerEventJson(tiny, sizeof tiny, BeckerEvent{1, BeckerEv::Read, 255}));
+}
+
+void test_net_event_json()
+{
+    char b[96];
+    using emu::DwNetEv;
+    emu::DwNetEvent e{123456, 257, DwNetEv::Recv, {0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0xAB}};
+    dbgNetEventJson(b, sizeof b, e);
+    TEST_ASSERT_EQUAL_STRING("[123456,\"recv\",257,\"00112233445566ab\"]", b);
+    e = emu::DwNetEvent{7, 3, DwNetEv::Send, {0xD2, 0x00, 0x01}};
+    dbgNetEventJson(b, sizeof b, e);
+    TEST_ASSERT_EQUAL_STRING("[7,\"send\",3,\"d20001\"]", b);
+    e = emu::DwNetEvent{8, 0, DwNetEv::Connect, {}};
+    dbgNetEventJson(b, sizeof b, e);
+    TEST_ASSERT_EQUAL_STRING("[8,\"conn\",0,\"\"]", b);
+    e = emu::DwNetEvent{9, 104, DwNetEv::Close, {}};
+    dbgNetEventJson(b, sizeof b, e);
+    TEST_ASSERT_EQUAL_STRING("[9,\"close\",104,\"\"]", b);
+    e = emu::DwNetEvent{4294967295u, 65535, DwNetEv::Close, {}};
+    TEST_ASSERT_TRUE(dbgNetEventJson(b, sizeof b, e) > 0);
+    TEST_ASSERT_TRUE(strlen("[4294967295,\"close\",65535,\"0011223344556677\"]") < kDbgNetEventMax);
+}
+
+// A chunk: its size in hex and CRLF before the data, CRLF after, in place.
+void test_chunk_frame()
+{
+    char b[kDbgChunkHead + 16 + 2];
+    memcpy(b + kDbgChunkHead, "hello, chunked!!", 16);
+    size_t len = 0;
+    const char* p = dbgChunkFrame(b, 16, &len);
+    TEST_ASSERT_EQUAL_UINT(2 + 2 + 16 + 2, len);
+    TEST_ASSERT_EQUAL_MEMORY("10\r\nhello, chunked!!\r\n", p, len);
+    char c[kDbgChunkHead + 4096 + 2];
+    memset(c + kDbgChunkHead, 'x', 4096);
+    p = dbgChunkFrame(c, 4096, &len);
+    TEST_ASSERT_EQUAL_UINT(4 + 2 + 4096 + 2, len);
+    TEST_ASSERT_EQUAL_MEMORY("1000\r\nxx", p, 8);
+    TEST_ASSERT_EQUAL_MEMORY("x\r\n", p + len - 3, 3);
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -631,6 +688,9 @@ int main()
     RUN_TEST(test_pause_holders);
     RUN_TEST(test_hid_table);
     RUN_TEST(test_trace_ring);
+    RUN_TEST(test_becker_event_json);
+    RUN_TEST(test_net_event_json);
+    RUN_TEST(test_chunk_frame);
     RUN_TEST(test_crc_adler);
     RUN_TEST(test_png);
     RUN_TEST(test_png_sink_failure_is_reported);

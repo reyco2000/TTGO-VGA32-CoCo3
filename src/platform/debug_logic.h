@@ -551,6 +551,68 @@ private:
     bool failed_ = false;
 };
 
+// --- /api/becker (Task 45e) -------------------------------------------------------------
+// One port event as [stamp,"s"|"r"|"e"|"w",byte] (Status, Read, ReadEmpty, Write; the byte
+// in decimal) and one socket event as [us,"recv"|"send"|"conn"|"close",len,"hex"] (the hex
+// of the first min(len, 8) bytes, "" for conn and close). The length, or -1 if cap is short.
+constexpr size_t kDbgBeckerEventMax = 24;      // [4294967295,"e",255] and its NUL, with room
+constexpr size_t kDbgNetEventMax = 56;         // [4294967295,"close",65535,"<16 hex>"] and its NUL
+
+inline int dbgBeckerEventJson(char* out, size_t cap, const emu::BeckerEvent& e)
+{
+    char k = '?';
+    switch (e.kind) {
+    case emu::BeckerEv::Status: k = 's'; break;
+    case emu::BeckerEv::Read: k = 'r'; break;
+    case emu::BeckerEv::ReadEmpty: k = 'e'; break;
+    case emu::BeckerEv::Write: k = 'w'; break;
+    }
+    const int n = snprintf(out, cap, "[%u,\"%c\",%u]", unsigned(e.stamp), k, unsigned(e.byte));
+    return n < 0 || size_t(n) >= cap ? -1 : n;
+}
+
+inline const char* dbgNetKind(emu::DwNetEv k)
+{
+    switch (k) {
+    case emu::DwNetEv::Recv: return "recv";
+    case emu::DwNetEv::Send: return "send";
+    case emu::DwNetEv::Connect: return "conn";
+    case emu::DwNetEv::Close: return "close";
+    }
+    return "?";
+}
+
+inline int dbgNetEventJson(char* out, size_t cap, const emu::DwNetEvent& e)
+{
+    char hex[2 * sizeof e.data + 1];
+    size_t m = 0;
+    if (e.kind == emu::DwNetEv::Recv || e.kind == emu::DwNetEv::Send) m = e.len < sizeof e.data ? e.len : sizeof e.data;
+    static const char kHex[] = "0123456789abcdef";
+    for (size_t i = 0; i < m; i++) {
+        hex[2 * i] = kHex[e.data[i] >> 4];
+        hex[2 * i + 1] = kHex[e.data[i] & 15];
+    }
+    hex[2 * m] = 0;
+    const int n = snprintf(out, cap, "[%u,\"%s\",%u,\"%s\"]", unsigned(e.us), dbgNetKind(e.kind), unsigned(e.len), hex);
+    return n < 0 || size_t(n) >= cap ? -1 : n;
+}
+
+// HTTP/1.1 chunked framing in place: buf holds kDbgChunkHead free bytes, then len bytes of
+// data, then 2 free bytes. Writes "<len hex>\r\n" just before the data and "\r\n" after it;
+// returns where the chunk starts, its whole size in *out. len > 0 (0 is the last chunk).
+constexpr size_t kDbgChunkHead = 10;           // 8 hex digits and CRLF, at most
+
+inline const char* dbgChunkFrame(char* buf, size_t len, size_t* out)
+{
+    char h[kDbgChunkHead + 1];
+    const int hl = snprintf(h, sizeof h, "%x\r\n", unsigned(len));
+    char* const start = buf + kDbgChunkHead - hl;
+    memcpy(start, h, size_t(hl));
+    memcpy(buf + kDbgChunkHead + len, "\r\n", 2);
+    *out = size_t(hl) + len + 2;
+    return start;
+}
+
 // --- Keys -------------------------------------------------------------------------------
 // FabGL 1.0.9's VirtualKey numbers (enum VirtualKey in fabutils.h; VK_NONE is 0). Task 45d
 // static_asserts each against fabgl::VK_* in input_ps2.cpp, so a FabGL update cannot move

@@ -2752,6 +2752,19 @@ void test_dw_link_states_and_texts()
     TEST_ASSERT_EQUAL_UINT(63, strlen(p.dw));
 }
 
+// /api/becker's "link": the state's name.
+void test_dw_state_names()
+{
+    TEST_ASSERT_EQUAL_STRING("Off", dwStateName(DwState::Off));
+    TEST_ASSERT_EQUAL_STRING("NoHost", dwStateName(DwState::NoHost));
+    TEST_ASSERT_EQUAL_STRING("BadConfig", dwStateName(DwState::BadConfig));
+    TEST_ASSERT_EQUAL_STRING("WaitWifi", dwStateName(DwState::WaitWifi));
+    TEST_ASSERT_EQUAL_STRING("Connecting", dwStateName(DwState::Connecting));
+    TEST_ASSERT_EQUAL_STRING("Connected", dwStateName(DwState::Connected));
+    TEST_ASSERT_EQUAL_STRING("Failed", dwStateName(DwState::Failed));
+    TEST_ASSERT_EQUAL_STRING("?", dwStateName(DwState(99)));
+}
+
 void test_dw_link_backoff()
 {
     DwLink l;
@@ -3863,6 +3876,7 @@ int main(int, char**)
     RUN_TEST(test_network_cfg_saves_keep_the_drivewire_keys);
     RUN_TEST(test_dw_link_states_and_texts);
     RUN_TEST(test_dw_link_backoff);
+    RUN_TEST(test_dw_state_names);
     RUN_TEST(test_dw_pacer_idle_and_active);
     RUN_TEST(test_dw_resync_quiet_period);
     RUN_TEST(test_wifi_link_states_and_texts);

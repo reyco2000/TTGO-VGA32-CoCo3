@@ -9,6 +9,7 @@
 #include <memory>
 #include <thread>
 #include "emu/becker.h"
+#include "emu/trace_ring.h"
 
 using namespace emu;
 
@@ -255,6 +256,97 @@ void test_spsc_two_threads()
     TEST_ASSERT_EQUAL_UINT(0, b.underruns());
 }
 
+// Task 45e: the byte trace. Every data write and read (or empty read) is recorded with the
+// stamp the machine keeps; a status read only when its value changes.
+void test_trace_port()
+{
+    Becker& b = *g_b;
+    static BeckerEvent buf[16];
+    TraceRing<BeckerEvent> ring;
+    ring.attach(buf, 16);
+    uint32_t stamp = 0x00050007;
+    b.setTrace(&ring, &stamp);
+    b.setLinkUp(true);
+    b.writeData(0xD2);
+    stamp = 0x00050008;
+    TEST_ASSERT_EQUAL_HEX8(0x00, b.readData());   // empty
+    const uint8_t in[] = {0x5A};
+    b.rxPush(in, 1);
+    stamp = 0x00060000;
+    TEST_ASSERT_EQUAL_HEX8(0x02, b.readStatus());
+    TEST_ASSERT_EQUAL_HEX8(0x02, b.readStatus()); // the same value: not recorded again
+    stamp = 0x00060001;
+    TEST_ASSERT_EQUAL_HEX8(0x5A, b.readData());
+    TEST_ASSERT_EQUAL_HEX8(0x00, b.readStatus()); // changed: recorded
+    BeckerEvent out[16];
+    uint32_t lost = 99;
+    TEST_ASSERT_EQUAL_UINT(5, ring.copy(out, 16, &lost));
+    TEST_ASSERT_EQUAL_UINT(0, lost);
+    TEST_ASSERT_EQUAL(int(BeckerEv::Write), int(out[0].kind));
+    TEST_ASSERT_EQUAL_HEX8(0xD2, out[0].byte);
+    TEST_ASSERT_EQUAL_HEX32(0x00050007, out[0].stamp);
+    TEST_ASSERT_EQUAL(int(BeckerEv::ReadEmpty), int(out[1].kind));
+    TEST_ASSERT_EQUAL_HEX8(0x00, out[1].byte);
+    TEST_ASSERT_EQUAL_HEX32(0x00050008, out[1].stamp);
+    TEST_ASSERT_EQUAL(int(BeckerEv::Status), int(out[2].kind));
+    TEST_ASSERT_EQUAL_HEX8(0x02, out[2].byte);
+    TEST_ASSERT_EQUAL_HEX32(0x00060000, out[2].stamp);
+    TEST_ASSERT_EQUAL(int(BeckerEv::Read), int(out[3].kind));
+    TEST_ASSERT_EQUAL_HEX8(0x5A, out[3].byte);
+    TEST_ASSERT_EQUAL_HEX32(0x00060001, out[3].stamp);
+    TEST_ASSERT_EQUAL(int(BeckerEv::Status), int(out[4].kind));
+    TEST_ASSERT_EQUAL_HEX8(0x00, out[4].byte);
+    // The behaviour and the counters are those of an untraced port.
+    TEST_ASSERT_EQUAL_UINT(1, b.underruns());
+    TEST_ASSERT_EQUAL_UINT(1, b.bytesToCoco());
+    TEST_ASSERT_EQUAL_UINT(1, b.bytesFromCoco());
+    // A reset's empty reads (rxUsable false) are recorded as empty too.
+    b.coreReset();
+    b.rxPush(in, 1);
+    TEST_ASSERT_EQUAL_HEX8(0x00, b.readData());
+    TEST_ASSERT_EQUAL_UINT(6, ring.copy(out, 16, &lost));
+    TEST_ASSERT_EQUAL(int(BeckerEv::ReadEmpty), int(out[5].kind));
+    // Off again: nothing more. On with a new ring: the first status is recorded whatever the
+    // last one was.
+    b.setTrace(nullptr, nullptr);
+    b.writeData(0x01);
+    b.readStatus();
+    TEST_ASSERT_EQUAL_UINT(6, ring.copy(out, 16, &lost));
+    static BeckerEvent buf2[4];
+    TraceRing<BeckerEvent> ring2;
+    ring2.attach(buf2, 4);
+    b.setTrace(&ring2, &stamp);
+    b.readStatus();
+    TEST_ASSERT_EQUAL_UINT(1, ring2.copy(out, 16, &lost));
+    TEST_ASSERT_EQUAL(int(BeckerEv::Status), int(out[0].kind));
+}
+
+// No ring: nothing recorded, the port as before (the other tests run without one too).
+void test_trace_off()
+{
+    Becker& b = *g_b;
+    static BeckerEvent buf[8];
+    TraceRing<BeckerEvent> ring;
+    ring.attach(buf, 8);
+    uint32_t stamp = 1;
+    b.setTrace(nullptr, &stamp);
+    b.setLinkUp(true);
+    b.writeData(0xD2);
+    TEST_ASSERT_EQUAL_HEX8(0x00, b.readData());
+    const uint8_t in[] = {0x33};
+    b.rxPush(in, 1);
+    TEST_ASSERT_EQUAL_HEX8(0x02, b.readStatus());
+    TEST_ASSERT_EQUAL_HEX8(0x33, b.readData());
+    BeckerEvent out[8];
+    uint32_t lost;
+    TEST_ASSERT_EQUAL_UINT(0, ring.copy(out, 8, &lost));
+    TEST_ASSERT_EQUAL_UINT(1, b.underruns());
+    TEST_ASSERT_EQUAL_UINT(1, b.bytesToCoco());
+    uint8_t got;
+    TEST_ASSERT_EQUAL_UINT(1, b.txPop(&got, 1));
+    TEST_ASSERT_EQUAL_HEX8(0xD2, got);
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -268,5 +360,7 @@ int main(int, char**)
     RUN_TEST(test_core_reset_flags_and_drops_rx);
     RUN_TEST(test_reset_shows_nothing_until_core0_acts);
     RUN_TEST(test_spsc_two_threads);
+    RUN_TEST(test_trace_port);
+    RUN_TEST(test_trace_off);
     return UNITY_END();
 }

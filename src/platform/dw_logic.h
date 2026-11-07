@@ -169,3 +169,18 @@ public:
 private:
     uint32_t startAt_ = 0, lastAt_ = 0, discarded_ = 0;
 };
+
+// The state's name, as /api/becker's "link" gives it.
+inline const char* dwStateName(DwState s)
+{
+    switch (s) {
+    case DwState::Off: return "Off";
+    case DwState::NoHost: return "NoHost";
+    case DwState::BadConfig: return "BadConfig";
+    case DwState::WaitWifi: return "WaitWifi";
+    case DwState::Connecting: return "Connecting";
+    case DwState::Connected: return "Connected";
+    case DwState::Failed: return "Failed";
+    }
+    return "?";
+}

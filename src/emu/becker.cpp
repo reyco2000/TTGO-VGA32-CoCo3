@@ -2,7 +2,8 @@
 // copyright-holders:Nathan Woods, reyco
 // MAME bus/coco/coco_dwsock.cpp beckerport_device::read/write over two rings (becker.h), with
 // the no-socket case as real hardware rather than MAME's $5A.
-// Not EMU_HOT: flash, called only for $FF41/$FF42 with the port enabled.
+// Not EMU_HOT: flash, called only for $FF41/$FF42 with the port enabled. The trace hook is one
+// acquire load of a pointer and a branch per access when off.
 #include "emu/becker.h"
 
 namespace emu {
@@ -27,34 +28,66 @@ bool Becker::rxUsable()
     return true;
 }
 
+// --- the trace (becker.h) ---------------------------------------------------------------
+
+void Becker::setTrace(TraceRing<BeckerEvent>* t, const uint32_t* stamp)
+{
+    if (t) {
+        // Before the pointer: core 1 reads them only after its acquire load of it.
+        stamp_ = stamp;
+        traceGen_.store(traceGen_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    }
+    trace_.store(t, std::memory_order_release);
+}
+
+void Becker::trace(TraceRing<BeckerEvent>* t, BeckerEv kind, uint8_t v)
+{
+    t->push(BeckerEvent{*stamp_, kind, v});
+}
+
+void Becker::traceStatus(TraceRing<BeckerEvent>* t, uint8_t v)
+{
+    const uint32_t g = traceGen_.load(std::memory_order_relaxed);
+    if (g == statusGen_ && v == lastStatus_) return;
+    statusGen_ = g;
+    lastStatus_ = v;
+    trace(t, BeckerEv::Status, v);
+}
+
+// --- the registers ----------------------------------------------------------------------
+
 // DWS_STATUS: 2 with a byte waiting, else 0, whether a server is connected or not (becker.h).
 uint8_t Becker::readStatus()
 {
-    if (!rxUsable()) return 0;
-    return rxHead_.load(std::memory_order_acquire) != rxTail_.load(std::memory_order_relaxed) ? 2 : 0;
+    const uint8_t v = rxUsable() && rxHead_.load(std::memory_order_acquire) != rxTail_.load(std::memory_order_relaxed) ? 2 : 0;
+    TraceRing<BeckerEvent>* const t = trace_.load(std::memory_order_acquire);
+    if (t) traceStatus(t, v);
+    return v;
 }
 
 // DWS_DATA: the next byte, or 0 (counted) with nothing waiting.
 uint8_t Becker::readData()
 {
-    if (!rxUsable()) {
+    TraceRing<BeckerEvent>* const tr = trace_.load(std::memory_order_acquire);
+    uint32_t t = 0;
+    if (!rxUsable() || rxHead_.load(std::memory_order_acquire) == (t = rxTail_.load(std::memory_order_relaxed))) {
         bump(underruns_);
+        if (tr) trace(tr, BeckerEv::ReadEmpty, kEmpty);
         return kEmpty;
     }
-    const uint32_t t = rxTail_.load(std::memory_order_relaxed);   // after any flush
-    if (rxHead_.load(std::memory_order_acquire) == t) {
-        bump(underruns_);
-        return kEmpty;
-    }
-    const uint8_t v = rx_[t & (kRxSize - 1)];
+    const uint8_t v = rx_[t & (kRxSize - 1)];       // t: the tail after any flush
     rxTail_.store(t + 1, std::memory_order_release);
     bump(toCoco_);
+    if (tr) trace(tr, BeckerEv::Read, v);
     return v;
 }
 
-// DWS_DATA write: into the tx ring, server or not; a full ring drops it and counts.
+// DWS_DATA write: into the tx ring, server or not; a full ring drops it and counts. Traced
+// either way: it is what the CoCo wrote.
 void Becker::writeData(uint8_t v)
 {
+    TraceRing<BeckerEvent>* const tr = trace_.load(std::memory_order_acquire);
+    if (tr) trace(tr, BeckerEv::Write, v);
     const uint32_t h = txHead_.load(std::memory_order_relaxed);
     if (h - txTail_.load(std::memory_order_acquire) >= kTxSize) {
         bump(txDropped_);

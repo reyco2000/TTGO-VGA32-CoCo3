@@ -791,6 +791,18 @@ esp_err_t hPostDisk(httpd_req_t* req)
 
 // --- DriveWire --------------------------------------------------------------------------
 
+// /api/bus's counters, which /api/becker's "counters" repeats.
+void dwCountersJson(DbgJson& j, const DwStats& k)
+{
+    // to_coco/from_coco: through $FF41-$FF42, as TTGO's Becker counters.
+    j.key("to_coco").u(k.cocoRead).key("from_coco").u(k.cocoWrote);
+    j.key("connects").u(k.connects).key("max_reply_ms").u(k.maxReplyMs);
+    // Ours.
+    j.key("to_server").u(k.toServer).key("from_server").u(k.fromServer);
+    j.key("underruns").u(k.underruns).key("tx_dropped").u(k.txDropped);
+    j.key("resyncs").u(k.resyncs).key("resync_discarded").u(k.resyncDiscarded);
+}
+
 esp_err_t hGetBus(httpd_req_t* req)
 {
     const DwState st = dwState();
@@ -805,15 +817,129 @@ esp_err_t hGetBus(httpd_req_t* req)
     j.key("host").s(cfg.host).key("port").u(cfg.port).key("rom_timeout").b(cfg.romTimeout);
     j.key("cart_rom").s(on ? dwRomFile(cfg.romTimeout) : "none");
     j.key("link").s(link).key("link_up").b(st == DwState::Connected);
-    // to_coco/from_coco: through $FF41-$FF42, as TTGO's Becker counters.
-    j.key("to_coco").u(k.cocoRead).key("from_coco").u(k.cocoWrote);
-    j.key("connects").u(k.connects).key("max_reply_ms").u(k.maxReplyMs);
-    // Ours.
-    j.key("to_server").u(k.toServer).key("from_server").u(k.fromServer);
-    j.key("underruns").u(k.underruns).key("tx_dropped").u(k.txDropped);
-    j.key("resyncs").u(k.resyncs).key("resync_discarded").u(k.resyncDiscarded);
+    dwCountersJson(j, k);
     j.close('}');
     return sendOut(req, j);
+}
+
+// /api/becker: the byte trace (platform.h dwTraceEnable), oldest first, as a chunked stream
+// framed here (dbgChunkFrame) and sent through sendAll, so it has the screenshot's bounds.
+// The two copies go into one PSRAM block taken for the request: 20 KB.
+constexpr size_t kBeckerChunk = kShotChunk;         // data per chunk; s_work->out holds the framing
+static_assert(kDbgChunkHead + kBeckerChunk + 2 <= kOutMax, "a chunk and its framing in s_work->out");
+constexpr uint32_t kBeckerLimitMs = 30000;
+
+struct ChunkOut {
+    httpd_req_t* req;
+    DbgSendGuard guard;
+    size_t fill = 0;
+    bool failed = false;
+
+    char* data() { return s_work->out + kDbgChunkHead; }
+
+    bool flush()
+    {
+        if (failed || !fill) return !failed;
+        size_t n;
+        const char* p = dbgChunkFrame(s_work->out, fill, &n);
+        failed = !sendAll(req, guard, p, n);
+        fill = 0;
+        vTaskDelay(1);
+        return !failed;
+    }
+
+    // Room for an entry of up to `need` bytes, flushing first if there is not.
+    char* reserve(size_t need)
+    {
+        if (kBeckerChunk - fill < need) flush();
+        return failed ? nullptr : data() + fill;
+    }
+
+    void put(const char* p, size_t n)
+    {
+        while (n && !failed) {
+            char* d = reserve(1);
+            if (!d) return;
+            const size_t room = kBeckerChunk - fill;
+            const size_t m = n < room ? n : room;
+            memcpy(d, p, m);
+            fill += m;
+            p += m;
+            n -= m;
+        }
+    }
+
+    void str(const char* s) { put(s, strlen(s)); }
+
+    bool end() { return flush() && sendAll(req, guard, "0\r\n\r\n", 5); }
+};
+
+esp_err_t hGetBecker(httpd_req_t* req)
+{
+    DbgArgs a;
+    if (!readArgs(req, &a)) return ESP_OK;
+    uint32_t clear = 0;
+    if (!argU32(req, a, "clear", &clear, 1)) return ESP_OK;
+    const size_t portBytes = kDwTracePort * sizeof(BeckerEvent);
+    uint8_t* const block = static_cast<uint8_t*>(heap_caps_malloc(portBytes + kDwTraceNet * sizeof(DwNetEvent), MALLOC_CAP_SPIRAM));
+    if (!block) return sendErr(req, HTTPD_500, "no memory for the copy");
+    BeckerEvent* const port = reinterpret_cast<BeckerEvent*>(block);
+    DwNetEvent* const net = reinterpret_cast<DwNetEvent*>(block + portBytes);
+    static_assert(kDwTracePort * sizeof(BeckerEvent) % alignof(DwNetEvent) == 0, "net copy alignment");
+    uint32_t portLost, netLost;
+    // The port ring first: every byte the CoCo read in the copy came in a recv that is in
+    // the net copy (unless the net ring has lost it). With clear=1, what lands between the
+    // copies and the clear is dropped uncounted.
+    const size_t np = dwTraceCopyPort(port, kDwTracePort, &portLost);
+    const size_t nn = dwTraceCopyNet(net, kDwTraceNet, &netLost);
+    if (clear) dwTraceClear();
+
+    DwStats k;
+    dwStats(&k);
+    DbgJson j(s_work->val, sizeof s_work->val);
+    j.open('{').key("link").s(dwStateName(dwState())).key("trace").b(dwTraceActive());
+    j.key("counters").open('{');
+    dwCountersJson(j, k);
+    j.close('}');
+    j.key("port").open('{').key("lost").u(portLost).key("events");
+    if (!j.ok()) {
+        heap_caps_free(block);
+        return sendErr(req, HTTPD_500, "reply too big");
+    }
+
+    static const char hdr[] = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n";
+    ChunkOut o{req, DbgSendGuard(millis(), kBeckerLimitMs, kShotTimeouts)};
+    o.failed = !sendAll(req, o.guard, hdr, sizeof hdr - 1);
+    o.put(j.c_str(), j.size());
+    o.str("[");
+    for (size_t i = 0; i < np && !o.failed; i++) {
+        char* d = o.reserve(kDbgBeckerEventMax + 1);
+        if (!d) break;
+        if (i) {
+            *d++ = ',';
+            o.fill++;
+        }
+        const int n = dbgBeckerEventJson(d, kDbgBeckerEventMax, port[i]);
+        if (n > 0) o.fill += size_t(n);
+    }
+    char t[48];
+    snprintf(t, sizeof t, "]},\"net\":{\"lost\":%u,\"events\":[", unsigned(netLost));
+    o.str(t);
+    for (size_t i = 0; i < nn && !o.failed; i++) {
+        char* d = o.reserve(kDbgNetEventMax + 1);
+        if (!d) break;
+        if (i) {
+            *d++ = ',';
+            o.fill++;
+        }
+        const int n = dbgNetEventJson(d, kDbgNetEventMax, net[i]);
+        if (n > 0) o.fill += size_t(n);
+    }
+    o.str("]}}");
+    const bool sent = !o.failed && o.end();
+    heap_caps_free(block);
+    // Headers are gone: a broken stream can only be closed.
+    return sent ? ESP_OK : ESP_FAIL;
 }
 
 esp_err_t hPostBus(httpd_req_t* req)
@@ -887,6 +1013,7 @@ const Route kRoutes[] = {
     {"/api/disk", HTTP_POST, hPostDisk},
     {"/api/bus", HTTP_GET, hGetBus},
     {"/api/bus", HTTP_POST, hPostBus},
+    {"/api/becker", HTTP_GET, hGetBecker},
 };
 static_assert(sizeof kRoutes / sizeof kRoutes[0] <= kMaxUriHandlers, "kMaxUriHandlers");
 
@@ -940,6 +1067,8 @@ bool start()
     httpd_register_err_handler(s_server, HTTPD_405_METHOD_NOT_ALLOWED, hNotFound);
     s_url[0] = 0;
     logUrl();
+    // The Becker trace (/api/becker) lives as long as the server, with the port on.
+    if (dwEnabled() && !dwTraceEnable(true)) Serial.println("debug: Becker trace off (no memory)");
     return true;
 }
 
@@ -947,6 +1076,8 @@ void stop(const char* why)
 {
     httpd_stop(s_server);           // waits for the request in flight; its slot call has ended
     s_server = nullptr;
+    // Before s_running drops: the trace's free waits for core 1 through the slot.
+    if (dwEnabled()) dwTraceEnable(false);
     s_running.store(false, std::memory_order_relaxed);
     // Request bodies (a POST of anything) and the last nvram read passed through it.
     for (volatile uint8_t* p = reinterpret_cast<uint8_t*>(s_work); p < reinterpret_cast<uint8_t*>(s_work + 1); p++) *p = 0;

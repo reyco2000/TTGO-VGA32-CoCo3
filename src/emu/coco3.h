@@ -62,6 +62,10 @@ public:
     // nothing changes. A machine setting, made once before the emulation task starts.
     void setBeckerEnabled(bool on) { beckerOn_ = on; }
     bool beckerEnabled() const { return beckerOn_; }
+    // The Becker trace's stamp (becker.h setTrace): (frameCount << 16) | the scanline (0-261)
+    // the CPU is running, set as each line starts; between frames, the last line's. It wraps
+    // after 65536 frames (about 18 minutes at 60 Hz).
+    const uint32_t* traceStamp() const { return &traceStamp_; }
     EMU_HOT void runFrame();
 
     EMU_HOT uint8_t read(uint16_t a) { return a < 0xFE00 ? mem.read(a) : readHigh(a); }
@@ -140,6 +144,7 @@ private:
     uint32_t clearPos_ = 0, clearEnd_ = 0;  // bytes of RAM, the spread clear's progress
     Vhd*    vhd_ = nullptr;
     bool    beckerOn_ = false;
+    uint32_t traceStamp_ = 0;           // traceStamp()
 #ifdef GIME_TRACE
     uint16_t traceLine_ = 0;            // line of the frame the CPU is running
     void traceWrite(uint16_t a, uint8_t v);

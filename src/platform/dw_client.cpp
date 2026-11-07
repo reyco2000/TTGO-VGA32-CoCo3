@@ -25,11 +25,16 @@
 //
 // Nothing here prints from the task: it updates the state under s_lock and dwTick
 // (sysTask, once a second) logs.
+//
+// The byte trace (Task 45e, platform.h dwTraceEnable): the port ring is pushed by core 1
+// (emu/becker.h) and the net ring by this task, under s_lock, so the debug server can free it
+// at any time; both buffers are in PSRAM and exist only while the debug server runs.
 #include <Arduino.h>
 #include <atomic>
 #include <cerrno>
 #include <cstring>
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "freertos/semphr.h"
 #include "lwip/api.h"
 #include "lwip/sockets.h"
@@ -65,6 +70,26 @@ struct Lock {
 };
 
 uint32_t now() { return millis(); }
+
+// --- the trace (platform.h) -------------------------------------------------------------
+// s_portBuf and s_netBuf: set and freed only by dwTraceEnable (the debug server's start and
+// stop, so never while a handler copies). s_netBuf also under s_lock, for this task's pushes.
+emu::TraceRing<emu::BeckerEvent> s_portRing;
+emu::TraceRing<emu::DwNetEvent> s_netRing;
+emu::BeckerEvent* s_portBuf;
+emu::DwNetEvent* s_netBuf;
+std::atomic<bool> s_netOn{false};   // a lock-free look first, so off costs this task nothing
+
+void netEvent(emu::DwNetEv kind, const uint8_t* p, size_t n)
+{
+    if (!s_netOn.load(std::memory_order_relaxed)) return;
+    emu::DwNetEvent e{uint32_t(esp_timer_get_time()), uint16_t(n > 0xFFFF ? 0xFFFF : n), kind, {}};
+    if (p) memcpy(e.data, p, n < sizeof e.data ? n : sizeof e.data);
+    Lock lock;
+    if (s_netBuf) s_netRing.push(e);
+}
+
+void barrierOnCore1(void*) {}
 
 bool wifiUp() { return wifiState() == WifiState::Connected; }
 
@@ -153,6 +178,7 @@ bool pushTx(Conn& c, int* err, bool* blocked)
         }
         const int n = send(c.s, s_txBuf + s_txOff, s_txLen - s_txOff, MSG_DONTWAIT);
         if (n > 0) {
+            netEvent(emu::DwNetEv::Send, s_txBuf + s_txOff, size_t(n));
             s_txOff += size_t(n);
             s_toServer.fetch_add(uint32_t(n), std::memory_order_relaxed);
             c.pacer.sent(now());
@@ -178,6 +204,7 @@ bool pullRx(Conn& c, int* err, size_t* space)
         if (b.resetRequested()) return true;    // nothing more of the old session
         const int n = recv(c.s, s_rxBuf, *space < kBufSize ? *space : kBufSize, MSG_DONTWAIT);
         if (n > 0) {
+            netEvent(emu::DwNetEv::Recv, s_rxBuf, size_t(n));
             b.rxPush(s_rxBuf, size_t(n));
             s_fromServer.fetch_add(uint32_t(n), std::memory_order_relaxed);
             const uint32_t t = now();
@@ -209,6 +236,7 @@ bool resync(Conn& c, int* err)
     while (!r.done(now())) {
         const int n = recv(c.s, s_rxBuf, kBufSize, MSG_DONTWAIT);
         if (n > 0) {
+            netEvent(emu::DwNetEv::Recv, s_rxBuf, size_t(n));     // the old reply, thrown away
             r.got(uint32_t(n), now());
         } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             vTaskDelay(1);
@@ -329,8 +357,10 @@ void dwTask(void*)
             Lock lock;
             s_link.connected();
         }
+        netEvent(emu::DwNetEv::Connect, nullptr, 0);
         const End end = runLink(s, &err);
         b.setLinkUp(false);
+        netEvent(emu::DwNetEv::Close, nullptr, end == End::Error ? size_t(err) : 0);
         if (end == End::Error) close(s);    // it failed: nothing to say goodbye to
         else closeGraceful(s);
         Lock lock;
@@ -449,3 +479,82 @@ void dwTick()
 #endif
     Serial.println();
 }
+
+// --- the trace --------------------------------------------------------------------------
+
+bool dwTraceEnable(bool on)
+{
+    emu::Becker& b = g_machine.becker;
+    if (!on) {
+        if (!s_portBuf && !s_netBuf) return true;
+        b.setTrace(nullptr, nullptr);
+        s_netOn.store(false, std::memory_order_relaxed);
+        // Core 1 may be inside a push: a frame boundary (or a pause tick) on core 1 after the
+        // detach means it is out. Without that answer, keep the buffers (detached).
+        if (!debugRunOnCore1(barrierOnCore1, nullptr, 1000)) {
+            Serial.println("dw: core 1 did not answer, the Becker trace stays allocated (detached)");
+            return false;
+        }
+        emu::BeckerEvent* const port = s_portBuf;
+        emu::DwNetEvent* net;
+        {
+            Lock lock;
+            net = s_netBuf;
+            s_netBuf = nullptr;
+            s_netRing.attach(nullptr, 0);
+        }
+        s_portBuf = nullptr;
+        s_portRing.attach(nullptr, 0);
+        heap_caps_free(port);
+        heap_caps_free(net);
+        return true;
+    }
+    if (!s_enabled) return false;
+    // Buffers kept by an off that core 1 did not answer are used again, never freed here.
+    emu::BeckerEvent* port = s_portBuf;
+    emu::DwNetEvent* net = s_netBuf;
+    if (!port) port = static_cast<emu::BeckerEvent*>(heap_caps_malloc(kDwTracePort * sizeof(emu::BeckerEvent), MALLOC_CAP_SPIRAM));
+    if (!net) net = static_cast<emu::DwNetEvent*>(heap_caps_malloc(kDwTraceNet * sizeof(emu::DwNetEvent), MALLOC_CAP_SPIRAM));
+    if (!port || !net) {
+        if (port != s_portBuf) heap_caps_free(port);
+        if (net != s_netBuf) heap_caps_free(net);
+        Serial.println("dw: no PSRAM for the Becker trace");
+        return false;
+    }
+    // The port ring is not attached to the port yet (or was detached), so core 1 is not
+    // pushing into it.
+    s_portBuf = port;
+    s_portRing.attach(s_portBuf, kDwTracePort);
+    {
+        Lock lock;
+        s_netBuf = net;
+        s_netRing.attach(net, kDwTraceNet);
+    }
+    s_netOn.store(true, std::memory_order_relaxed);
+    b.setTrace(&s_portRing, g_machine.traceStamp());
+    return true;
+}
+
+size_t dwTraceCopyPort(emu::BeckerEvent* out, size_t max, uint32_t* lost)
+{
+    if (!s_portBuf) {
+        if (lost) *lost = 0;
+        return 0;
+    }
+    return s_portRing.copy(out, max, lost);
+}
+
+size_t dwTraceCopyNet(emu::DwNetEvent* out, size_t max, uint32_t* lost)
+{
+    Lock lock;
+    return s_netRing.copy(out, max, lost);  // 0, *lost 0, when off
+}
+
+void dwTraceClear()
+{
+    s_portRing.clear();
+    Lock lock;
+    s_netRing.clear();
+}
+
+bool dwTraceActive() { return s_netOn.load(std::memory_order_relaxed); }

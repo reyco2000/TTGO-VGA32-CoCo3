@@ -10,6 +10,7 @@
 #include <vector>
 #include <algorithm>
 #include "emu/clear_pacer.h"
+#include "emu/trace_ring.h"
 #include "emu/coco3.h"
 #include "emu/jvc.h"
 #include "emu/wd1793.h"
@@ -710,6 +711,41 @@ void test_becker_reset_drops_a_half_done_exchange()
     g_m.setBeckerEnabled(false);
     g_m.reset(false);
     TEST_ASSERT_FALSE(g_m.becker.resetRequested());
+}
+
+// Task 45e: the Becker trace's stamp is (frame << 16) | scanline, set as each line starts.
+void test_becker_trace_stamp_is_frame_and_line()
+{
+    put(0x0000, {
+        0x86, 0x04, 0xB7, 0xFF, 0x90,   // LDA #4, STA $FF90
+        0xB6, 0xFF, 0x42,               // loop: LDA $FF42 (nothing waiting)
+        0x20, 0xFB,                     // BRA loop
+    });
+    g_m.setBeckerEnabled(true);
+    g_m.becker.setLinkUp(true);
+    bootTiny();
+    g_m.becker.clearReset();
+    g_m.runFrame();
+    static BeckerEvent buf[4096];
+    TraceRing<BeckerEvent> ring;
+    ring.attach(buf, 4096);
+    g_m.becker.setTrace(&ring, g_m.traceStamp());
+    const uint32_t frame = uint32_t(g_m.frameCount);
+    g_m.runFrame();
+    g_m.becker.setTrace(nullptr, nullptr);
+    static BeckerEvent out[4096];
+    uint32_t lost;
+    const size_t n = ring.copy(out, 4096, &lost);
+    TEST_ASSERT_EQUAL_UINT(0, lost);
+    TEST_ASSERT_TRUE(n > 1000);
+    TEST_ASSERT_EQUAL_HEX32(frame << 16, out[0].stamp);
+    TEST_ASSERT_EQUAL_HEX32((frame << 16) | uint32_t(kLinesPerFrame - 1), out[n - 1].stamp);
+    for (size_t i = 0; i < n; i++) {
+        TEST_ASSERT_EQUAL(int(BeckerEv::ReadEmpty), int(out[i].kind));
+        if (i) TEST_ASSERT_TRUE(out[i].stamp - out[i - 1].stamp <= 1);
+    }
+    // Between frames: the last line's stamp stays.
+    TEST_ASSERT_EQUAL_HEX32((frame << 16) | uint32_t(kLinesPerFrame - 1), *g_m.traceStamp());
 }
 
 // A CoCo program in the HDB-DOS DWRead/DWWrite style: send three bytes, wait on the status
@@ -1635,6 +1671,7 @@ int main(int, char**)
     RUN_TEST(test_becker_decode_on_and_off);
     RUN_TEST(test_becker_without_a_disk_controller);
     RUN_TEST(test_becker_reset_drops_a_half_done_exchange);
+    RUN_TEST(test_becker_trace_stamp_is_frame_and_line);
     RUN_TEST(test_becker_from_a_6809_program);
     RUN_TEST(test_fdc_read_loop_last_byte_stored_nmi_ends_it);
     RUN_TEST(test_fdc_cpu_held_while_port_pending);

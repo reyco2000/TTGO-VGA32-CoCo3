@@ -300,6 +300,23 @@ bool dwShutdown(uint32_t timeoutMs);
 // What network.cfg had at boot for Setup's DriveWire screen (Task 44b): host ("" if none),
 // port and the ROM variant (dw_rom=timeout).
 const NetDw& dwConfig();
+// The byte trace for the debug API's /api/becker (Task 45e): the Becker port's accesses
+// (emu/becker.h, core 1, stamped with Coco3::traceStamp()) and the client's socket events
+// (recv, send, connect, close, with esp_timer_get_time()), in two rings in PSRAM, 2048 and
+// 256 entries. dwTraceEnable: the debug server's start (on) and stop (off), with the port
+// enabled; false if there is no memory, or no port. Off detaches the port ring and waits for
+// core 1 to pass a frame boundary (debugRunOnCore1, so the server must still be running)
+// before it frees it; if core 1 does not answer, the rings stay allocated, detached, and are
+// used again at the next on. The copies are taken while the rings run (no pause): once the
+// port ring has wrapped, core 1's pushes during a copy may overwrite (tear) its oldest
+// entries (trace_ring.h). The net ring is copied under the client's lock. dwTraceClear
+// empties both.
+bool dwTraceEnable(bool on);
+size_t dwTraceCopyPort(emu::BeckerEvent* out, size_t max, uint32_t* lost);
+size_t dwTraceCopyNet(emu::DwNetEvent* out, size_t max, uint32_t* lost);
+void dwTraceClear();
+bool dwTraceActive();                       // on: the port ring is attached
+constexpr uint32_t kDwTracePort = 2048, kDwTraceNet = 256;
 
 // --- debug_server.cpp -------------------------------------------------------
 // The debug HTTP API (docs/debug-api.md), TTGO-VGA32-COCO's routes on ESP-IDF's httpd, port

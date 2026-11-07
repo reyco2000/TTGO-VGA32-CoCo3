@@ -431,7 +431,9 @@ EMU_HOT void Coco3::pushSample(int lineCycles)
 EMU_HOT void Coco3::runFrame()
 {
     uint32_t total = 0;
+    const uint32_t stamp = uint32_t(frameCount) << 16;
     for (int line = 0; line < kLinesPerFrame; line++) {
+        traceStamp_ = stamp | uint32_t(line);       // one store a line: the Becker trace's stamp
 #ifdef GIME_TRACE
         traceLine_ = uint16_t(line);
 #endif
