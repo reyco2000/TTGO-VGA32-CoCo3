@@ -26,6 +26,8 @@ public:
     // Called once per scanline. Both flags are single edges: the source pulses.
     EMU_HOT void lineTick(bool hsyncEdge, bool vsyncEdge);
     void keyboardEdge() { risingEdge(GI_EI1); }
+    // The CART line rising (MAME coco3_state::cart_w -> set_il0).
+    void cartEdge() { risingEdge(GI_EI0); }
 
     // Lines as seen by the CPU, gated by FF90 bit5/bit4. Sources latch regardless.
     bool irq() const { return (regs_[0] & 0x20) && irq_; }

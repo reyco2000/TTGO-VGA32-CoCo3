@@ -1,6 +1,8 @@
 // license:BSD-3-Clause
 // copyright-holders:reyco
 #include <unity.h>
+#include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <vector>
@@ -24,6 +26,7 @@ static void fillBlocks()
 
 void setUp()
 {
+    g_mem.attachPak(nullptr, 0, PakKind::None);
     g_mem.attachRomBuffers(&g_romBuf);
     g_mem.setBlockCount(64);
     fillBlocks();
@@ -323,6 +326,189 @@ void test_back_to_512k_aliases_again()
     TEST_ASSERT_EQUAL_UINT8(0x05, g_mem.readPhys(0xC5u << 13));
 }
 
+// --- ROM paks (Task 55): MAME coco_pak.cpp, cococart.cpp call_load, gime.cpp update_memory ---
+
+static uint8_t g_pak[kPakBankRegion];
+static uint8_t g_file[kPakMaxFile];
+
+static uint8_t fileByte(uint32_t i) { return uint8_t(i ^ (i >> 8) ^ ((i >> 14) * 0x55)); }
+
+// The file of n bytes, loaded and mirrored as the board does (rom_loader.cpp), then attached.
+static uint32_t loadPak(uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) g_file[i] = g_pak[i] = fileByte(i);
+    const uint32_t size = pakImageSize(n);
+    pakMirror(g_pak, n, size);
+    g_mem.attachPak(g_pak, size, pakKindForSize(n));
+    return size;
+}
+
+static void mapRom(uint8_t mode)
+{
+    MapState s{};
+    s.allRam = false; s.romMode = mode;
+    g_mem.remap(s);
+}
+
+void test_pak_kind_and_image_size_by_file_size()
+{
+    TEST_ASSERT_EQUAL_INT(int(PakKind::None), int(pakKindForSize(0)));
+    TEST_ASSERT_EQUAL_INT(int(PakKind::Plain), int(pakKindForSize(1)));
+    TEST_ASSERT_EQUAL_INT(int(PakKind::Plain), int(pakKindForSize(0x2000)));
+    TEST_ASSERT_EQUAL_INT(int(PakKind::Plain), int(pakKindForSize(0x8000)));
+    TEST_ASSERT_EQUAL_INT(int(PakKind::Banked), int(pakKindForSize(0x8001)));
+    TEST_ASSERT_EQUAL_INT(int(PakKind::Banked), int(pakKindForSize(0x20000)));
+    TEST_ASSERT_EQUAL_INT(int(PakKind::None), int(pakKindForSize(0x20001)));
+    TEST_ASSERT_EQUAL_UINT32(0x8000, pakImageSize(0x2000));
+    TEST_ASSERT_EQUAL_UINT32(0x8000, pakImageSize(0x5000));
+    TEST_ASSERT_EQUAL_UINT32(0x10000, pakImageSize(0x10000));
+    TEST_ASSERT_EQUAL_UINT32(0xC000, pakImageSize(0xC000));     // whole banks: the file's own size
+    TEST_ASSERT_EQUAL_UINT32(0x20000, pakImageSize(0x20000));
+    TEST_ASSERT_EQUAL_UINT32(0x20000, pakImageSize(0x9000));    // part of a bank: the whole region
+    TEST_ASSERT_EQUAL_UINT32(0, pakImageSize(0));
+    TEST_ASSERT_EQUAL_UINT32(0, pakImageSize(0x20001));
+}
+
+// cococart call_load: memcpy(base + read_length, base, len) until full = byte i is file[i % n].
+void test_pak_mirror_is_call_load()
+{
+    for (uint32_t n : {0x0800u, 0x2000u, 0x3000u, 0x5000u, 0x8000u, 0x9000u, 0x1A000u}) {
+        std::vector<uint8_t> ref(pakImageSize(n));
+        uint32_t len = n;
+        for (uint32_t i = 0; i < n; i++) ref[i] = fileByte(i);
+        while (len < ref.size()) {      // MAME's own loop
+            const uint32_t step = std::min<uint32_t>(len, uint32_t(ref.size()) - len);
+            memcpy(ref.data() + len, ref.data(), step);
+            len += step;
+        }
+        loadPak(n);
+        TEST_ASSERT_EQUAL_MEMORY(ref.data(), g_pak, ref.size());
+    }
+}
+
+// What the CPU reads at a: gime.cpp's m_cart_rom[(((bank & 3) ^ 2) * 0x2000) % m_cart_size],
+// over MAME's region (file[i % n], 32K plain or 128K banked) at the bank's base.
+static uint8_t mameCart(uint16_t a, uint32_t n, PakKind kind, uint8_t pos)
+{
+    const uint32_t cartSize = kind == PakKind::Plain ? 0x8000 : 0x4000;
+    const uint32_t base = kind == PakKind::Plain ? 0 : (uint32_t(pos) * 0x4000) % 0x20000;
+    const uint32_t bank = a >> 13;
+    return fileByte((base + ((((bank & 3) ^ 2) * 0x2000) % cartSize) + (a & 0x1FFF)) % n);
+}
+
+static void checkWindow(uint32_t n, uint8_t mode, uint8_t pos)
+{
+    const PakKind kind = pakKindForSize(n);
+    const uint16_t from = mode == 3 ? 0x8000 : 0xC000;
+    for (uint32_t a = from; a < 0xFE00; a += 0x1FF) {
+        char msg[64];
+        snprintf(msg, sizeof msg, "n=%X mode=%u bank=%u at %04X", unsigned(n), mode, pos, unsigned(a));
+        TEST_ASSERT_EQUAL_HEX8_MESSAGE(mameCart(uint16_t(a), n, kind, pos), g_mem.read(uint16_t(a)), msg);
+    }
+}
+
+void test_plain_pak_8k_16k_32k_mirror_in_both_rom_modes()
+{
+    for (uint32_t n : {0x2000u, 0x3000u, 0x4000u, 0x6000u, 0x8000u}) {
+        loadPak(n);
+        TEST_ASSERT_EQUAL_INT(int(PakKind::Plain), int(g_mem.pakKind()));
+        mapRom(0);
+        checkWindow(n, 0, 0);
+        TEST_ASSERT_EQUAL_UINT8(0xA0, g_mem.read(0x8000));      // 16K internal + 16K external
+        mapRom(3);
+        checkWindow(n, 3, 0);
+    }
+}
+
+// A 32K plain pak in ROM mode 3: its second half at $8000, its first at $C000 (gime.cpp).
+void test_plain_32k_pak_fills_the_32k_window()
+{
+    loadPak(0x8000);
+    mapRom(3);
+    TEST_ASSERT_EQUAL_HEX8(fileByte(0x4000), g_mem.read(0x8000));
+    TEST_ASSERT_EQUAL_HEX8(fileByte(0x7FFF), g_mem.read(0xBFFF));
+    TEST_ASSERT_EQUAL_HEX8(fileByte(0x0000), g_mem.read(0xC000));
+    TEST_ASSERT_EQUAL_HEX8(fileByte(0x2000), g_mem.read(0xE000));
+    mapRom(0);
+    TEST_ASSERT_EQUAL_HEX8(fileByte(0x0000), g_mem.read(0xC000));
+    TEST_ASSERT_EQUAL_HEX8(fileByte(0x3DFF), g_mem.read(0xFDFF));
+}
+
+void test_plain_pak_ignores_bank_writes()
+{
+    loadPak(0x8000);
+    mapRom(0);
+    g_mem.setPakBank(3);
+    TEST_ASSERT_EQUAL_UINT8(0, g_mem.pakBank());
+    TEST_ASSERT_EQUAL_HEX8(fileByte(0), g_mem.read(0xC000));
+}
+
+void test_banked_64k_and_128k_paks_switch_16k_banks()
+{
+    for (uint32_t n : {0x10000u, 0x20000u}) {
+        loadPak(n);
+        TEST_ASSERT_EQUAL_INT(int(PakKind::Banked), int(g_mem.pakKind()));
+        mapRom(0);
+        for (int pos = 0; pos < 256; pos += 1) {
+            g_mem.setPakBank(uint8_t(pos));     // remaps at once
+            checkWindow(n, 0, uint8_t(pos));
+        }
+        g_mem.setPakBank(0);
+        mapRom(3);                               // the same 16K at $8000 and at $C000
+        for (int pos : {0, 1, 3, 7, 9, 255}) {
+            g_mem.setPakBank(uint8_t(pos));
+            checkWindow(n, 3, uint8_t(pos));
+        }
+    }
+    loadPak(0x20000);
+    mapRom(0);
+    g_mem.setPakBank(7);
+    TEST_ASSERT_EQUAL_HEX8(fileByte(0x1C000), g_mem.read(0xC000));
+    g_mem.setPakBank(8);                         // past 128K: wraps to bank 0
+    TEST_ASSERT_EQUAL_HEX8(fileByte(0), g_mem.read(0xC000));
+    loadPak(0x10000);
+    mapRom(0);
+    g_mem.setPakBank(5);                         // 80K of the region = file 16K
+    TEST_ASSERT_EQUAL_HEX8(fileByte(0x4000), g_mem.read(0xC000));
+}
+
+// Sizes that are not a power of two: MAME's region is the file over and over, cut at 128K.
+void test_banked_pak_odd_sizes_match_mames_region()
+{
+    for (uint32_t n : {0x8001u, 0x9000u, 0xC000u, 0x14000u, 0x18000u, 0x19000u, 0x1C000u}) {
+        loadPak(n);
+        mapRom(0);
+        for (int pos = 0; pos < 16; pos++) {
+            g_mem.setPakBank(uint8_t(pos));
+            checkWindow(n, 0, uint8_t(pos));
+        }
+    }
+}
+
+void test_attaching_no_pak_gives_back_the_cart_buffer()
+{
+    loadPak(0x10000);
+    g_mem.setPakBank(2);
+    g_mem.attachPak(nullptr, 0, PakKind::None);
+    TEST_ASSERT_EQUAL_INT(int(PakKind::None), int(g_mem.pakKind()));
+    mapRom(0);
+    TEST_ASSERT_EQUAL_UINT8(0xC0, g_mem.read(0xC000));
+    g_mem.setPakBank(1);                         // no pak: nothing
+    TEST_ASSERT_EQUAL_UINT8(0, g_mem.pakBank());
+    mapRom(3);
+    TEST_ASSERT_EQUAL_UINT8(0xC0, g_mem.read(0x8000));
+}
+
+// A ROM page of the pak takes no writes, as any ROM page.
+void test_pak_pages_ignore_writes()
+{
+    loadPak(0x8000);
+    mapRom(3);
+    g_mem.write(0x8000, uint8_t(~fileByte(0x4000)));
+    TEST_ASSERT_EQUAL_HEX8(fileByte(0x4000), g_mem.read(0x8000));
+    TEST_ASSERT_EQUAL_HEX8(fileByte(0x4000), g_pak[0x4000]);
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -349,5 +535,14 @@ int main()
     RUN_TEST(test_2m_ff9b_bits_5_4_wrap_away);
     RUN_TEST(test_2m_mmu_off_maps_the_top_of_the_first_512k);
     RUN_TEST(test_back_to_512k_aliases_again);
+    RUN_TEST(test_pak_kind_and_image_size_by_file_size);
+    RUN_TEST(test_pak_mirror_is_call_load);
+    RUN_TEST(test_plain_pak_8k_16k_32k_mirror_in_both_rom_modes);
+    RUN_TEST(test_plain_32k_pak_fills_the_32k_window);
+    RUN_TEST(test_plain_pak_ignores_bank_writes);
+    RUN_TEST(test_banked_64k_and_128k_paks_switch_16k_banks);
+    RUN_TEST(test_banked_pak_odd_sizes_match_mames_region);
+    RUN_TEST(test_attaching_no_pak_gives_back_the_cart_buffer);
+    RUN_TEST(test_pak_pages_ignore_writes);
     return UNITY_END();
 }

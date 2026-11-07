@@ -240,7 +240,8 @@ received, and the link goes to `Server lost` about 11 s after the server's last 
 whether the CoCo was idle or waiting on a reply. `Server lost` shows once (serial: `dw: Server
 lost, retry in 1 s`), then the usual `Failed (errno)` while the board retries. `cart_rom` is
 the cartridge ROM loaded at boot, as on TTGO: the HDB-DOS file with DriveWire on,
-`disk11.rom` otherwise.
+`disk11.rom` otherwise, or the ROM pak's file name when one is in the slot (Task 55,
+README "ROM paks").
 
 ### GET /api/becker
 

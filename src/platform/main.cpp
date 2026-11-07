@@ -216,12 +216,21 @@ void sysTask(void*)
     g_machine.trace.attach(traceBuf);
 #endif
 
+    // The ROM pak saved from the menu (Task 55) takes the slot ahead of Disk BASIC and HDB-DOS.
+    cartConfigLoad();
     RomSet roms{};
     const char* failedName = "";
     size_t expected = 0;
-    const RomError e = loadRoms(roms, &failedName, &expected, drivewire ? dwRomFile(dw.romTimeout) : nullptr);
+    const RomError e = loadRoms(roms, &failedName, &expected, drivewire ? dwRomFile(dw.romTimeout) : nullptr, cartBoot());
     if (e != RomError::Ok) fatalRom(e, failedName, expected);
-    Serial.printf("ROMs loaded: coco3.rom, cartridge %s%s\n", roms.cartName,
+    cartSetBootOk(roms.pak != nullptr);
+    char pakNote[64] = "";
+    if (roms.pak)
+        snprintf(pakNote, sizeof pakNote, " (ROM pak, %u bytes, %s)", unsigned(roms.pakFile),
+                 roms.pakKind == emu::PakKind::Banked ? "banked 16K at $FF40" : "plain");
+    else if (cartBoot()[0])
+        snprintf(pakNote, sizeof pakNote, " (ROM pak not loaded: see the rom: line)");
+    Serial.printf("ROMs loaded: coco3.rom, cartridge %s%s%s\n", roms.cartName, pakNote,
                   drivewire ? ", Becker port on ($FF41/$FF42)" : "");
     if (drivewire)
         Serial.printf("rom: %s %s, %s %s\n", kDwRomStandard, dwRomPresent(false) ? "present" : "missing or not 8 KB",
@@ -232,6 +241,12 @@ void sysTask(void*)
     freeRoms(roms);
     // Still early enough for fatalHalt; the reset is what starts the controller.
     diskBegin(g_machine);
+    // After diskBegin: a pak is the one slot, and lets go of the FD-502 diskBegin attached.
+    if (roms.pak) {
+        g_machine.attachPak(roms.pak, roms.pakSize, roms.pakKind);
+        Serial.printf("cartridge: %u bytes of PSRAM for the pak, psram free=%u\n", unsigned(roms.pakSize),
+                      unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+    }
     const int64_t r0 = esp_timer_get_time();
     g_machine.reset(true);
     const uint32_t resetUs = uint32_t(esp_timer_get_time() - r0);

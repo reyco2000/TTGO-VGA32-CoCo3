@@ -331,6 +331,7 @@ enum RowIcon : uint8_t {
     ROW_ICON_SD, ROW_ICON_CHECK, ROW_ICON_CROSS, ROW_ICON_FOLDER, ROW_ICON_HARDDISK, ROW_ICON_LANGUAGE,
     ROW_ICON_KEYCAP, ROW_ICON_STOP,
     ROW_ICON_SPEEDO,    // ours, not the source's: Perf overlay (Task 47)
+    ROW_ICON_CART,      // the Cartridge screen (Task 55)
 };
 
 // 32x12 row icons on a 16x12 unit grid (inclusive corners, 2-pixel units).
@@ -414,6 +415,13 @@ void draw_row_icon(C& tft, int icon, int x, int y, uint16_t bg, uint16_t fg)
         row_icon_box(tft, x, y, 3, 0, 12, 11, SVW_ORANGE);
         row_icon_box(tft, x, y, 11, 0, 12, 1, bg);
         for (int c = 0; c < 3; c++) row_icon_box(tft, x, y, 4 + c * 2, 1, 4 + c * 2, 4, SVW_WHITE);
+        break;
+
+    case ROW_ICON_CART:         // cartridge: shell, label, edge connector
+        row_icon_box(tft, x, y, 2, 0, 13, 8, SVW_DKGRAY);
+        row_icon_box(tft, x, y, 4, 2, 11, 6, SVW_WHITE);
+        row_icon_box(tft, x, y, 4, 2, 11, 3, SVW_RED);
+        row_icon_box(tft, x, y, 4, 9, 11, 11, SVW_ORANGE);
         break;
 
     case ROW_ICON_HARDDISK:     // hard disk: case, platter with spindle, head arm, LED
@@ -527,6 +535,16 @@ void draw_tiny_hd(C& tft, int x, int y)
     tft.fillRect(x, y, 14, 8, SVW_DKGRAY);
     tft.fillRect(x + 2, y + 5, 7, 1, SVW_BLACK);
     tft.fillRect(x + 10, y + 4, 2, 2, SVW_RED);
+}
+
+// ROW_ICON_CART in 14x8, for the cartridge browser's rows.
+template<class C>
+void draw_tiny_cart(C& tft, int x, int y)
+{
+    tft.fillRect(x + 1, y, 12, 6, SVW_DKGRAY);
+    tft.fillRect(x + 3, y + 1, 8, 3, SVW_WHITE);
+    tft.fillRect(x + 3, y + 1, 8, 1, SVW_RED);
+    tft.fillRect(x + 3, y + 6, 8, 2, SVW_ORANGE);
 }
 
 // Thin scrollbar on the right, only when the list is longer than the page.

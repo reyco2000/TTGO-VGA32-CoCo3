@@ -5755,16 +5755,322 @@ void test_debug_dump_page_phases()
     TEST_ASSERT_TRUE(shown("  DUMP004-CPU.txt (300 KB)"));
     TEST_ASSERT_TRUE(shown("The file above is whole"));
 }
-void test_cartridge_tile_is_a_placeholder()
+// --- the Cartridge screen (Task 55) ------------------------------------------------------
+
+void test_cart_config_parse()
+{
+    char out[kCartPathMax];
+    cartCfgParse(nullptr, out, sizeof out);
+    TEST_ASSERT_EQUAL_STRING("", out);
+    cartCfgParse("network=on\n", out, sizeof out);
+    TEST_ASSERT_EQUAL_STRING("", out);
+    cartCfgParse("cart=/coco/carts/game.ccc\n", out, sizeof out);
+    TEST_ASSERT_EQUAL_STRING("/coco/carts/game.ccc", out);
+    cartCfgParse("x=1\r\n  CART = /My Paks/Big Game.rom \r\ny=2", out, sizeof out);
+    TEST_ASSERT_EQUAL_STRING("/My Paks/Big Game.rom", out);
+    cartCfgParse("cart=/a.ccc\ncart=/b.rom\n", out, sizeof out);       // the last counts
+    TEST_ASSERT_EQUAL_STRING("/b.rom", out);
+    cartCfgParse("cart=/a.ccc\ncart=\n", out, sizeof out);             // empty: none
+    TEST_ASSERT_EQUAL_STRING("", out);
+    cartCfgParse("cart=carts/a.ccc", out, sizeof out);                 // not from the root
+    TEST_ASSERT_EQUAL_STRING("", out);
+    const std::string longer = "cart=/" + std::string(kCartPathMax, 'x');
+    cartCfgParse(longer.c_str(), out, sizeof out);                     // too long
+    TEST_ASSERT_EQUAL_STRING("", out);
+    cartCfgParse("cartridge=/a.ccc", out, sizeof out);                 // another key
+    TEST_ASSERT_EQUAL_STRING("", out);
+}
+
+void test_cart_config_serialize_keeps_the_other_lines()
+{
+    char out[kMachineCfgMax + kMachineCfgSlack];
+    TEST_ASSERT_TRUE(cartCfgSerialize("/coco/carts/a.ccc", nullptr, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("cart=/coco/carts/a.ccc\n", out);
+    TEST_ASSERT_TRUE(cartCfgSerialize("/b.rom", "ram=2m\r\ncart=/a.ccc\n# note", out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("ram=2m\n# note\ncart=/b.rom\n", out);
+    TEST_ASSERT_TRUE(cartCfgSerialize("", "ram=2m\ncart=/a.ccc\n", out, sizeof out));   // unload
+    TEST_ASSERT_EQUAL_STRING("ram=2m\n", out);
+    TEST_ASSERT_TRUE(cartCfgSerialize("", nullptr, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("", out);
+    // What the parse would not give back as it is.
+    TEST_ASSERT_FALSE(cartCfgSerialize("a.ccc", nullptr, out, sizeof out));
+    TEST_ASSERT_FALSE(cartCfgSerialize("/a.ccc ", nullptr, out, sizeof out));
+    TEST_ASSERT_FALSE(cartCfgSerialize("/a\n.ccc", nullptr, out, sizeof out));
+    TEST_ASSERT_FALSE(cartCfgSerialize(("/" + std::string(kCartPathMax, 'x')).c_str(), nullptr, out, sizeof out));
+    char small[12];
+    TEST_ASSERT_FALSE(cartCfgSerialize("/coco/carts/a.ccc", nullptr, small, sizeof small));
+    // Round trip, at the longest path and the biggest old file.
+    const std::string path = "/" + std::string(kCartPathMax - 2, 'p');
+    const std::string old(kMachineCfgMax - 1, 'z');
+    TEST_ASSERT_TRUE(cartCfgSerialize(path.c_str(), old.c_str(), out, sizeof out));
+    char back[kCartPathMax];
+    cartCfgParse(out, back, sizeof back);
+    TEST_ASSERT_EQUAL_STRING(path.c_str(), back);
+}
+
+void test_cart_file_names_and_list()
+{
+    TEST_ASSERT_TRUE(menuIsCartName("game.ccc"));
+    TEST_ASSERT_TRUE(menuIsCartName("GAME.CCC"));
+    TEST_ASSERT_TRUE(menuIsCartName("pak.Rom"));
+    TEST_ASSERT_FALSE(menuIsCartName(".ccc"));
+    TEST_ASSERT_FALSE(menuIsCartName("._game.ccc"));
+    TEST_ASSERT_FALSE(menuIsCartName("game.dsk"));
+    TEST_ASSERT_FALSE(menuIsCartName("game.ccc.txt"));
+    touch(g_a, "b.ccc");
+    touch(g_a, "A.ROM");
+    touch(g_a, "c.dsk");
+    touch(g_a, "d.vhd");
+    mkdir((std::string(g_a) + "/sub").c_str(), 0700);
+    FolderList l;
+    TEST_ASSERT_TRUE(l.load(g_a, false, g_block, sizeof g_block, kMenuMaxDisks, FolderList::Files::Cart));
+    TEST_ASSERT_EQUAL_INT(3, l.size());
+    TEST_ASSERT_EQUAL_STRING("sub", l.name(0));
+    TEST_ASSERT_EQUAL_STRING("A.ROM", l.name(1));
+    TEST_ASSERT_EQUAL_STRING("b.ccc", l.name(2));
+    TEST_ASSERT_TRUE(l.load(g_a, false, g_block, sizeof g_block, kMenuMaxDisks, FolderList::Files::Dsk));
+    TEST_ASSERT_TRUE(has(l, "c.dsk") && !has(l, "b.ccc"));
+}
+
+static std::string cartValue(MenuModel& m) { return rowValue(m, int(CartRow::Name), "Cartridge"); }
+
+void test_cartridge_screen_rows_and_the_name()
 {
     MenuModel m;
     openTile(m, MenuTile::Cartridge);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Cartridge);
     render(m);
-    TEST_ASSERT_TRUE(shown("Cartridge: Task 55"));
-    TEST_ASSERT_TRUE(m.key(MenuKey::Down, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(shown("Cartridge"));
+    TEST_ASSERT_TRUE(shown("Load cartridge..."));
+    TEST_ASSERT_TRUE(shown("Unload cartridge"));
+    TEST_ASSERT_EQUAL_STRING("None", cartValue(m).c_str());
+    m.setCart("/coco/carts/game.ccc", "/coco/carts/game.ccc", true);    // it runs
+    TEST_ASSERT_EQUAL_STRING("game.ccc", cartValue(m).c_str());
+    m.setCart("/coco/carts/other.rom", "/coco/carts/game.ccc", true);   // saved for the next boot
+    TEST_ASSERT_EQUAL_STRING("other.rom (restart)", cartValue(m).c_str());
+    m.setCart("", "/coco/carts/game.ccc", true);
+    TEST_ASSERT_EQUAL_STRING("None (restart)", cartValue(m).c_str());
+    m.setCart("/coco/carts/game.ccc", "/coco/carts/game.ccc", false);   // this boot could not load it
+    TEST_ASSERT_EQUAL_STRING("game.ccc (not loaded)", cartValue(m).c_str());
+    m.setCart("", "/coco/carts/game.ccc", false);                       // unloaded: none runs either
+    TEST_ASSERT_EQUAL_STRING("None", cartValue(m).c_str());
+    // Esc goes back to the tile.
     TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
     TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
     TEST_ASSERT_EQUAL_INT(int(MenuTile::Cartridge), m.tile());
+}
+
+void test_cartridge_name_at_its_widest_fits_the_row()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Cartridge);
+    const std::string path = "/" + std::string(60, 'N') + ".ccc";
+    m.setCart(path.c_str(), path.c_str(), false);
+    const std::string v = cartValue(m);
+    TEST_ASSERT_EQUAL_STRING((std::string(31, 'N') + "~ (not loaded)").c_str(), v.c_str());
+    const int y = m.rowY(int(CartRow::Name)) + 1;
+    const Text* label = nullptr;
+    const Text* value = nullptr;
+    for (const Text& t : g_canvas.texts)
+        if (t.y == y) (t.s == "Cartridge" ? label : value) = &t;
+    TEST_ASSERT_NOT_NULL(label);
+    TEST_ASSERT_NOT_NULL(value);
+    TEST_ASSERT_TRUE(label->x + g_canvas.textWidth(label->s.c_str()) + 16 <= value->x - g_canvas.textWidth(value->s.c_str()));
+}
+
+// Load opens the Disks browser on /coco/carts/ (or the card's root, sv_cart.cpp), listing
+// .ccc and .rom; Esc there is back on Load, and the Disks browser keeps its own folder.
+static void openCartBrowser(MenuModel& m)
+{
+    openTile(m, MenuTile::Cartridge);
+    m.key(MenuKey::Down, true);                 // Load cartridge...
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListCarts);
+    TEST_ASSERT_EQUAL_INT(kMenuCartSlot, m.actDrive());
+    m.readFolder(g_root, g_block, sizeof g_block);
+    m.showList(m.actDrive());
+}
+
+void test_cartridge_browser_starts_in_coco_carts_or_the_root()
+{
+    makeDir("/coco");
+    makeDir("/coco/carts");
+    touch(volumePath("/coco/carts").c_str(), "game.ccc");
+    touch(volumePath("/coco/carts").c_str(), "disk.dsk");
+    touch(g_root, "top.rom");
+    MenuModel m;
+    m.setFolder("/coco/disks/");                // where the Disks browser was
+    openCartBrowser(m);
+    TEST_ASSERT_TRUE(m.inList());
+    TEST_ASSERT_EQUAL_STRING("/coco/carts/", m.folder());
+    TEST_ASSERT_EQUAL_INT(2, m.list().size());  // .. and game.ccc
+    TEST_ASSERT_TRUE(has(m.list(), "game.ccc"));
+    render(m);
+    TEST_ASSERT_TRUE(shown("Cartridge: pick a .ccc or .rom"));
+    TEST_ASSERT_TRUE(enterOn(m, "..") == MenuAct::ReadFolder);
+    TEST_ASSERT_EQUAL_STRING("/coco/", m.folder());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::CloseList);
+    m.hideList();
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Cartridge);
+    TEST_ASSERT_EQUAL_INT(int(CartRow::Load), m.row());
+    TEST_ASSERT_EQUAL_STRING("/coco/disks/", m.folder());   // the Disks one, back
+    openCartBrowser(m);
+    TEST_ASSERT_EQUAL_STRING("/coco/", m.folder());         // the cartridge one, kept
+    m.hideList();
+
+    // No /coco/carts on the card: the root.
+    removeDir(volumePath("/coco/carts").c_str());
+    MenuModel n;
+    openCartBrowser(n);
+    TEST_ASSERT_EQUAL_STRING("/", n.folder());
+    TEST_ASSERT_TRUE(has(n.list(), "top.rom"));
+    TEST_ASSERT_TRUE(n.statusText()[0] == 0);
+}
+
+void test_cartridge_pick_asks_restart_now()
+{
+    makeDir("/coco");
+    makeDir("/coco/carts");
+    touch(volumePath("/coco/carts").c_str(), "game.ccc");
+    MenuModel m;
+    openCartBrowser(m);
+    TEST_ASSERT_TRUE(enterOn(m, "game.ccc") == MenuAct::CartPick);
+    // Refused, the list stays.
+    TEST_ASSERT_TRUE(m.cartPicked(0) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.inList());
+    TEST_ASSERT_EQUAL_STRING("Empty file: not a cartridge", m.statusText());
+    TEST_ASSERT_TRUE(m.cartPicked(0x20001) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.inList());
+    TEST_ASSERT_EQUAL_STRING("Over 128 KB: not a cartridge", m.statusText());
+    TEST_ASSERT_TRUE(m.cartPicked(-1) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.inList());
+    // Taken: Restart now? over the Cartridge screen, No first.
+    TEST_ASSERT_TRUE(m.cartPicked(0x20000) == MenuAct::None);
+    TEST_ASSERT_FALSE(m.inList());
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Cartridge);
+    TEST_ASSERT_EQUAL_STRING("/coco/carts/game.ccc", m.cartTarget());
+    render(m);
+    TEST_ASSERT_TRUE(shown("Load cartridge"));
+    TEST_ASSERT_TRUE(shown("game.ccc, 128 KB banked"));
+    TEST_ASSERT_TRUE(shown("Restart the CoCo now to start it?"));
+    TEST_ASSERT_TRUE(highlighted("No"));
+    TEST_ASSERT_TRUE(shown("on next restart"));
+    TEST_ASSERT_TRUE(shown("restart now"));
+    // Esc drops the change.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_FALSE(shown("Restart the CoCo now to start it?"));
+    // No: saved for the next boot.
+    openCartBrowser(m);
+    enterOn(m, "game.ccc");
+    m.cartPicked(0x2000);
+    render(m);
+    TEST_ASSERT_TRUE(shown("game.ccc, 8 KB"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::CartSave);
+    m.setCart("/coco/carts/game.ccc", "", false);
+    m.cartSaveResult(true);
+    TEST_ASSERT_EQUAL_STRING("Applies after restart", m.statusText());
+    TEST_ASSERT_EQUAL_STRING("game.ccc (restart)", cartValue(m).c_str());
+    // Yes: saved, and the board restarts.
+    openCartBrowser(m);
+    enterOn(m, "game.ccc");
+    m.cartPicked(0x4000);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::CartRestart);
+    m.cartSaveResult(false);
+    TEST_ASSERT_EQUAL_STRING("Cannot write machine.cfg", m.statusText());
+}
+
+// Back to what this boot runs: saved at once, no question (sv_cart.cpp choose_target).
+void test_cartridge_back_to_what_runs_needs_no_restart()
+{
+    makeDir("/coco");
+    makeDir("/coco/carts");
+    touch(volumePath("/coco/carts").c_str(), "game.ccc");
+    MenuModel m;
+    m.setCart("", "/coco/carts/game.ccc", true);
+    openCartBrowser(m);
+    enterOn(m, "game.ccc");
+    TEST_ASSERT_TRUE(m.cartPicked(0x2000) == MenuAct::CartSave);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Cartridge);
+    m.setCart("/coco/carts/game.ccc", "/coco/carts/game.ccc", true);
+    m.cartSaveResult(true);
+    TEST_ASSERT_EQUAL_STRING("", m.statusText());
+    render(m);
+    TEST_ASSERT_FALSE(shown("Restart the CoCo now to start it?"));
+}
+
+void test_cartridge_unload()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Cartridge);
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Down, true);                 // Unload cartridge
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_EQUAL_STRING("No cartridge loaded", m.statusText());
+    m.setCart("/coco/carts/game.ccc", "/coco/carts/game.ccc", true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Unload cartridge"));
+    TEST_ASSERT_TRUE(shown("The cartridge is removed after a restart."));
+    TEST_ASSERT_TRUE(shown("Restart the CoCo now?"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::CartSave);
+    TEST_ASSERT_EQUAL_STRING("", m.cartTarget());
+    // Saved but not yet running (picked with No): unloaded with no question.
+    m.setCart("/coco/carts/game.ccc", "", false);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::CartSave);
+}
+
+void test_cartridge_screen_and_popup_paint_inside_the_box()
+{
+    g_offPalette = 0;
+    for (int s = 0; s < 3; s++) {
+        memset(g_fb, kUntouched, sizeof g_fb);
+        MenuModel m;
+        const std::string path = "/" + std::string(70, 'W') + ".rom";
+        m.setCart(path.c_str(), "", false);
+        openTile(m, MenuTile::Cartridge);
+        if (s == 1) {
+            m.key(MenuKey::Down, true);
+            m.key(MenuKey::Down, true);
+            m.key(MenuKey::Enter, true);        // Unload's popup
+        }
+        render(m);
+        if (s == 2) {
+            makeDir("/coco");
+            makeDir("/coco/carts");
+            touch(volumePath("/coco/carts").c_str(), (std::string(80, 'W') + ".rom").c_str());
+            openCartBrowser(m);
+            render(m);
+            m.key(MenuKey::Down, true);
+            const std::string name = std::string(80, 'W') + ".rom";
+            enterOn(m, name.c_str());
+            m.cartPicked(0x1F000);
+            render(m);
+        }
+        assertOnlyInsideTheBox(std::to_string(s).c_str());
+    }
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour outside the menu palette");
+}
+
+void test_cart_icons_stay_in_their_slot()
+{
+    for (int sel = 0; sel < 2; sel++) {
+        memset(g_fb, kUntouched, sizeof g_fb);
+        draw_row_icon(g_canvas, ROW_ICON_CART, 100, 100, sel ? SVW_DKBLUE : SVW_GREEN, sel ? SVW_WHITE : SVW_BLACK);
+        int painted = 0;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                if (px(x, y) == kUntouched) continue;
+                painted++;
+                TEST_ASSERT_TRUE(x >= 100 && x < 132 && y >= 100 && y < 112);
+            }
+        TEST_ASSERT_TRUE(painted > 60);
+    }
+    memset(g_fb, kUntouched, sizeof g_fb);
+    draw_tiny_cart(g_canvas, 100, 100);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+            if (px(x, y) != kUntouched) TEST_ASSERT_TRUE(x >= 100 && x < 114 && y >= 100 && y < 108);
 }
 void test_debug_and_cartridge_paint_inside_the_box()
 {
@@ -6017,7 +6323,17 @@ int main(int, char**)
     RUN_TEST(test_debug_status_page_shows_the_snapshot);
     RUN_TEST(test_debug_memory_page_repaints_only_the_text);
     RUN_TEST(test_debug_dump_page_phases);
-    RUN_TEST(test_cartridge_tile_is_a_placeholder);
+    RUN_TEST(test_cart_config_parse);
+    RUN_TEST(test_cart_config_serialize_keeps_the_other_lines);
+    RUN_TEST(test_cart_file_names_and_list);
+    RUN_TEST(test_cartridge_screen_rows_and_the_name);
+    RUN_TEST(test_cartridge_name_at_its_widest_fits_the_row);
+    RUN_TEST(test_cartridge_browser_starts_in_coco_carts_or_the_root);
+    RUN_TEST(test_cartridge_pick_asks_restart_now);
+    RUN_TEST(test_cartridge_back_to_what_runs_needs_no_restart);
+    RUN_TEST(test_cartridge_unload);
+    RUN_TEST(test_cartridge_screen_and_popup_paint_inside_the_box);
+    RUN_TEST(test_cart_icons_stay_in_their_slot);
     RUN_TEST(test_debug_and_cartridge_paint_inside_the_box);
     RUN_TEST(test_new_tile_icons_stay_in_their_slot);
     return UNITY_END();

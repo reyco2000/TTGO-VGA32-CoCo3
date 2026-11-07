@@ -321,6 +321,47 @@ void dwRestart()
     esp_restart();
 }
 
+// --- the Cartridge screen (Task 55) -------------------------------------------------
+
+// Enter on a file of the cartridge browser: its size decides (cartPicked), the list goes once
+// the model has left it.
+MenuAct cartPick()
+{
+    char path[kMenuPathSize], full[kMenuPathSize + 8];
+    s_model.diskPath(path, sizeof path);
+    snprintf(full, sizeof full, "%s%s", kSdMountPath, path);
+    struct stat st;
+    const long size = stat(full, &st) == 0 && S_ISREG(st.st_mode) ? long(st.st_size) : -1;
+    const MenuAct act = s_model.cartPicked(size);
+    if (!s_model.inList()) freeList();
+    return act;
+}
+
+// CartSave, and CartRestart's save: machine.cfg's cart=, for the next boot.
+bool cartSaveTarget()
+{
+    s_model.setStatus("Saving...");
+    show();
+    const bool ok = cartSave(s_model.cartTarget());
+    s_model.setCart(cartSaved(), cartBoot(), cartBootOk());
+    s_model.cartSaveResult(ok);
+    return ok;
+}
+
+// Restart now, Yes: saved, then as the DriveWire screen's restart, the disks flushed and the
+// server's connection closed first. The boot loads the new slot (loadRoms).
+void cartRestart()
+{
+    if (!cartSaveTarget()) return;
+    s_model.setStatus("Restarting...");
+    show();
+    diskFlushAll();
+    dwShutdown(1000);
+    Serial.println("menu: Cartridge screen, restarting");
+    Serial.flush();
+    esp_restart();
+}
+
 void wifiScan()
 {
     freeNets();
@@ -754,6 +795,7 @@ void menuOpen()
     s_model.setCpu6309(g_cpuModel.load(std::memory_order_relaxed) == CpuModel::HD6309);
     s_model.setLanguage(uint8_t(inputLanguage()));
     s_model.setNetwork(networkSaved(), networkRunning());
+    s_model.setCart(cartSaved(), cartBoot(), cartBootOk());
     {
         NetDwFile f;
         networkDwSaved(&f);
@@ -799,8 +841,23 @@ static void apply(MenuAct act)
         close();
         return;
     case MenuAct::ListDisks:
+    case MenuAct::ListCarts:
         readFolder();
         s_model.showList(s_model.actDrive());
+        break;
+    case MenuAct::CartPick: {
+        const MenuAct next = cartPick();
+        if (next != MenuAct::None) {
+            apply(next);
+            return;
+        }
+        break;
+    }
+    case MenuAct::CartSave:
+        cartSaveTarget();
+        break;
+    case MenuAct::CartRestart:
+        cartRestart();
         break;
     case MenuAct::ReadFolder:
         readFolder();
