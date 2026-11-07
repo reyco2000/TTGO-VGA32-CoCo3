@@ -46,8 +46,8 @@ constexpr uint32_t kKeyToggleWaitMs = 500;
 constexpr uint32_t kHidToggle = 0xFF;            // TTGO's DBG_KEY_TOGGLE, what toggle=1 replies as hid
 // The screenshot goes out in pieces this big with a yield between them: one large write lets
 // lwIP queue more internal-RAM pbufs than the heap can spare (TTGO's finding). 1460 (one
-// segment) if the internal heap's low-water says so.
-constexpr size_t kShotChunk = 4096;
+// segment): on the board a 4096 B piece took the internal heap's low-water to 6076 B.
+constexpr size_t kShotChunk = 1460;
 constexpr uint16_t kShotW = 640, kShotH = 240;
 constexpr uint32_t kShotLimitMs = 30000;        // the whole stream, then it is cut
 constexpr int kShotTimeouts = 2;                // httpd's 5 s send timeout, retried this often in a row
@@ -825,7 +825,8 @@ esp_err_t hGetBus(httpd_req_t* req)
 // /api/becker: the byte trace (platform.h dwTraceEnable), oldest first, as a chunked stream
 // framed here (dbgChunkFrame) and sent through sendAll, so it has the screenshot's bounds.
 // The two copies go into one PSRAM block taken for the request: 20 KB.
-constexpr size_t kBeckerChunk = kShotChunk;         // data per chunk; s_work->out holds the framing
+// One send of a chunk with its framing is at most kShotChunk (one segment), as the screenshot's.
+constexpr size_t kBeckerChunk = kShotChunk - kDbgChunkHead - 2;   // data per chunk; s_work->out holds the framing
 static_assert(kDbgChunkHead + kBeckerChunk + 2 <= kOutMax, "a chunk and its framing in s_work->out");
 constexpr uint32_t kBeckerLimitMs = 30000;
 
@@ -912,28 +913,26 @@ esp_err_t hGetBecker(httpd_req_t* req)
     o.failed = !sendAll(req, o.guard, hdr, sizeof hdr - 1);
     o.put(j.c_str(), j.size());
     o.str("[");
-    for (size_t i = 0; i < np && !o.failed; i++) {
-        char* d = o.reserve(kDbgBeckerEventMax + 1);
-        if (!d) break;
-        if (i) {
-            *d++ = ',';
-            o.fill++;
-        }
-        const int n = dbgBeckerEventJson(d, kDbgBeckerEventMax, port[i]);
-        if (n > 0) o.fill += size_t(n);
+    for (size_t i = 0, put = 0; i < np && !o.failed; i++) {
+        // The entry first, then its comma with it: one that fails to format leaves nothing.
+        char e[kDbgBeckerEventMax + 1];
+        e[0] = ',';
+        const int n = dbgBeckerEventJson(e + 1, kDbgBeckerEventMax, port[i]);
+        if (n <= 0) continue;
+        if (put++) o.put(e, size_t(n) + 1);
+        else o.put(e + 1, size_t(n));
     }
     char t[48];
     snprintf(t, sizeof t, "]},\"net\":{\"lost\":%u,\"events\":[", unsigned(netLost));
     o.str(t);
-    for (size_t i = 0; i < nn && !o.failed; i++) {
-        char* d = o.reserve(kDbgNetEventMax + 1);
-        if (!d) break;
-        if (i) {
-            *d++ = ',';
-            o.fill++;
-        }
-        const int n = dbgNetEventJson(d, kDbgNetEventMax, net[i]);
-        if (n > 0) o.fill += size_t(n);
+    for (size_t i = 0, put = 0; i < nn && !o.failed; i++) {
+        // The entry first, then its comma with it: one that fails to format leaves nothing.
+        char e[kDbgNetEventMax + 1];
+        e[0] = ',';
+        const int n = dbgNetEventJson(e + 1, kDbgNetEventMax, net[i]);
+        if (n <= 0) continue;
+        if (put++) o.put(e, size_t(n) + 1);
+        else o.put(e + 1, size_t(n));
     }
     o.str("]}}");
     const bool sent = !o.failed && o.end();
