@@ -490,7 +490,7 @@ before emuTask and VGA) took about 67.5 KB of internal RAM: netif 9.4 KB, `esp_w
 56.1 KB, start 2.1 KB. With all RAM in PSRAM but the ROM buffers internal, 184 bytes were left
 after VGA, audio and input. WiFi and 64K of internal CoCo RAM cannot both fit.
 
-So the Setup row Network, saved in `/coco/network.cfg` and read at boot before any allocation,
+So the Network row (Setup > Network), saved in `/coco/network.cfg` and read at boot before any allocation,
 picks one of two layouts (`ram_alloc.cpp`, docs/gime.md "Memory placement"):
 
 - Off (default; also with no card, no file or a bad one): blocks `$38-$3F` and the ROM buffers

@@ -10,7 +10,7 @@ There is no authentication and no TLS. Use it only on a trusted LAN.
 
 ## Turning it on
 
-F3, Setup, Debug Server (the Setup list scrolls; the row is after WiFi). Left/Right or Enter
+F3 → Setup → Network → Debug Server (the last row of the Network menu). Left/Right or Enter
 changes it. The choice is saved as `debug=on` or `debug=off` in `/coco/network.cfg`.
 
 It needs Network On and a WiFi connection. The row shows:

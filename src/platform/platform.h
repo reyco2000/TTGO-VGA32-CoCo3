@@ -123,7 +123,7 @@ bool menuWantsText();
 void menuTextKey(TextKey key, uint8_t ascii, bool first);
 bool menuActive();
 // Now and then while the menu is open (inputTask's loop calls it every pass): repaints the
-// Setup screen's WiFi row when the state has changed. Cheap when shut or too soon.
+// Network screen's WiFi row (and Setup's Network summary) when the state has changed. Cheap when shut or too soon.
 void menuPoll();
 
 // --- audio_out.cpp ----------------------------------------------------------

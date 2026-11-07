@@ -63,7 +63,7 @@ password=my secret passphrase
 ```
 
 With `network=on` the board joins that network at boot (WPA2, or an open network with no
-`password=` line or an empty one) and Setup > WiFi shows `Connecting`, the IP address, or
+`password=` line or an empty one) and Setup > Network > WiFi shows `Connecting`, the IP address, or
 `Failed (reason)`; it retries on its own. The SSID is up to 32 bytes, the password 8 to 63.
 A value is everything after the first `=`, with spaces at both ends trimmed, so a password
 can hold `=` but cannot start or end with a space. The Network row changes only the
@@ -72,7 +72,7 @@ the card (a save interrupted by a power cut), a save from the menu fails rather 
 its lines: fix the file on a PC. The password is never printed on the serial port or shown
 on the screen (except as you type it on the WiFi screen).
 
-`debug=on|off` (default off) turns on the HTTP debug API; Setup > Debug Server sets it. It
+`debug=on|off` (default off) turns on the HTTP debug API; Setup > Network > Debug Server sets it. It
 needs `network=on` and a WiFi connection. See [docs/debug-api.md](docs/debug-api.md): with it
 you can read and write registers and memory, press keys, mount disks, take screenshots and
 trace the DriveWire port from a PC, with curl or an MCP bridge.
@@ -130,13 +130,13 @@ has a `DriveWire` line: `Off`, `No host`, `Bad network.cfg`, `Waiting for WiFi`,
 `Connecting host:port`, `Connected host:port`, or `Failed (errno)` (`Failed (DNS)` when the
 name does not resolve), with retries after 1, 2, 4, 8, 16, then every 30 s.
 
-**Setup > DriveWire** (F3 menu) edits these keys: a panel with the link, the bytes to and
+**Setup > Network > DriveWire** (F3 menu) edits these keys: a panel with the link, the bytes to and
 from the server and `Restart to apply` when the file differs from what this boot runs, then
 the rows **DriveWire** (On / Off), **Server** (the host, or `none`), **Port** and **Restart
 now** (asks Yes / No, then restarts the board). Each change is saved to `network.cfg` at once
 (the toggle at once, host and port on Enter), every other line kept; a bad host or port gives
 the reason on the status line and saves nothing. The new values apply after the restart.
-`dw_rom=` stays file-only. The Setup row shows `On`, `Off`, `On (no host)` or
+`dw_rom=` stays file-only. The DriveWire row shows `On`, `Off`, `On (no host)` or
 `On (Network Off)`.
 
 **pyDriveWire over WiFi needs `dw server timeout 5`**: with a shorter timeout it drops the
@@ -149,7 +149,7 @@ whole card, so images can sit in any folder.
 
 | Key | |
 |---|---|
-| F3 | Menu (the supervisor): disks, machine (RAM size, CPU, monitor, artifact colours), setup (joystick side, keyboard mode and language, the Key Mapper, perf overlay), reset, about |
+| F3 | Menu (the supervisor): disks, machine (RAM size, CPU, monitor, artifact colours), setup (joystick side, perf overlay, and the Keyboard and Network menus), reset, about |
 | F11 | Performance overlay |
 | F12 | Reset (soft) |
 | Ctrl+F12 | Hard reset (power cycle) |
@@ -161,20 +161,33 @@ change a value; Enter opens or applies; Esc goes back one level (on the tiles it
 F3 closes from anywhere. Disks lists drives 0 and 1 and hard disks 0 and 1 (Enter opens the
 file list, `.dsk` or `.vhd`, with PgUp/PgDn/Home/End), Eject and New blank disk. Memory and
 CPU open a picker with the current choice marked; picking the other asks No/Yes and on Yes
-hard-resets the CoCo with it. Setup > Key Mapper shows the CoCo 3 keyboard: Enter on a key binds a PC key to it (Delete clears, Esc cancels), T tests what keys type, C clears all; bindings are saved on the card. Setup > Keyboard Language picks the PC keyboard's layout
-(Symbol mode; Positional mode always uses US positions). The language and the bindings are
-kept in `/coco/keyboard.cfg` on the card. Setup > Network (Off/On) is kept in
-`/coco/network.cfg` and picks the memory layout at the next boot (`On (restart)` means saved,
-not yet in use; restart the board to apply it). With Network On the WiFi row under it shows
-the station's state (`Off`, `No SSID`, `Connecting`, the IP, `Failed (201)` with the reason
-code, `Failed (retry)`, `Disconnected`, or `Not started` if WiFi could not be brought up).
-Enter on it opens the WiFi screen: a status panel (state, SSID, IP, DriveWire) and Config WiFi (scan, pick
-a network, type its password; `Other network...` asks for the name first; R rescans), Connect
-(the saved network), Stop / Disconnect (until Connect or the next boot) and Forget Credentials
-(asks first). A picked network is saved to `network.cfg`; if that fails it is joined anyway
-for this boot and the panel says `Not saved: <reason>`. With Network Off the screen only says
-`Set Network On and restart`. Typing uses the keyboard language. Reset asks Soft reset,
-Hard reset or Cancel. Mounts and the other settings are not saved across power cycles.
+hard-resets the CoCo with it. Machine's COMPOSITE-RGB Artifact row picks the artifact colours
+(Off, A, B); changing Monitor sets it to what that monitor shows.
+
+Setup has four rows: Joystick, Keyboard, Perf overlay and Network. Keyboard and Network open
+menus of their own (Esc comes back to their row); Setup's row shows a summary of each
+(`Symbol, English (US)`; `On`, `Off`, or `On` and the IP when connected).
+
+- **Setup > Keyboard**: Keyboard Mode (Symbol or Positional), Keyboard Language and Key
+  Mapper. Key Mapper shows the CoCo 3 keyboard: Enter on a key binds a PC key to it (Delete
+  clears, Esc cancels), T tests what keys type, C clears all; bindings are saved on the card.
+  Keyboard Language picks the PC keyboard's layout (Symbol mode; Positional mode always uses
+  US positions). The language and the bindings are kept in `/coco/keyboard.cfg` on the card.
+- **Setup > Network**: Network (Off/On), WiFi, DriveWire and Debug Server. Network is kept in
+  `/coco/network.cfg` and picks the memory layout at the next boot (`On (restart)` means
+  saved, not yet in use; restart the board to apply it). With Network On the WiFi row shows
+  the station's state (`Off`, `No SSID`, `Connecting`, the IP, `Failed (201)` with the reason
+  code, `Failed (retry)`, `Disconnected`, or `Not started` if WiFi could not be brought up).
+  Enter on it opens the WiFi screen: a status panel (state, SSID, IP, DriveWire) and Config
+  WiFi (scan, pick a network, type its password; `Other network...` asks for the name first;
+  R rescans), Connect (the saved network), Stop / Disconnect (until Connect or the next boot)
+  and Forget Credentials (asks first). A picked network is saved to `network.cfg`; if that
+  fails it is joined anyway for this boot and the panel says `Not saved: <reason>`. With
+  Network Off the screen only says `Set Network On and restart`. Typing uses the keyboard
+  language. DriveWire opens the DriveWire screen (above), and Debug Server turns the debug
+  API on or off.
+
+Reset asks Soft reset, Hard reset or Cancel. Mounts and the other settings are not saved across power cycles.
 
 ## Building
 

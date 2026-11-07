@@ -295,6 +295,7 @@ enum RowIcon : uint8_t {
     ROW_ICON_MACHINE, ROW_ICON_KEYBOARD, ROW_ICON_JOYSTICK, ROW_ICON_WIFI, ROW_ICON_CHIP, ROW_ICON_PAGE,
     ROW_ICON_SD, ROW_ICON_CHECK, ROW_ICON_CROSS, ROW_ICON_FOLDER, ROW_ICON_HARDDISK, ROW_ICON_LANGUAGE,
     ROW_ICON_KEYCAP, ROW_ICON_STOP,
+    ROW_ICON_SPEEDO,    // ours, not the source's: Perf overlay (Task 47)
 };
 
 // 32x12 row icons on a 16x12 unit grid (inclusive corners, 2-pixel units).
@@ -390,6 +391,29 @@ void draw_row_icon(C& tft, int icon, int x, int y, uint16_t bg, uint16_t fg)
         row_icon_box(tft, x, y, 8, 3, 10, 4, SVW_WHITE);
         row_icon_box(tft, x, y, 13, 9, 14, 10, SVW_GREEN);
         break;
+
+    case ROW_ICON_SPEEDO: {     // speedometer: grey rim, white dial, ticks, red needle, hub
+        // Half-widths of the rim and of the dial, per pixel row from the top: a half circle on
+        // the screen's 2:1 pixels, with its centre on row 10 and a base on row 11.
+        static const uint8_t kRim[11] = {5, 8, 10, 11, 12, 13, 14, 14, 15, 15, 15};
+        static const uint8_t kDial[11] = {0, 4, 7, 9, 10, 11, 12, 12, 13, 13, 13};
+        const int cx = x + 16;
+        for (int r = 0; r < 11; r++) {
+            tft.fillRect(cx - kRim[r], y + r, 2 * kRim[r], 1, SVW_DKGRAY);
+            if (kDial[r]) tft.fillRect(cx - kDial[r], y + r, 2 * kDial[r], 1, SVW_WHITE);
+        }
+        tft.fillRect(cx - 15, y + 11, 30, 1, SVW_DKGRAY);
+        // Ticks at the left, upper left, top, upper right and right.
+        tft.fillRect(cx - 12, y + 9, 2, 1, SVW_DKGRAY);
+        tft.fillRect(cx - 9, y + 4, 2, 1, SVW_DKGRAY);
+        tft.fillRect(cx - 1, y + 2, 2, 1, SVW_DKGRAY);
+        tft.fillRect(cx + 7, y + 4, 2, 1, SVW_DKGRAY);
+        tft.fillRect(cx + 10, y + 9, 2, 1, SVW_DKGRAY);
+        // The needle, two pixels thick, towards the fast end; the hub over its root.
+        for (int t = 0; t < 2; t++) tft.drawLine(cx - 1 + t, y + 10, cx + 7 + t, y + 3, SVW_RED);
+        tft.fillRect(cx - 2, y + 9, 4, 2, SVW_DKGRAY);
+        break;
+    }
 
     case ROW_ICON_FOLDER:       // folder: tab and body
         row_icon_box(tft, x, y, 1, 1, 6, 2, SVW_ORANGE);

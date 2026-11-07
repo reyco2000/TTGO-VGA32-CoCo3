@@ -222,7 +222,7 @@ enum class MenuKey : uint8_t { None, Up, Down, PageUp, PageDown, Home, End, Left
 // wifiScanResult or wifiScanFailed), WifiScanCancel, WifiCloseNets (free the list: back on
 // the actions), WifiConnectNew (free the list, takePick, save and connect), WifiConnectSaved
 // (network.cfg's), WifiDisconnect, WifiForget (Yes in its popup) and DebugToggle (the Debug
-// Server row in Setup: Enter, Left or Right).
+// Server row in Setup > Network: Enter, Left or Right).
 // The DriveWire screen's: DwToggle (the DriveWire row) and DwSave (a host or port entered):
 // save dwPending() to network.cfg, then dwSaveResult; DwRestart (Yes in Restart now's popup).
 enum class MenuAct : uint8_t { None, Close, ListDisks, ReadFolder, CloseList, Mount, Eject, NewBlank, Joystick, Keyboard, Monitor,
@@ -243,7 +243,8 @@ struct MenuSettings {
 
 // The screens, as the supervisor of TTGO-VGA32-COCO has them: a grid of tiles, icon
 // lists in the wide green frame, the file list, About; and popups over a screen.
-enum class MenuScreen : uint8_t { Main, Disks, Browser, Machine, Setup, About, KeyMapper, Wifi, DriveWire };
+// Keyboard and Network (Task 47) are list screens under Setup, as Disks is under Main.
+enum class MenuScreen : uint8_t { Main, Disks, Browser, Machine, Setup, About, KeyMapper, Wifi, DriveWire, Keyboard, Network };
 // The WiFi screen (sv_wifi.cpp): the actions under the status panel, the scan, the network
 // list, and the name and password entry over that list.
 enum class WifiView : uint8_t { Main, Scanning, Nets, Ssid, Password };
@@ -263,13 +264,17 @@ enum class MenuPopup : uint8_t { None, Memory, Cpu, Reset };
 enum class MenuTile : uint8_t { Disks, Machine, Setup, Reset, About, Resume, Count };
 enum class DisksRow : uint8_t { Drive0, Drive1, Hard0, Hard1, Eject, NewBlank, Count };
 enum class MachineRow : uint8_t { Memory, Cpu, Monitor, Artifact, Count };
-// Wifi shows the station's state (wifi_logic.h); Enter opens the WiFi screen.
-// DriveWire shows network.cfg's drivewire= (On, Off, On (no host), On (Network Off)); Enter
-// opens the DriveWire screen.
-// Debug is the Debug Server row (On / Off, saved as debug= in network.cfg). The Setup list has
-// more rows than the window shows, so it scrolls (setupTop_); the other lists must fit.
-enum class SetupRow : uint8_t { Joystick, KeyboardMode, Language, KeyMapper, Perf, Network, DriveWire, Wifi, Debug, Count };
-static_assert(int(SetupRow::Count) <= 16, "dirtyRows_ is 16 bits");
+// Setup's Keyboard and Network rows open those screens, and show a summary of them.
+enum class SetupRow : uint8_t { Joystick, Keyboard, Perf, Network, Count };
+enum class KeyboardRow : uint8_t { Mode, Language, KeyMapper, Count };
+// Network is the setting saved for the next boot. Wifi shows the station's state
+// (wifi_logic.h); Enter opens the WiFi screen. DriveWire shows network.cfg's drivewire= (On,
+// Off, On (no host), On (Network Off)); Enter opens the DriveWire screen. Debug is the Debug
+// Server row (On / Off, saved as debug= in network.cfg).
+enum class NetworkRow : uint8_t { Network, Wifi, DriveWire, Debug, Count };
+// A list longer than the window scrolls (rowsTop_); none is now, but Disks and Machine must fit.
+static_assert(int(SetupRow::Count) <= 16 && int(KeyboardRow::Count) <= 16 && int(NetworkRow::Count) <= 16 &&
+              int(DisksRow::Count) <= 16 && int(MachineRow::Count) <= 16, "dirtyRows_ is 16 bits");
 static_assert(int(DisksRow::Count) <= menudraw::SVW_LIST_ROWS && int(MachineRow::Count) <= menudraw::SVW_LIST_ROWS,
               "the Disks and Machine lists must fit");
 
@@ -385,12 +390,13 @@ public:
     void setLanguage(uint8_t lang)
     {
         settings_.lang = lang < uint8_t(emu::KbdLang::Count) ? lang : 0;
-        markRow(MenuScreen::Setup, int(SetupRow::Language));
+        markRow(MenuScreen::Keyboard, int(KeyboardRow::Language));
+        markRow(MenuScreen::Setup, int(SetupRow::Keyboard));
     }
     void setMappedCount(int n)
     {
         mapped_ = n < 0 ? 0 : n;
-        markRow(MenuScreen::Setup, int(SetupRow::KeyMapper));
+        markRow(MenuScreen::Keyboard, int(KeyboardRow::KeyMapper));
     }
     // The bindings the Key Mapper shows and changes (inputRemap() on the board), and the
     // name of a virtual key for the info lines (FabGL's, so the platform gives it).
@@ -440,8 +446,7 @@ public:
     {
         settings_.network = saved;
         netRunning_ = running;
-        markRow(MenuScreen::Setup, int(SetupRow::Network));
-        markRow(MenuScreen::Setup, int(SetupRow::DriveWire));
+        markNetworkRows();
     }
     // After MenuAct::Network: whether the caller saved the new value. If not, the row goes
     // back to the value still on the card (the one before the toggle) and the status says so.
@@ -449,8 +454,7 @@ public:
     {
         if (ok) return;
         settings_.network = !settings_.network;
-        markRow(MenuScreen::Setup, int(SetupRow::Network));
-        markRow(MenuScreen::Setup, int(SetupRow::DriveWire));
+        markNetworkRows();
         setStatus("Cannot save network setting");
     }
 
@@ -460,9 +464,11 @@ public:
     bool setWifi(const char* text)
     {
         if (strncmp(wifi_, text, sizeof wifi_ - 1) == 0) return false;
+        const bool wasIp = wifiIsIp();
         strncpy(wifi_, text, sizeof wifi_ - 1);
         wifi_[sizeof wifi_ - 1] = 0;
-        markRow(MenuScreen::Setup, int(SetupRow::Wifi));
+        markRow(MenuScreen::Network, int(NetworkRow::Wifi));
+        if (wasIp || wifiIsIp()) markRow(MenuScreen::Setup, int(SetupRow::Network));    // its summary
         return true;
     }
 
@@ -473,10 +479,10 @@ public:
         if (strncmp(debugText_, text, sizeof debugText_ - 1) == 0) return false;
         strncpy(debugText_, text, sizeof debugText_ - 1);
         debugText_[sizeof debugText_ - 1] = 0;
-        markRow(MenuScreen::Setup, int(SetupRow::Debug));
+        markRow(MenuScreen::Network, int(NetworkRow::Debug));
         return true;
     }
-    int setupTop() const { return setupTop_; }
+    int rowsTop() const { return rowsTop_; }       // the list window's first row
 
     // --- the WiFi screen (sv_wifi.cpp) ---------------------------------------------
     // Name and password entry: every key but F3 comes through textKey, repeats too (first
@@ -605,13 +611,13 @@ public:
 
     // --- the DriveWire screen (Task 46) -----------------------------------------------
     // What network.cfg holds now (networkDwSaved: drivewire=, a good host or "", the port, the
-    // ROM variant): the Setup row and the screen's rows show it, and the saves start from it.
+    // ROM variant): the Network screen's DriveWire row and this screen's rows show it, and the saves start from it.
     void setDwSaved(bool on, const NetDw& dw)
     {
         dwSavedOn_ = on;
         dwSaved_ = dw;
         dwSaved_.host[kDwHostMax] = 0;
-        markRow(MenuScreen::Setup, int(SetupRow::DriveWire));
+        markRow(MenuScreen::Network, int(NetworkRow::DriveWire));
         dwRowsDirty_ = dwPanelDirty_ = true;
     }
     // What this boot runs (drivewire= as the boot read it, and dwConfig()'s host and port):
@@ -698,7 +704,7 @@ public:
     MenuScreen screen() const { return screen_; }
     MenuPopup popup() const { return popup_; }
     int tile() const { return tile_; }
-    int row() const { return row_; }                 // on Disks, Machine and Setup
+    int row() const { return row_; }                 // on the list screens (Disks, Machine, Setup...)
     int popupCursor() const { return popSel_; }
     bool confirming() const { return confirming_; }  // a picker's No / Yes step
     // Top of row i of the list screen on show, centred as render_icon_list does.
@@ -760,8 +766,15 @@ private:
     {
         screen_ = s;
         if (s != MenuScreen::Main) row_ = 0;
-        setupTop_ = 0;
+        rowsTop_ = 0;
         full_ = true;
+    }
+    // Back from a screen to the list row that opened it.
+    void backTo(MenuScreen s, int row)
+    {
+        goScreen(s);
+        row_ = row;
+        keepRowShown();
     }
 
     // sv_menu_on_key: the arrows don't wrap; Esc closes.
@@ -791,16 +804,16 @@ private:
         return MenuAct::None;
     }
 
-    // The rows the window shows, and the first of them (only Setup scrolls).
+    // The rows the window shows, and the first of them (a list longer than the window
+    // scrolls; none is now).
     int visibleRows() const { return std::min(rowCount(), menudraw::SVW_LIST_ROWS); }
-    int topRow() const { return screen_ == MenuScreen::Setup ? setupTop_ : 0; }
+    int topRow() const { return rowsTop_; }
     bool rowShown(int i) const { return i >= topRow() && i < topRow() + visibleRows(); }
-    // Scroll the Setup window just far enough to show the cursor.
+    // Scroll the window just far enough to show the cursor.
     void keepRowShown()
     {
-        if (screen_ != MenuScreen::Setup) return;
-        if (row_ < setupTop_) setupTop_ = row_;
-        if (row_ >= setupTop_ + menudraw::SVW_LIST_ROWS) setupTop_ = row_ - menudraw::SVW_LIST_ROWS + 1;
+        if (row_ < rowsTop_) rowsTop_ = row_;
+        if (row_ >= rowsTop_ + menudraw::SVW_LIST_ROWS) rowsTop_ = row_ - menudraw::SVW_LIST_ROWS + 1;
     }
 
     int rowCount() const
@@ -809,12 +822,14 @@ private:
         case MenuScreen::Disks:   return int(DisksRow::Count);
         case MenuScreen::Machine: return int(MachineRow::Count);
         case MenuScreen::Setup:   return int(SetupRow::Count);
+        case MenuScreen::Keyboard: return int(KeyboardRow::Count);
+        case MenuScreen::Network: return int(NetworkRow::Count);
         default:                  return 0;
         }
     }
 
-    // Disks, Machine and Setup: Up/Down within the list (list_move_cursor), Esc back to
-    // the tile that opened it, Enter and Left/Right by row.
+    // The list screens: Up/Down within the list (list_move_cursor), Esc back to the tile
+    // or the Setup row that opened it, Enter and Left/Right by row.
     MenuAct rowsKey(MenuKey k)
     {
         switch (k) {
@@ -827,7 +842,9 @@ private:
             keepRowShown();
             return MenuAct::None;
         case MenuKey::Esc:
-            goScreen(MenuScreen::Main);
+            if (screen_ == MenuScreen::Keyboard) backTo(MenuScreen::Setup, int(SetupRow::Keyboard));
+            else if (screen_ == MenuScreen::Network) backTo(MenuScreen::Setup, int(SetupRow::Network));
+            else goScreen(MenuScreen::Main);
             return MenuAct::None;
         case MenuKey::Enter:
         case MenuKey::Left:
@@ -839,7 +856,9 @@ private:
         const bool enter = k == MenuKey::Enter, forward = k != MenuKey::Left;
         if (screen_ == MenuScreen::Disks) return disksRow(DisksRow(row_), enter, forward);
         if (screen_ == MenuScreen::Machine) return machineRow(MachineRow(row_), enter, forward);
-        return setupRow(SetupRow(row_), enter, forward);
+        if (screen_ == MenuScreen::Keyboard) return keyboardRow(KeyboardRow(row_), enter, forward);
+        if (screen_ == MenuScreen::Network) return networkRow(NetworkRow(row_), enter);
+        return setupRow(SetupRow(row_), enter);
     }
 
     MenuAct disksRow(DisksRow r, bool enter, bool forward)
@@ -898,43 +917,63 @@ private:
         }
     }
 
-    MenuAct setupRow(SetupRow r, bool enter, bool forward)
+    MenuAct setupRow(SetupRow r, bool enter)
     {
         markRow(MenuScreen::Setup, int(r));
         switch (r) {
         case SetupRow::Joystick:
             settings_.joyLeft = !settings_.joyLeft;
             return MenuAct::Joystick;
-        case SetupRow::KeyboardMode:
+        case SetupRow::Keyboard:
+            if (enter) goScreen(MenuScreen::Keyboard);
+            return MenuAct::None;
+        case SetupRow::Network:
+            if (enter) goScreen(MenuScreen::Network);
+            return MenuAct::None;
+        default:
+            settings_.perfOn = !settings_.perfOn;
+            return MenuAct::Perf;
+        }
+    }
+
+    MenuAct keyboardRow(KeyboardRow r, bool enter, bool forward)
+    {
+        markRow(MenuScreen::Keyboard, int(r));
+        switch (r) {
+        case KeyboardRow::Mode:
             settings_.positional = !settings_.positional;
             return MenuAct::Keyboard;
-        case SetupRow::Language: {
+        case KeyboardRow::Language: {
             const unsigned n = unsigned(emu::KbdLang::Count);
             settings_.lang = uint8_t((settings_.lang + (forward ? 1 : n - 1)) % n);
             if (settings_.positional) setStatus("Language applies to Symbol mode");
             return MenuAct::Language;
         }
-        case SetupRow::KeyMapper:
+        default:
             if (enter) openKeymap();
             return MenuAct::None;
-        case SetupRow::Network:
+        }
+    }
+
+    MenuAct networkRow(NetworkRow r, bool enter)
+    {
+        markRow(MenuScreen::Network, int(r));
+        switch (r) {
+        case NetworkRow::Network:
             // Saved for the next boot: the memory layout is fixed at boot. The caller saves it,
             // and on a failure puts back the saved value and says so.
             settings_.network = !settings_.network;
-            markRow(MenuScreen::Setup, int(SetupRow::DriveWire));      // On (Network Off)
+            markRow(MenuScreen::Network, int(NetworkRow::DriveWire));      // On (Network Off)
             if (settings_.network != netRunning_) setStatus("Applies after restart");
             return MenuAct::Network;
-        case SetupRow::DriveWire:
-            if (enter) openDw();
-            return MenuAct::None;
-        case SetupRow::Wifi:
+        case NetworkRow::Wifi:
             if (enter) openWifi();
             return MenuAct::None;
-        case SetupRow::Debug:
-            return MenuAct::DebugToggle;
+        case NetworkRow::DriveWire:
+            if (enter) openDw();
+            return MenuAct::None;
         default:
-            settings_.perfOn = !settings_.perfOn;
-            return MenuAct::Perf;
+            return MenuAct::DebugToggle;
         }
     }
 
@@ -1059,6 +1098,16 @@ private:
     {
         if (screen_ == s && rowShown(r)) dirtyRows_ |= uint16_t(1u << r);
     }
+    // The rows that show the Network setting: its own, DriveWire's (On (Network Off)) and
+    // Setup's summary.
+    void markNetworkRows()
+    {
+        markRow(MenuScreen::Network, int(NetworkRow::Network));
+        markRow(MenuScreen::Network, int(NetworkRow::DriveWire));
+        markRow(MenuScreen::Setup, int(SetupRow::Network));
+    }
+    // The WiFi text is the IP only when connected (WifiLink::text).
+    bool wifiIsIp() const { return wifi_[0] >= '0' && wifi_[0] <= '9'; }
 
     // The two strings in one line of the status's width.
     static void join(char* out, const char* a, const char* b)
@@ -1092,7 +1141,7 @@ private:
         kmCapDrawn_ = false;
     }
 
-    // sv_keymap_open: on the first remappable key. The Setup row stays where it was.
+    // sv_keymap_open: on the first remappable key. The Keyboard row stays where it was.
     void openKeymap()
     {
         kmSel_ = 0;
@@ -1110,8 +1159,7 @@ private:
 
     void keymapBack()
     {
-        goScreen(MenuScreen::Setup);
-        row_ = int(SetupRow::KeyMapper);
+        backTo(MenuScreen::Keyboard, int(KeyboardRow::KeyMapper));
     }
 
     void openKmPopup(KmPopup kind, int sel)
@@ -1422,9 +1470,7 @@ private:
     }
     void wifiBack()
     {
-        goScreen(MenuScreen::Setup);
-        row_ = int(SetupRow::Wifi);
-        keepRowShown();
+        backTo(MenuScreen::Network, int(NetworkRow::Wifi));
     }
     void beginText(WifiView v)
     {
@@ -1794,6 +1840,7 @@ private:
 
     // --- the DriveWire screen (Task 46) -----------------------------------------------
 
+    const char* keyModeName() const { return settings_.positional ? "Positional" : "Symbol"; }
     const char* dwSetupText() const
     {
         if (!dwSavedOn_) return "Off";
@@ -1817,9 +1864,7 @@ private:
     }
     void dwBack()
     {
-        goScreen(MenuScreen::Setup);
-        row_ = int(SetupRow::DriveWire);
-        keepRowShown();
+        backTo(MenuScreen::Network, int(NetworkRow::DriveWire));
     }
     void dwBeginEdit(DwEdit e)
     {
@@ -2117,10 +2162,14 @@ private:
             return;
         }
         default: {
-            static const char* const kTitle[3] = {"Disk Manager", "Machine", "Settings"};
-            sv_render_wide_frame(c, kTitle[screen_ == MenuScreen::Disks ? 0 : screen_ == MenuScreen::Machine ? 1 : 2], kListHint);
+            const char* title = screen_ == MenuScreen::Disks      ? "Disk Manager"
+                                : screen_ == MenuScreen::Machine  ? "Machine"
+                                : screen_ == MenuScreen::Keyboard ? "Keyboard"
+                                : screen_ == MenuScreen::Network  ? "Network"
+                                                                  : "Settings";
+            sv_render_wide_frame(c, title, kListHint);
             for (int i = topRow(); i < topRow() + visibleRows(); i++) paintRow(c, i, i == row_);
-            drawnSetupTop_ = setupTop_;
+            drawnRowsTop_ = rowsTop_;
             draw_status(c, statusText());
             return;
         }
@@ -2157,9 +2206,9 @@ private:
         default: {
             uint16_t rows = dirtyRows_;
             if (drawnCursor_ != cursor) rows |= uint16_t((1u << drawnCursor_) | (1u << cursor));
-            if (screen_ == MenuScreen::Setup && drawnSetupTop_ != setupTop_) {
+            if (drawnRowsTop_ != rowsTop_) {
                 rows = 0xFFFF;                  // a scroll: the whole list
-                drawnSetupTop_ = setupTop_;
+                drawnRowsTop_ = rowsTop_;
             }
             for (int i = topRow(); i < topRow() + visibleRows(); i++)
                 if (rows & (1u << i)) paintRow(c, i, i == cursor);
@@ -2183,7 +2232,7 @@ private:
         menudraw::draw_tile(c, i, kLabel[i], i, selected);  // the icons are in tile order
     }
 
-    // One row of Disks, Machine or Setup: its label, value and icon.
+    // One row of a list screen: its label, value and icon.
     template<class C>
     void paintRow(C& c, int i, bool hl) const
     {
@@ -2213,7 +2262,7 @@ private:
                 break;
             }
         } else if (screen_ == MenuScreen::Machine) {
-            static const char* const kLabel[] = {"Memory", "CPU", "Monitor", "Artifact"};
+            static const char* const kLabel[] = {"Memory", "CPU", "Monitor", "COMPOSITE-RGB Artifact"};
             static const uint8_t kIcon[] = {ROW_ICON_PAGE, ROW_ICON_CHIP, ROW_ICON_MACHINE, ROW_ICON_CHECK};
             label = kLabel[i];
             icon = kIcon[i];
@@ -2223,33 +2272,60 @@ private:
             case MachineRow::Monitor: value = settings_.composite ? "Composite" : "RGB"; break;
             default:                  value = kArtifact[settings_.artifact % 3]; break;
             }
+        } else if (screen_ == MenuScreen::Keyboard) {
+            static const char* const kLabel[] = {"Keyboard Mode", "Keyboard Language", "Key Mapper"};
+            static const uint8_t kIcon[] = {ROW_ICON_KEYBOARD, ROW_ICON_LANGUAGE, ROW_ICON_KEYCAP};
+            static_assert(sizeof kLabel / sizeof kLabel[0] == size_t(KeyboardRow::Count), "a label a row");
+            static_assert(sizeof kIcon == size_t(KeyboardRow::Count), "an icon a row");
+            label = kLabel[i];
+            icon = kIcon[i];
+            switch (KeyboardRow(i)) {
+            case KeyboardRow::Mode:     value = keyModeName(); break;
+            case KeyboardRow::Language: value = emu::kbdLangName(emu::KbdLang(settings_.lang)); break;
+            default:
+                if (const int n = mappedNow()) snprintf(buf, sizeof buf, "%d mapped", n);
+                else buf[0] = 0;
+                value = buf;
+                break;
+            }
+        } else if (screen_ == MenuScreen::Network) {
+            static const char* const kLabel[] = {"Network", "WiFi", "DriveWire", "Debug Server"};
+            static const uint8_t kIcon[] = {ROW_ICON_WIFI, ROW_ICON_WIFI, ROW_ICON_HARDDISK, ROW_ICON_CHECK};
+            static_assert(sizeof kLabel / sizeof kLabel[0] == size_t(NetworkRow::Count), "a label a row");
+            static_assert(sizeof kIcon == size_t(NetworkRow::Count), "an icon a row");
+            label = kLabel[i];
+            icon = kIcon[i];
+            switch (NetworkRow(i)) {
+            case NetworkRow::Network:
+                // "(restart)": saved for the next boot, not what this boot has.
+                snprintf(buf, sizeof buf, "%s%s", settings_.network ? "On" : "Off",
+                         settings_.network != netRunning_ ? " (restart)" : "");
+                value = buf;
+                break;
+            case NetworkRow::Wifi:      value = wifi_; break;
+            case NetworkRow::DriveWire: value = dwSetupText(); break;
+            default:                    value = debugText_[0] ? debugText_ : "Off"; break;
+            }
         } else {
-            static const char* const kLabel[] = {"Joystick", "Keyboard Mode", "Keyboard Language", "Key Mapper",
-                                                 "Perf overlay", "Network", "DriveWire", "WiFi", "Debug Server"};
-            static const uint8_t kIcon[] = {ROW_ICON_JOYSTICK, ROW_ICON_KEYBOARD, ROW_ICON_LANGUAGE, ROW_ICON_KEYCAP,
-                                            ROW_ICON_WIFI, ROW_ICON_WIFI, ROW_ICON_HARDDISK, ROW_ICON_WIFI, ROW_ICON_CHECK};
+            static const char* const kLabel[] = {"Joystick", "Keyboard", "Perf overlay", "Network"};
+            static const uint8_t kIcon[] = {ROW_ICON_JOYSTICK, ROW_ICON_KEYBOARD, ROW_ICON_SPEEDO, ROW_ICON_WIFI};
             static_assert(sizeof kLabel / sizeof kLabel[0] == size_t(SetupRow::Count), "a label a row");
             static_assert(sizeof kIcon == size_t(SetupRow::Count), "an icon a row");
             label = kLabel[i];
             icon = kIcon[i];
             switch (SetupRow(i)) {
             case SetupRow::Joystick: value = settings_.joyLeft ? "Left" : "Right"; break;
-            case SetupRow::KeyboardMode: value = settings_.positional ? "Positional" : "Symbol"; break;
-            case SetupRow::Language: value = emu::kbdLangName(emu::KbdLang(settings_.lang)); break;
-            case SetupRow::KeyMapper:
-                if (const int n = mappedNow()) snprintf(buf, sizeof buf, "%d mapped", n);
-                else buf[0] = 0;
+            case SetupRow::Keyboard:
+                // A summary of the Keyboard screen: "Symbol, English (US)".
+                snprintf(buf, sizeof buf, "%s, %s", keyModeName(), emu::kbdLangName(emu::KbdLang(settings_.lang)));
                 value = buf;
                 break;
             case SetupRow::Network:
-                // "(restart)": saved for the next boot, not what this boot has.
-                snprintf(buf, sizeof buf, "%s%s", settings_.network ? "On" : "Off",
-                         settings_.network != netRunning_ ? " (restart)" : "");
+                // The saved setting, and the IP when connected: "On 192.168.8.190".
+                snprintf(buf, sizeof buf, "%s%s%.15s", settings_.network ? "On" : "Off", wifiIsIp() ? " " : "",
+                         wifiIsIp() ? wifi_ : "");
                 value = buf;
                 break;
-            case SetupRow::DriveWire: value = dwSetupText(); break;
-            case SetupRow::Wifi:     value = wifi_; break;
-            case SetupRow::Debug:    value = debugText_[0] ? debugText_ : "Off"; break;
             default:                 value = settings_.perfOn ? "On" : "Off"; break;
             }
         }
@@ -2408,7 +2484,7 @@ private:
     bool netRunning_ = false;              // the memory layout of this boot: network on
     char wifi_[kMenuNameCols + 1] = "Off"; // the WiFi row's value
     char debugText_[24] = {};              // the Debug Server row's value
-    int setupTop_ = 0, drawnSetupTop_ = 0; // the Setup window's first row, and as painted
+    int rowsTop_ = 0, drawnRowsTop_ = 0;   // the list window's first row, and as painted
     // The WiFi screen: where the user is, the scan's list (the caller's block), the entry.
     WifiView wfView_ = WifiView::Main;
     int wfRow_ = 0, wfPopSel_ = 0;

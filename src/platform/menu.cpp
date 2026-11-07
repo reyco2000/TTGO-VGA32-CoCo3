@@ -251,7 +251,7 @@ void newBlank(int drive)
 
 // --- the WiFi screen ---------------------------------------------------------------
 
-// The panel and the Setup row's value, as the station has them now. True if either changed.
+// The panel and the WiFi row's value (Setup > Network), as the station has them now. True if either changed.
 bool pollWifiState()
 {
     char wifi[kMenuNameCols + 1];
