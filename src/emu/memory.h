@@ -17,11 +17,24 @@ struct MapState {
     uint8_t ff9b;        // bits 5-4 are block bits 9-8 (MAME), past what 2 MB keeps
 };
 
+// The three buffers Memory needs besides the RAM blocks: the write sink for ROM pages, the
+// 32K internal ROM and the 16K cartridge. 56 KB, so the platform keeps them off the static
+// segment (the ESP32 allocates one in internal RAM, ram_alloc.cpp) and hands them over with
+// Memory::attachRomBuffers(). Host tests declare one and attach it in setUp().
+struct RomBuffers {
+    uint8_t scratch[0x2000];
+    uint8_t rom[0x8000];
+    uint8_t cart[0x4000];
+};
+
 // RAM is 512K (64 blocks) or 2 MB (256), as MAME's coco3 RAM option. Every address is
 // taken mod the RAM size, as MAME memory_pointer(): a block number is masked with
 // blockMask(), so 512K folds blocks 0x40-0xFF onto 0x00-0x3F.
 class Memory {
 public:
+    // Before loadRoms() and remap(); both assert that it was done. Clears scratch.
+    // The buffer has to outlive the Memory.
+    void attachRomBuffers(RomBuffers* b);
     void attachBlock(int block, uint8_t* p);     // block 0 .. kMaxBlockCount-1
     // 64 or 256. The blocks have to be attached already; remap() after this. Not
     // synchronised with the video core, which may see one line with either mask:
@@ -47,9 +60,10 @@ private:
     uint8_t*       wr_[8] = {};
     uint8_t*       blocks_[kMaxBlockCount] = {};
     uint32_t       mask_ = kBlockCount - 1;
-    uint8_t        scratch_[0x2000] = {};
-    uint8_t        rom_[0x8000] = {};
-    uint8_t        cart_[0x4000] = {};
+    // Point into the RomBuffers; null until attachRomBuffers().
+    uint8_t*       scratch_ = nullptr;
+    uint8_t*       rom_ = nullptr;
+    uint8_t*       cart_ = nullptr;
 };
 
 } // namespace emu

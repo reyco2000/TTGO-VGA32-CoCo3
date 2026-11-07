@@ -5,16 +5,24 @@
 //
 // The callback is an ESP_INTR_FLAG_IRAM level 1 interrupt on core 0, the core
 // being set by CONFIG_ESP32_WIFI_TASK_PINNED_TO_CORE_1 in platformio.ini. It reads
-// video RAM, most of it in PSRAM, so it would fault if it ran while the flash cache
-// is off: nothing may write the on-board flash once VGA is up (NVS, SPIFFS, OTA).
+// video RAM, most of it in PSRAM, which is reached through the flash cache. While a
+// flash write or erase has the cache off (WiFi's first-use PHY calibration and NVS
+// init, on a board's first connect: the Task 43b boot loop), only IRAM interrupts run,
+// and a PSRAM or flash access from one panics ("Cache disabled but cached memory region
+// accessed"). So the callback first asks spi_flash_cache_enabled() (IRAM): with the
+// cache off it fills its two line buffers with black from internal RAM and returns,
+// touching nothing in PSRAM or flash. A flash write costs blank lines, never a crash.
 // SD writes go through another SPI bus and leave the cache on.
 #include <Arduino.h>
 #include <atomic>
 #include <cstring>
+#include "esp_heap_caps.h"
+#include "esp_spi_flash.h"
 #include "fabgl.h"
 #include "emu/font_gime.h"
 #include "emu/palette.h"
 #include "emu/render.h"
+#include "platform/menu_canvas.h"
 #include "platform/platform.h"
 #ifdef VGA_STATS
 #include "soc/i2s_struct.h"
@@ -29,19 +37,50 @@ constexpr int kScanlinesPerCallback = 4;
 constexpr uint8_t kOverlayFg = 0x3F, kOverlayBg = 0x01;     // RRGGBB: white on dark blue
 
 fabgl::VGADirectController* s_vga;
+// FabGL's interrupt reads this object (its callback, line buffers) with the cache maybe
+// off: new puts anything this small in internal RAM (CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL).
+static_assert(sizeof(fabgl::VGADirectController) < CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL,
+              "the VGA controller must come from internal RAM");
 
 // All of these are in internal RAM, zero-initialised .bss.
 uint8_t s_raw[64];          // device pixel of each RRGGBB colour
 uint8_t s_lut64[64];        // from the last buildLut
 alignas(4) uint8_t s_out640[kWidth];     // renderLine writes it a word at a time
+RenderScratch s_scratch;                // the interrupt's; a screenshot has its own (s_shot)
 uint8_t s_font[sizeof font_gime];   // the flash copy isn't for the interrupt
 uint32_t s_overlayFg, s_overlayBg;      // the pixel in all 4 bytes of a word
+uint32_t s_blackWord;                   // black in all 4 bytes: the lines drawn with the cache off
 uint32_t s_overlayMask[4];              // from 2 font bits, leftmost highest: their 2 pixels each
 
 std::atomic<const uint8_t*> s_overlay{nullptr};
-// Set before s_overlay is: every cell is non-zero, so the overlay covers its lines and
-// the picture under them need not be rendered.
-std::atomic<bool> s_overlayOpaque{false};
+// The pixel overlay (the F3 menu): kWidth * kVisibleRows pixels of 4 bits, menu palette
+// indices, in PSRAM, laid out as menu_canvas.h says. When set it is the whole picture.
+// Half the bytes of one device pixel each: PSRAM reads (cache misses, the buffer being
+// bigger than the cache) were most of the copy's cost.
+constexpr int kVisibleRows = kHeight / 2;
+constexpr int kPixelRowBytes = menuRowBytes(kWidth);
+static_assert(kVgaPixelWidth == kWidth && kVgaPixelHeight == kVisibleRows, "pixel overlay size");
+static_assert(kVgaPixelRowBytes == kPixelRowBytes && kWidth % 8 == 0, "pixel overlay layout");
+std::atomic<const uint8_t*> s_pixelOverlay{nullptr};
+uint8_t* s_pixelBuffer;
+// Each byte of the overlay (two pixels) to its two device pixels in output order, from
+// vgaBegin. Internal RAM, as s_lut64: the interrupt reads it.
+uint16_t s_menuPairLut[256];
+
+// The screenshot's (vgaRenderFrame, vgaRenderLine): a task on core 0, which the interrupt
+// preempts, so nothing renderLine writes is shared with it. Taken at the first shot, PSRAM
+// first: only a task reads it, and tasks stop while the flash cache is off. Kept when in
+// PSRAM; internal RAM, the fallback, is given back after each shot (vgaShotDone).
+struct Shot {
+    alignas(4) uint8_t line[kWidth];
+    RenderScratch scratch;
+};
+Shot* s_shot;
+bool s_shotInternal;
+// From vgaBegin: each device pixel's colour bits (vgaRawToIndex) to its RRGGBB, and whether
+// those 64 indexes are distinct (then a picture can be told apart: s_layoutOk).
+uint8_t s_indexRgb[64];
+bool s_layoutOk;
 
 #ifdef VIDEO_PER_FRAME_STATE
 LineState s_line0;          // the frame's mode and palette
@@ -49,7 +88,7 @@ LineState s_line0;          // the frame's mode and palette
 
 #ifdef VGA_STATS
 struct VgaStats {
-    uint32_t calls, sumCycles, maxCycles, late, overrun;
+    uint32_t calls, sumCycles, maxCycles, late, overrun, cacheOff;
     int core;
     // The last late one: which line, descriptors gone when the callback was entered and
     // when found late, and cycles since entry.
@@ -123,24 +162,29 @@ IRAM_ATTR void noteLine(int line, uint32_t cycles)
 // One CoCo line to the buffer its two VGA lines share.
 IRAM_ATTR void drawLine(const LineState* frame, int line, uint8_t* dest)
 {
-    // One load per line. An opaque overlay (the F3 menu: no cell is 0) writes all 640
-    // pixels of the lines it covers, so the render and its PSRAM reads are skipped.
-    const uint8_t* cells = s_overlay.load(std::memory_order_acquire);
-    const bool covered = cells && s_overlayOpaque.load(std::memory_order_relaxed) &&
-                         unsigned(line) < unsigned(kVgaOverlayRows * kVgaOverlayCellLines);
-    if (!covered) {
-#ifdef VIDEO_PER_FRAME_STATE
-        LineState ls = s_line0;
-        const LineState& own = frame[line];
-        ls.addr = own.addr;
-        ls.rowInChar = own.rowInChar;
-        ls.border = own.border;
-        ls.blink = own.blink;
-        renderLine(ls, g_machine.mem, s_out640, s_lut64);
-#else
-        renderLine(frame[line], g_machine.mem, s_out640, s_lut64);
-#endif
+    // One load per line. The pixel overlay is already in output order: each word of 8
+    // pixels goes through the pair LUT into two output words, with no render, no cells
+    // and no reads of video RAM.
+    const uint8_t* fb = s_pixelOverlay.load(std::memory_order_acquire);
+    if (fb) {
+        if (unsigned(line) >= unsigned(kVisibleRows)) return;
+        menuExpandLine(reinterpret_cast<const uint32_t*>(fb + line * kPixelRowBytes), reinterpret_cast<uint32_t*>(dest),
+                       s_menuPairLut, kWidth / 8);
+        return;
     }
+
+    const uint8_t* cells = s_overlay.load(std::memory_order_acquire);
+#ifdef VIDEO_PER_FRAME_STATE
+    LineState ls = s_line0;
+    const LineState& own = frame[line];
+    ls.addr = own.addr;
+    ls.rowInChar = own.rowInChar;
+    ls.border = own.border;
+    ls.blink = own.blink;
+    renderLine(ls, g_machine.mem, s_out640, s_lut64, s_scratch);
+#else
+    renderLine(frame[line], g_machine.mem, s_out640, s_lut64, s_scratch);
+#endif
 
     if (cells) drawOverlay(cells, line, s_out640);
 
@@ -164,6 +208,18 @@ IRAM_ATTR void drawLine(const LineState* frame, int line, uint8_t* dest)
 // and start to be lost at 29000.
 IRAM_ATTR void drawScanline(void*, uint8_t* dest, int scanLine)
 {
+    // Flash cache off (a flash write on either core): no PSRAM, no flash. Black lines from
+    // internal RAM only, the same 640 bytes each as drawLine writes.
+    if (!spi_flash_cache_enabled()) {
+        uint32_t* a = reinterpret_cast<uint32_t*>(dest);
+        uint32_t* b = reinterpret_cast<uint32_t*>(dest + 2 * kWidth);
+        const uint32_t black = s_blackWord;
+        for (int i = 0; i < kWidth / 4; i++) a[i] = b[i] = black;
+#ifdef VGA_STATS
+        s_stats.cacheOff = s_stats.cacheOff + 2;
+#endif
+        return;
+    }
 #ifdef VGA_STATS
     const uint32_t t0 = ESP.getCycleCount();
     const uint32_t eofDesc = I2S1.out_eof_des_addr;
@@ -226,8 +282,19 @@ void vgaBegin()
     // After setResolution: a raw pixel carries the sync levels of the mode.
     for (int rgb = 0; rgb < 64; rgb++)
         s_raw[rgb] = s_vga->createRawPixel(RGB222((rgb >> 4) & 3, (rgb >> 2) & 3, rgb & 3));
+    s_blackWord = s_raw[0] * 0x01010101u;
     s_overlayFg = s_raw[kOverlayFg] * 0x01010101u;
     s_overlayBg = s_raw[kOverlayBg] * 0x01010101u;
+    menuBuildPairLut(s_menuPairLut, s_raw);
+    // FabGL 1.0.9 preparePixel: R in bits 0-1, G 2-3, B 4-5, the syncs in 6-7. Taken from
+    // the pixels themselves, so another order still maps; a clash means it is not known.
+    uint64_t seen = 0;
+    for (int rgb = 0; rgb < 64; rgb++) {
+        const uint8_t i = vgaRawToIndex(s_raw[rgb]);
+        seen |= uint64_t(1) << i;
+        s_indexRgb[i] = uint8_t(rgb);
+    }
+    s_layoutOk = seen == ~uint64_t(0);
     for (unsigned v = 0; v < 4; v++) s_overlayMask[v] = ((v & 2) ? 0x0000FFFFu : 0) | ((v & 1) ? 0xFFFF0000u : 0);
     vgaSetMonitor(MonitorType::RGB);    // after renderInit, which puts the renderer's own back
     setArtifactMode(0);                 // no artifact colours on an RGB monitor: the menu's default
@@ -243,6 +310,11 @@ void vgaBegin()
         for (int x = 0; x < kWidth; x++) buf[x] = s_raw[0];
     }
 
+    // Allocated once and never freed: the interrupt may read it at any time once set.
+    // Zero is the menu palette's black.
+    s_pixelBuffer = static_cast<uint8_t*>(ps_malloc(size_t(kPixelRowBytes) * kVisibleRows));
+    if (s_pixelBuffer) memset(s_pixelBuffer, 0, size_t(kPixelRowBytes) * kVisibleRows);
+
     s_vga->run();
 
     // run() names core 0 the busy one. FabGL's quietCore() picks where its other
@@ -250,10 +322,75 @@ void vgaBegin()
     fabgl::CoreUsage::setBusiestCore(1);
 }
 
-void vgaSetOverlay(const uint8_t* rows, bool on, bool opaque)
+void vgaSetOverlay(const uint8_t* rows, bool on)
 {
-    s_overlayOpaque.store(opaque, std::memory_order_relaxed);
     s_overlay.store(on ? rows : nullptr, std::memory_order_release);
+}
+
+void vgaSetPixelOverlay(const uint8_t* fb, bool on)
+{
+    s_pixelOverlay.store(on ? fb : nullptr, std::memory_order_release);
+}
+
+uint8_t* vgaPixelBuffer()
+{
+    return s_pixelBuffer;
+}
+
+uint8_t vgaRawToIndex(uint8_t raw)
+{
+    return raw & 0x3F;
+}
+
+void vgaPngPalette(uint8_t rgb[64][3])
+{
+    for (int i = 0; i < 64; i++) {
+        const uint8_t c = s_indexRgb[i];
+        rgb[i][0] = uint8_t(((c >> 4) & 3) * 85);
+        rgb[i][1] = uint8_t(((c >> 2) & 3) * 85);
+        rgb[i][2] = uint8_t((c & 3) * 85);
+    }
+}
+
+bool vgaRenderLine(int line, uint8_t* out640)
+{
+    if (!s_layoutOk || line < 0 || line >= kVisibleRows) return false;
+    if (!s_shot) {
+        void* p = heap_caps_calloc(1, sizeof(Shot), MALLOC_CAP_SPIRAM);
+        s_shotInternal = !p;
+        if (!p) p = heap_caps_calloc(1, sizeof(Shot), MALLOC_CAP_8BIT);
+        if (!p) return false;
+        s_shot = static_cast<Shot*>(p);
+    }
+    const LineState* frame = g_machine.video.frontLines();
+#ifdef VIDEO_PER_FRAME_STATE
+    LineState ls = frame[0];        // the frame's mode and palette, as drawScanline takes them
+    const LineState& own = frame[line];
+    ls.addr = own.addr;
+    ls.rowInChar = own.rowInChar;
+    ls.border = own.border;
+    ls.blink = own.blink;
+#else
+    const LineState& ls = frame[line];
+#endif
+    renderLine(ls, g_machine.mem, s_shot->line, s_lut64, s_shot->scratch);
+    memcpy(out640, s_shot->line, kWidth);
+    return true;
+}
+
+void vgaShotDone()
+{
+    if (!s_shot || !s_shotInternal) return;
+    heap_caps_free(s_shot);
+    s_shot = nullptr;
+    s_shotInternal = false;
+}
+
+bool vgaRenderFrame(uint8_t* out)
+{
+    for (int y = 0; y < kVisibleRows; y++)
+        if (!vgaRenderLine(y, out + size_t(y) * kWidth)) return false;
+    return true;
 }
 
 #ifdef VGA_STATS
@@ -261,17 +398,18 @@ void vgaPrintStats()
 {
     portDISABLE_INTERRUPTS();
     const uint32_t calls = s_stats.calls, sum = s_stats.sumCycles, max = s_stats.maxCycles, late = s_stats.late;
-    const uint32_t overrun = s_stats.overrun;
+    const uint32_t overrun = s_stats.overrun, cacheOff = s_stats.cacheOff;
     const int core = s_stats.core;
     s_stats.calls = 0;
     s_stats.sumCycles = 0;
     s_stats.maxCycles = 0;
     s_stats.late = 0;
     s_stats.overrun = 0;
+    s_stats.cacheOff = 0;
     portENABLE_INTERRUPTS();
-    Serial.printf("vga core=%d calls=%u avgCycles=%u maxCallback=%u late=%u overrun=%u core0Pct=%u\n", core, unsigned(calls),
-                  unsigned(calls ? sum / calls : 0), unsigned(max), unsigned(late), unsigned(overrun),
-                  unsigned(uint64_t(sum) * 100 / getCpuFrequencyMhz() / 1000000));
+    Serial.printf("vga core=%d calls=%u avgCycles=%u maxCallback=%u late=%u overrun=%u cacheOff=%u core0Pct=%u\n", core,
+                  unsigned(calls), unsigned(calls ? sum / calls : 0), unsigned(max), unsigned(late), unsigned(overrun),
+                  unsigned(cacheOff), unsigned(uint64_t(sum) * 100 / getCpuFrequencyMhz() / 1000000));
 
     // Copied with interrupts on: a sample moving meanwhile is one line's worth of noise.
     uint32_t worst[2] = {0, 0};

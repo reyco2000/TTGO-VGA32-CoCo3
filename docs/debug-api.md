@@ -1,0 +1,270 @@
+# Debug HTTP API
+
+The board can serve a small HTTP/JSON API on port 80. You can read and write the CoCo's
+registers and memory, pause it, reset it, press keys, mount disks, take a screenshot and
+read a trace of the DriveWire (Becker) port. It uses the routes and field names of
+[TTGO-VGA32-COCO](https://github.com/reyco2000/TTGO-VGA32-COCO), so its MCP bridge works
+here too. The code is `src/platform/debug_server.cpp`.
+
+There is no authentication and no TLS. Use it only on a trusted LAN.
+
+## Turning it on
+
+F3 → Setup → Network → Debug Server (the last row of the Network menu). Left/Right or Enter
+changes it. The choice is saved as `debug=on` or `debug=off` in `/coco/network.cfg`.
+
+It needs Network On and a WiFi connection. The row shows:
+
+| Row | Meaning |
+|---|---|
+| `Off` | not wanted |
+| `On (Network Off)` | saved, but Network is Off, so nothing runs |
+| `On (no WiFi)` | waiting for WiFi |
+| `On (failed)` | the server could not start (no memory) |
+| `http://<ip>` | running; use this address |
+
+The server takes one connection at a time (a new client replaces an idle one, and up to three
+more wait to be accepted). While on it costs about 8 KB of internal RAM; about 22 KB stays
+free. Off, it costs nothing.
+
+## Routes
+
+Replies are JSON. Numbers in the query or the form body can be decimal or `0x` hex. POST
+arguments can go in the query string or in a form body. In the examples, `$H` is the board:
+
+```
+H=http://192.168.8.190
+```
+
+Every error is JSON, `{"error":"..."}`, with HTTP 400 (bad argument), 404 (unknown route or
+wrong method), 500 (the board could not build the reply: "reply too big", "pixel layout not
+known", "cannot read network.cfg", "no memory for the copy"), 503 (key queue full, or "reset
+in progress": see `/api/reset`) or 504 (core 1 did not answer in 1 s, or a reset not done in
+2 s).
+
+In a `VGA_STATS` build each request also writes one line on Serial, such as
+`debug: GET /api/status 200 12 ms`.
+
+### GET /api/status
+
+Machine, CPU, pause state, firmware, heap, speed.
+
+```
+curl $H/api/status
+```
+
+Fields: `machine_type` (4), `machine` ("CoCo 3"), `cpu` ("6809"/"6309"), `coco3_ram_kb`,
+`paused`, `firmware`, `api`, TTGO's bus summary (`bus_mode` "Off"/"External", `bus_link`,
+`cart_rom`, `bus_to_coco`, `bus_from_coco`: the same values as `/api/bus`'s `mode_name`,
+`link`, `cart_rom`, `to_coco` and `from_coco`), `int_free`, `int_min`, `int_largest`, `int8_free`, `int8_min`,
+`int8_largest`, `fps`, `srv_stack_free`, `osd_state` (1 while the menu is open).
+
+### POST /api/pause, POST /api/resume
+
+```
+curl -X POST $H/api/pause
+curl -X POST $H/api/resume
+```
+
+Reply: `{"paused":true}`. Sound is muted while paused. The API's pause and the menu's pause
+are separate holds. Closing the menu does not undo an API pause, and `/api/resume` while the
+menu is open leaves the machine paused.
+
+### GET /api/registers, POST /api/registers
+
+```
+curl $H/api/registers
+curl -X POST "$H/api/registers?pc=0x2600&a=0x55"
+```
+
+Reply: `a b d x y u s pc dp cc`, `flags` (e f h i n z v c), `cpu`, `cycles`, and on a 6309
+`e f w v md native`. A POST sets any of `a b d x y u s pc dp cc` (and `e f w v md` on a
+6309; on a 6809 that is a 400). A value too big for its register is a 400 (TTGO truncates).
+
+### GET /api/mem, POST /api/mem
+
+```
+curl "$H/api/mem?addr=0xC000&len=16"
+curl "$H/api/mem?addr=0x10000&len=16&space=phys"
+curl -X POST "$H/api/mem?addr=0x2600&data=8e2600"
+```
+
+`space=cpu` (default) goes through the MMU and the I/O page; `space=phys` is the raw RAM
+(addresses up to 512 KB or 2 MB). `len` is 1 to 4096. `data` is hex, up to 4096 bytes. Reply
+to a read: `addr len space data`; to a write: `addr written`.
+
+A `space=cpu` read at `$FF00` and above has side effects, as a CPU read would.
+
+### POST /api/inject
+
+Write code and optionally set PC and resume.
+
+```
+curl -X POST "$H/api/inject?addr=0x2600&data=20FE&pc=0x2600&resume=1"
+```
+
+Reply: `addr written pc_set resumed`. `resumed` is whether the machine runs now: with the
+menu open it stays paused, and `resumed` is false.
+
+### POST /api/reset
+
+```
+curl -X POST $H/api/reset              # soft reset
+curl -X POST "$H/api/reset?hard=1"     # hard reset
+```
+
+Reply: `{"reset":true,"hard":false}`. It works while paused and is done when the reply comes.
+A hard reset clears the RAM first, paced so the picture keeps its PSRAM time, with the CPU
+held: about 0.15 s at 512 KB and 0.6 to 0.8 s at 2 MB, paused or running. The reply waits
+for that (up to 2 s, then 504), so memory, register and inject writes after it stay.
+
+While a reset is under way (asked for from the menu, say, or a 504 reply's), `POST
+/api/mem`, `POST /api/registers` and `POST /api/inject` answer 503 `{"error":"reset in
+progress"}` and change nothing. Reads still answer, with RAM part cleared.
+
+### GET /api/machine, POST /api/machine
+
+```
+curl $H/api/machine
+curl -X POST "$H/api/machine?type=4&cpu=6309&ram=2048"
+```
+
+CoCo 3 only, so `type` must be 4. `cpu` is 6809 or 6309, `ram` is 512 or 2048 (KB). A change
+does a hard reset in place, not a reboot, and the reply says `"rebooting":false`. As with
+`/api/reset?hard=1`, the reply comes once the RAM is clear.
+
+### GET /api/nvram
+
+```
+curl $H/api/nvram
+```
+
+Returns the keys of `/coco/network.cfg` as a JSON object. The password is only `"set"` or
+`""`. (TTGO dumps its NVS here.)
+
+### GET /api/screenshot.png
+
+```
+curl -o shot.png $H/api/screenshot.png
+```
+
+A 640x240, 8-bit indexed PNG, about 158 KB, about 7 s over WiFi. `?fb=1` is accepted and
+gives the same picture. The menu overlay is not captured.
+
+The CoCo is paused only while the frame is drawn (tens of ms). In 2 MB mode, when PSRAM runs
+short, it stays paused for the whole transfer, up to about 35 s. Do not use it while a game
+needs to keep running in that mode.
+
+### POST /api/key
+
+```
+curl -X POST "$H/api/key?hid=0x04"              # press A
+curl -X POST "$H/api/key?hid=0x1E&shift=1"      # shift-1
+curl -X POST "$H/api/key?toggle=1"              # F3: open or close the menu
+```
+
+`hid` is the USB HID keyboard usage (letters, digits, F1-F12, arrows, keypad, ...). The key
+goes where a PS/2 key would: the CoCo keyboard when the menu is shut, the menu when it is
+open. `shift=1` and `ctrl=1` are extras. `toggle=1` replies once the menu has opened or shut,
+with `osd_state`. Reply: `{"ok":true,"hid":4}`.
+
+- Keys sent while the API holds the pause are lost (the CoCo is not running to see them).
+- Keypad `+ - * /` (HID 0x57, 0x56, 0x55, 0x54) are the way to type those symbols.
+- The queue is 8 deep; a full queue is a 503.
+
+### GET /api/disk, POST /api/disk
+
+```
+curl $H/api/disk
+curl -X POST "$H/api/disk?op=mount&drive=0&path=/coco/disks/GAME.DSK"
+curl -X POST "$H/api/disk?op=mount&drive=hd0&path=/coco/disks/HD.VHD"
+curl -X POST "$H/api/disk?op=eject&drive=0"
+curl -X POST "$H/api/disk?op=flush"
+```
+
+Floppy drives are 0 and 1. The hard disks are `hd0` and `hd1`, which are also drives 2 and 3
+(TTGO's rule: floppy count + N). A `.DSK` sent to drive 2 mounts as `hd0`. Paths are from
+the card root, such as `/coco/disks/NAME.DSK` (a leading `/sdcard` is dropped). `flush`
+writes every drive's pending changes. Mounts are not remembered across a power cycle.
+
+GET reply: `drives` (drive, mounted, and when mounted path, bytes, read_only, dirty),
+`hd_enabled`, `hard_disks` (same, with `"hd0"`, `"hd1"`). POST reply: `ok op drive`.
+
+### GET /api/bus, POST /api/bus
+
+DriveWire settings and counters.
+
+```
+curl $H/api/bus
+curl -X POST "$H/api/bus?mode=1&host=192.168.8.137&port=65504&rom_to=0"
+curl -X POST "$H/api/bus?mode=0"
+```
+
+`mode` 0 is Off, 1 is External. `host` and `port` are optional (they keep the saved value);
+`rom_to=1` picks the 2 s timeout ROM. It writes `network.cfg`, closes DriveWire cleanly and
+reboots the board, as TTGO does. Reply: `{"rebooting":true,"mode":1}`.
+
+GET fields: `mode mode_name host port rom_timeout cart_rom link link_up` and the counters
+`to_coco from_coco connects max_reply_ms to_server from_server underruns tx_dropped resyncs
+resync_discarded`. `cart_rom` is the cartridge ROM loaded at boot, as on TTGO: the HDB-DOS
+file with DriveWire on, `disk11.rom` otherwise.
+
+### GET /api/becker
+
+The byte trace of the Becker port, for finding DriveWire problems.
+
+```
+curl $H/api/becker
+curl "$H/api/becker?clear=1"      # read, then empty the rings
+```
+
+Fields:
+
+- `link`: the DriveWire state. `trace`: whether the rings are running.
+- `counters`: the same counters as `/api/bus`.
+- `port.events`: what the CoCo did at `$FF41/$FF42`, as `[stamp, kind, byte]`. `kind` is
+  `"s"` (status read), `"r"` (data read), `"e"` (data read with nothing waiting) or `"w"`
+  (write). The byte is decimal. `stamp` = `(frame << 16) | scanline`, which wraps after
+  65536 frames (about 18 min).
+- `net.events`: what the TCP client did, as `[us, kind, len, hex]`. `us` is the time in
+  microseconds, `kind` is `"recv"`, `"send"`, `"conn"` or `"close"`, `hex` is the first 8
+  bytes. In a `close` event, `len` is the errno.
+- `port.lost`, `net.lost`: entries that fell off a ring.
+
+The rings hold 2048 port and 256 net events, in PSRAM. They run only while the server is on
+with DriveWire enabled.
+
+- The copy is taken without pausing the CoCo. Once a ring has wrapped, its oldest entries may
+  tear.
+- With `clear=1`, events pushed between the copy and the clear are dropped.
+- A recv drained after a CoCo reset shows as a recv but never reaches the CoCo.
+
+## Differences from TTGO
+
+- CoCo 3 only. `POST /api/machine` changes `cpu` and `ram` with a hard reset, not a reboot.
+- `/api/key` reaches the CoCo keyboard when the menu is shut, and the menu when it is open.
+- The core-1 routes (registers, memory, inject) answer with the menu open. TTGO gives 504.
+- A reset while paused takes effect at once, and a hard reset replies once the RAM is clear.
+- `/api/nvram` returns `network.cfg`, not NVS.
+- Disks: two floppies, `hd0`/`hd1`, mounts not remembered at boot.
+- `/api/becker` is new.
+
+## MCP bridge
+
+TTGO's `mcp-bridge/coco_mcp_bridge.py` works unchanged:
+
+```
+claude mcp add coco3-debug \
+  --env COCO_DEBUG_HOST=http://192.168.8.190 \
+  -- python /path/to/TTGO-VGA32-COCO/mcp-bridge/coco_mcp_bridge.py
+```
+
+It needs `mcp>=1.2,<2`. mcp 2.x renamed FastMCP and the bridge then fails at import.
+
+## Example: the DriveWire LOADM hang
+
+A `LOADM` over DriveWire hung. The trace showed the CoCo's checksum reaching the server about
+140 ms late, which is one WiFi TCP retransmission. The server (pyDriveWire, "cmdReadEx timeout getting crc") had
+already given up waiting for the checksum, so it never sent the status byte, and HDB-DOS
+waited for it. The board lost nothing: every byte was in the trace. The fix is on the server
+side, a longer checksum timeout.

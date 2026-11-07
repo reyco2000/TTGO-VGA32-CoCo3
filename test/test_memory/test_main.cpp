@@ -12,6 +12,7 @@ static uint8_t g_blocks[256][0x2000];   // 2 MB: every block the 2M mode has
 static uint8_t g_rom[0x8000];
 static uint8_t g_cart[0x2000];
 static Memory  g_mem;
+static RomBuffers g_romBuf;
 
 static void fillBlocks()
 {
@@ -23,6 +24,7 @@ static void fillBlocks()
 
 void setUp()
 {
+    g_mem.attachRomBuffers(&g_romBuf);
     g_mem.setBlockCount(64);
     fillBlocks();
     memset(g_rom, 0, sizeof g_rom);
@@ -80,6 +82,22 @@ void test_rom_mode_32_cart()
     g_mem.remap(s);
     TEST_ASSERT_EQUAL_UINT8(0xC0, g_mem.read(0x8000));
     TEST_ASSERT_EQUAL_UINT8(0xC0, g_mem.read(0xFFFF));
+}
+
+// The ROM, cart and ROM-write scratch live in the attached RomBuffers (Task 40), not in Memory.
+void test_rom_buffers_are_the_attached_ones()
+{
+    MapState s{};
+    s.allRam = false; s.romMode = 0;
+    g_mem.remap(s);
+    TEST_ASSERT_EQUAL_UINT8(0xA0, g_romBuf.rom[0]);
+    TEST_ASSERT_EQUAL_UINT8(0xB0, g_mem.romVector(0xFFFF));
+    TEST_ASSERT_EQUAL_UINT8(0xC0, g_romBuf.cart[0]);
+    g_mem.write(0x8000, 0x5A);                       // a ROM page: lands in scratch
+    TEST_ASSERT_EQUAL_UINT8(0x5A, g_romBuf.scratch[0]);
+    TEST_ASSERT_EQUAL_UINT8(0xA0, g_romBuf.rom[0]);
+    g_romBuf.rom[0x7FE0 | 0x1F] = 0x77;              // romVector reads the buffer
+    TEST_ASSERT_EQUAL_UINT8(0x77, g_mem.romVector(0xFFFF));
 }
 
 void test_rom_write_ignored()
@@ -309,6 +327,7 @@ int main()
 {
     UNITY_BEGIN();
     RUN_TEST(test_mmu_off_maps_top_64k);
+    RUN_TEST(test_rom_buffers_are_the_attached_ones);
     RUN_TEST(test_mmu_task_select);
     RUN_TEST(test_rom_mode_16_16);
     RUN_TEST(test_rom_mode_32_internal);

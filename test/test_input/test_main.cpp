@@ -1,6 +1,7 @@
 // license:BSD-3-Clause
 // copyright-holders:reyco
 #include <unity.h>
+#include <cstring>
 #include "emu/keyboard.h"
 #include "emu/keymap.h"
 #include "platform/input_logic.h"
@@ -313,9 +314,218 @@ void test_mouse_buttons_reach_pa_through_the_scan()
     TEST_ASSERT_EQUAL_HEX8(0x7B, scanMatrix(km, 0xFF, 0xFF, js.buttons).paIn);
 }
 
+// --- key remap --------------------------------------------------------------
+
+void test_remap_set_find_clear()
+{
+    KeyRemap r;
+    TEST_ASSERT_EQUAL(-1, r.find(0x1C));
+    r.set(3, 0x1C, 65);
+    TEST_ASSERT_EQUAL(3, r.find(0x1C));
+    TEST_ASSERT_EQUAL_HEX16(0x1C, r.id(3));
+    TEST_ASSERT_EQUAL(65, r.vk(3));
+    r.clear(3);
+    TEST_ASSERT_EQUAL(-1, r.find(0x1C));
+    TEST_ASSERT_EQUAL(0, r.id(3));
+}
+void test_remap_set_steals_the_key()
+{
+    KeyRemap r;
+    r.set(3, 0x1C, 65);
+    r.set(7, 0x1C, 65);
+    TEST_ASSERT_EQUAL(7, r.find(0x1C));
+    TEST_ASSERT_EQUAL(0, r.id(3));
+    r.set(7, 0x1C, 65);     // again on the same slot keeps it
+    TEST_ASSERT_EQUAL(7, r.find(0x1C));
+}
+void test_remap_set_out_of_range_and_zero_id()
+{
+    KeyRemap r;
+    r.set(-1, 5, 5);
+    r.set(kRemapCount, 5, 5);
+    TEST_ASSERT_EQUAL(-1, r.find(5));
+    r.set(2, 5, 5);
+    r.set(2, 0, 0);         // id 0 is "none"
+    TEST_ASSERT_EQUAL(-1, r.find(5));
+    TEST_ASSERT_EQUAL(-1, r.find(0));
+}
+void test_remap_clear_all()
+{
+    KeyRemap r;
+    r.set(0, 1, 1);
+    r.set(30, 2, 2);
+    r.clearAll();
+    TEST_ASSERT_EQUAL(-1, r.find(1));
+    TEST_ASSERT_EQUAL(-1, r.find(2));
+}
+void test_remap_bindable()
+{
+    const uint16_t reserved[] = {10, 20};
+    TEST_ASSERT_TRUE(KeyRemap::bindable(30, reserved, 2));
+    TEST_ASSERT_FALSE(KeyRemap::bindable(10, reserved, 2));
+    TEST_ASSERT_FALSE(KeyRemap::bindable(20, reserved, 2));
+    TEST_ASSERT_FALSE(KeyRemap::bindable(0, reserved, 2));
+}
+void test_remap_round_trip()
+{
+    KeyRemap a;
+    a.set(0, 0x1C, 65);
+    a.set(26, 0x1E1, 120);
+    a.set(30, 0x8000 | 77, 77);
+    char buf[512];
+    TEST_ASSERT_TRUE(a.serialize(buf, sizeof buf, "fr"));
+    TEST_ASSERT_EQUAL_STRING_LEN("keyboard v1\nlang=fr\n", buf, 20);
+    KeyRemap b;
+    b.set(5, 9, 9);                 // parse starts clean
+    char lang[8];
+    TEST_ASSERT_TRUE(b.parse(buf, lang, sizeof lang));
+    TEST_ASSERT_EQUAL_STRING("fr", lang);
+    for (int i = 0; i < kRemapCount; i++) {
+        TEST_ASSERT_EQUAL_HEX16(a.id(i), b.id(i));
+        TEST_ASSERT_EQUAL(a.vk(i), b.vk(i));
+    }
+}
+void test_remap_serialize_too_small()
+{
+    KeyRemap a;
+    a.set(0, 0x1C, 65);
+    char buf[40];
+    TEST_ASSERT_FALSE(a.serialize(buf, 10, "us"));
+    TEST_ASSERT_FALSE(a.serialize(buf, 26, "us"));    // header fits, the map line doesn't
+    TEST_ASSERT_FALSE(a.serialize(buf, 0, "us"));
+    TEST_ASSERT_TRUE(a.serialize(buf, sizeof buf, "us"));
+}
+void test_remap_parse_skips_bad_lines()
+{
+    const char* text =
+        "keyboard v1\r\n"
+        "lang=de\n"
+        "junk line\n"
+        "map 1 1c 65\n"
+        "map 99 1d 66\n"       // out of range
+        "map -1 1d 66\n"
+        "map 2 zz 66\n"        // bad id
+        "map 3 0 66\n"         // id 0
+        "map 4 1e\n"           // no vk
+        "map 5 1f 67 extra\n"
+        "map 6 10000 67\n"     // id too big
+        "future thing\n"
+        "map 30 2a 68";         // no final newline
+    KeyRemap r;
+    char lang[8];
+    TEST_ASSERT_TRUE(r.parse(text, lang, sizeof lang));
+    TEST_ASSERT_EQUAL_STRING("de", lang);
+    TEST_ASSERT_EQUAL(1, r.find(0x1C));
+    TEST_ASSERT_EQUAL(30, r.find(0x2A));
+    int n = 0;
+    for (int i = 0; i < kRemapCount; i++) n += r.id(i) != 0;
+    TEST_ASSERT_EQUAL(2, n);
+}
+void test_remap_parse_missing_header()
+{
+    KeyRemap r;
+    r.set(1, 7, 7);
+    char lang[8] = "zz";
+    TEST_ASSERT_FALSE(r.parse("lang=us\nmap 1 1c 65\n", lang, sizeof lang));
+    TEST_ASSERT_EQUAL(-1, r.find(0x1C));
+    TEST_ASSERT_EQUAL(-1, r.find(7));
+    TEST_ASSERT_FALSE(r.parse("", lang, sizeof lang));
+    TEST_ASSERT_FALSE(r.parse("keyboard v2\n", lang, sizeof lang));
+    TEST_ASSERT_TRUE(r.parse("keyboard v1\n", nullptr, 0));
+}
+void test_remap_lang_truncated()
+{
+    KeyRemap r;
+    char lang[3];
+    TEST_ASSERT_TRUE(r.parse("keyboard v1\nlang=abcdef\n", lang, sizeof lang));
+    TEST_ASSERT_EQUAL_STRING("ab", lang);
+}
+
+// The key a binding names is what goes down, and a rebind while it is held still releases.
+void test_remap_through_the_feed_and_rebind_while_held()
+{
+    KeyRemap r;
+    r.set(2, 0x1C, 65);
+    const PcKey t = PcKey(int(PcKey::Remap0) + r.find(0x1C));
+    feed->down(0x1C, t, false);
+    TEST_ASSERT_TRUE(down(CocoKey::K3));
+    TEST_ASSERT_TRUE(down(CocoKey::SHIFT));
+    r.clear(r.find(0x1C));              // rebound (here cleared) with the key still down
+    r.set(22, 0x1D, 66);
+    feed->up(0x1C);
+    TEST_ASSERT_EQUAL(0, count());
+}
+
+void test_lang_codes_round_trip()
+{
+    for (unsigned i = 0; i < unsigned(KbdLang::Count); i++) {
+        const KbdLang l = KbdLang(i);
+        TEST_ASSERT_TRUE(kbdLangFromCode(kbdLangCode(l)) == l);
+        TEST_ASSERT_TRUE(strlen(kbdLangName(l)) > 0);
+    }
+    TEST_ASSERT_EQUAL_STRING("es-la", kbdLangCode(KbdLang::EsLatam));
+    TEST_ASSERT_EQUAL_STRING("Portuguese BR", kbdLangName(KbdLang::PtBr));
+}
+void test_lang_unknown_code_is_us()
+{
+    TEST_ASSERT_TRUE(kbdLangFromCode("") == KbdLang::US);
+    TEST_ASSERT_TRUE(kbdLangFromCode("klingon") == KbdLang::US);
+    TEST_ASSERT_TRUE(kbdLangFromCode("PT-BR") == KbdLang::US);      // codes are lower case
+    TEST_ASSERT_TRUE(kbdLangFromCode(nullptr) == KbdLang::US);
+}
+void test_lang_survives_a_serialize_parse_cycle()
+{
+    KeyRemap r;
+    r.set(3, 0x1C, 70);
+    char buf[256], code[16];
+    for (unsigned i = 0; i < unsigned(KbdLang::Count); i++) {
+        TEST_ASSERT_TRUE(r.serialize(buf, sizeof buf, kbdLangCode(KbdLang(i))));
+        KeyRemap back;
+        TEST_ASSERT_TRUE(back.parse(buf, code, sizeof code));
+        TEST_ASSERT_TRUE(kbdLangFromCode(code) == KbdLang(i));
+        TEST_ASSERT_EQUAL_INT(1, back.count());
+    }
+}
+void test_remap_count()
+{
+    KeyRemap r;
+    TEST_ASSERT_EQUAL_INT(0, r.count());
+    r.set(0, 5, 1);
+    r.set(1, 6, 1);
+    r.set(2, 5, 1);     // steals id 5 from slot 0
+    TEST_ASSERT_EQUAL_INT(2, r.count());
+    r.clearAll();
+    TEST_ASSERT_EQUAL_INT(0, r.count());
+}
+
+static bool notOdd(uint16_t vk) { return (vk & 1) == 0; }
+void test_drop_unbindable_clears_only_refused_keys()
+{
+    KeyRemap r;
+    r.set(0, 0x10, 3);      // odd vk: refused
+    r.set(1, 0x11, 4);
+    r.set(2, 0x12, 7);      // refused
+    r.dropUnbindable(notOdd);
+    TEST_ASSERT_EQUAL_INT(1, r.count());
+    TEST_ASSERT_EQUAL_UINT16(0, r.id(0));
+    TEST_ASSERT_EQUAL_UINT16(0x11, r.id(1));
+    TEST_ASSERT_EQUAL_UINT16(0, r.id(2));
+}
+
 int main()
 {
     UNITY_BEGIN();
+    RUN_TEST(test_remap_set_find_clear);
+    RUN_TEST(test_remap_set_steals_the_key);
+    RUN_TEST(test_remap_set_out_of_range_and_zero_id);
+    RUN_TEST(test_remap_clear_all);
+    RUN_TEST(test_remap_bindable);
+    RUN_TEST(test_remap_round_trip);
+    RUN_TEST(test_remap_serialize_too_small);
+    RUN_TEST(test_remap_parse_skips_bad_lines);
+    RUN_TEST(test_remap_parse_missing_header);
+    RUN_TEST(test_remap_lang_truncated);
+    RUN_TEST(test_remap_through_the_feed_and_rebind_while_held);
     RUN_TEST(test_identity_same_for_down_and_up);
     RUN_TEST(test_identity_extended_keys_are_distinct);
     RUN_TEST(test_identity_without_scancode_uses_the_vk);
@@ -351,5 +561,10 @@ int main()
     RUN_TEST(test_mouse_select_moves_to_the_left_stick);
     RUN_TEST(test_mouse_select_same_stick_changes_nothing);
     RUN_TEST(test_mouse_buttons_reach_pa_through_the_scan);
+    RUN_TEST(test_lang_codes_round_trip);
+    RUN_TEST(test_lang_unknown_code_is_us);
+    RUN_TEST(test_lang_survives_a_serialize_parse_cycle);
+    RUN_TEST(test_remap_count);
+    RUN_TEST(test_drop_unbindable_clears_only_refused_keys);
     return UNITY_END();
 }

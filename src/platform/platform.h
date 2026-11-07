@@ -9,16 +9,21 @@
 #include "emu/coco3.h"
 #include "emu/keymap.h"
 #include "emu/palette.h"
+#include "platform/debug_logic.h"
+#include "platform/dw_logic.h"
+#include "platform/input_logic.h"
 #include "platform/menu_logic.h"
+#include "platform/net_config.h"
+#include "platform/wifi_logic.h"
 
 extern emu::Coco3 g_machine;
 
 // --- main.cpp ---------------------------------------------------------------
-// Set g_pauseRequest, then wait for g_paused: emuTask stops between frames and
+// Ask with pauseHold (below), then wait for g_paused: emuTask stops between frames and
 // stays stopped until the request is cleared. Time spent paused is not owed.
-// After clearing the request, wait for !g_paused before requesting again:
-// g_paused still reads true until emuTask has resumed, so it would not yet
-// acknowledge the new request.
+// g_paused still reads true for a moment after the request is cleared; a request
+// made then takes that as its acknowledgement, which is safe: emuTask looks at the
+// request again after clearing g_paused and runs no frame while it is set.
 extern std::atomic<bool> g_pauseRequest, g_paused;
 // Any core: emuTask resets the machine before its next frame. Ask with
 // menuRequestReset() (menu_logic.h, with kResetNone/Soft/Hard): of two requests in
@@ -31,6 +36,21 @@ extern std::atomic<uint32_t> g_ramBlocks;
 // The same for the CPU, emu::CpuModel::MC6809 (power-on) or HD6309. Never saved.
 extern std::atomic<emu::CpuModel> g_cpuModel;
 void emuTask(void*);
+// Who holds the pause (debug_logic.h): the menu and the debug API each take and drop their
+// own, and g_pauseRequest is on while either holds it, so closing the menu does not end an API
+// pause nor /api/resume one under the open menu. Any task; the only writer of g_pauseRequest.
+// Waiting for g_paused afterwards is the caller's, as above.
+void pauseHold(PauseOwner who, bool on);
+bool pauseHeld(PauseOwner who);
+// Any core: the RAM blocks and the CPU the machine runs now, as of its last reset (g_ramBlocks
+// and g_cpuModel are what the next hard reset takes).
+void emuMachineNow(uint32_t* blocks, bool* hd6309);
+// Core 1 only (a debugRunOnCore1 function): the CPU cycles run since boot, at the last frame's end.
+uint64_t emuCpuCycles();
+// Any core: a reset asked for (menuRequestReset) is not yet done. A hard reset is done once its
+// RAM clear is (emuTask runs it paced, paused or running: about 0.6 s at 2 MB). Once false,
+// emuMachineNow and the machine have it, RAM included.
+bool emuResetPending();
 
 // --- task_pin.cpp -----------------------------------------------------------
 // Prints the tasks asked for with no core (FabGL's are), which it put on core 0.
@@ -46,6 +66,28 @@ void inputTask(void*);
 // and the key mapping mode (held keys stay as they were). Default right, Symbol.
 void inputSetMouseLeftJoystick(bool left);
 void inputSetKeyMapMode(emu::KeyMapMode mode);
+// Any core, within a few ms: the layout of the physical keyboard. Symbol mode only, the
+// task keeps the US layout in Positional mode. inputLanguage is what was set last.
+void inputSetLanguage(emu::KbdLang lang);
+emu::KbdLang inputLanguage();
+// /sdcard/coco/keyboard.cfg: the language and the Key Mapper's bindings. Load runs on
+// inputTask at its start (missing or bad file: US, no bindings, one line on Serial) and
+// applies the language; save is from the menu and is false on any failure. Save blocks
+// the input task on the SD card (a few writes and a rename).
+emu::KbdLang keyboardConfigLoad();
+bool keyboardConfigSave(emu::KbdLang lang);
+// inputTask's key bindings. Read and written from inputTask only (the menu runs there).
+emu::KeyRemap& inputRemap();
+// False for the keys the platform keeps: F3, F11, F12, both Shifts, Esc, Delete.
+bool inputBindable(uint16_t vk);
+// FabGL's name of a virtual key without its VK_ ("HASH", "F7"), "KEY <n>" past its table.
+// Good until the next call.
+const char* inputKeyName(uint16_t vk);
+// The debug API's keys, from any core 0 task: queued (8 deep; false if full), then
+// inputTask presses vk (a FabGL VirtualKey) with LSHIFT and/or LCTRL around it when asked,
+// holds it about 2 frames, releases it and leaves as long again before the next. It goes
+// the way a PS/2 key goes (the menu while it is open, else the CoCo).
+bool inputInjectKey(uint16_t vk, bool shift, bool ctrl);
 #ifdef VGA_STATS
 void inputPrintStats();         // one line to Serial per call
 #endif
@@ -61,15 +103,28 @@ void inputPrintStats();         // one line to Serial per call
 // (first false for a typematic repeat), and when menuActive goes false the menu has shut:
 // the machine runs again with no time owed.
 //
-// The overlay: the menu covers the whole screen and wins while it is up. The perf overlay
-// keeps its on/off state underneath, F11 or the item changing it, and comes back on close.
+// The overlay: the menu is the pixel overlay (vgaSetPixelOverlay), the whole picture while
+// it is up; it does not open if vgaPixelBuffer() is null. The perf overlay keeps its on/off
+// state underneath, F11 or the Setup row changing it, and comes back on close.
 //
 // Swapping a disk: a write the machine has assembled but not yet sent to the disk service
 // lands on the image then in the drive, as it would on a real floppy with a disk changed
 // mid-write. No warning is given.
 void menuOpen();
 void menuKey(MenuKey key, bool first);
+// The Key Mapper's Capture and Test screens want every key but Esc, Delete and F3 raw (once
+// a press, not for a repeat): see MenuModel::rawKey. describe is what the key types.
+bool menuWantsRawKey();
+void menuRawKey(uint16_t id, uint16_t vk, bool bindable, const char* name, const char* describe);
+// The WiFi screen's name and password entry wants every key but F3 as text (menuRoute in
+// input_logic.h): ascii is what the keyboard's layout makes of it (FabGL), first false for
+// a typematic repeat. See MenuModel::textKey.
+bool menuWantsText();
+void menuTextKey(TextKey key, uint8_t ascii, bool first);
 bool menuActive();
+// Now and then while the menu is open (inputTask's loop calls it every pass): repaints the
+// Network screen's WiFi row (and Setup's Network summary) when the state has changed. Cheap when shut or too soon.
+void menuPoll();
 
 // --- audio_out.cpp ----------------------------------------------------------
 // Call from core 0, once, after vgaBegin: starts I2S0 on GPIO25 and audioTask, which
@@ -109,22 +164,200 @@ bool vhdMount(int unit, const char* path, char* errMsg, size_t errLen);
 void vhdUnmount(int unit);      // flush + close
 // Writes are flushed within 500 ms of the first one since the last flush.
 void diskFlushAll();
+// What a drive holds now, for the debug API and the menu: Empty, or Mounted with its path on
+// the volume (as diskMount takes it), size in bytes, read-only, and written but not yet
+// flushed. Any core 0 task but diskTask. A mount, unmount or flush in progress is waited
+// for, up to waitMs (forever by default): Busy, and nothing filled in, if it is still going.
+enum class DiskQuery : uint8_t { Empty, Mounted, Busy };
+constexpr uint32_t kDiskWaitForever = UINT32_MAX;
+DiskQuery diskInfo(int drive, char* path, size_t pathLen, uint32_t* bytes, bool* readOnly, bool* dirty,
+                   uint32_t waitMs = kDiskWaitForever);
+DiskQuery vhdInfo(int unit, char* path, size_t pathLen, uint32_t* bytes, bool* readOnly, bool* dirty,
+                  uint32_t waitMs = kDiskWaitForever);
 #ifdef VGA_STATS
 void diskPrintStats();          // one line to Serial per call
 #endif
 
 // --- ram_alloc.cpp ----------------------------------------------------------
-// All kMaxBlockCount (2 MB), whatever size is in use: blocks 0x38-0x3F from internal
-// RAM, the others from PSRAM. All or nothing: on
-// failure nothing stays allocated or attached and *failedBlock names the block.
-bool allocateCocoRam(emu::Coco3&, int* failedBlock = nullptr);
+// Where the memory goes is the Network setting read at boot (networkConfigLoad), fixed until
+// the next boot: a hard reset does not reallocate.
+//   network off: blocks 0x38-0x3F (the 512K screen gshell uses) in internal RAM, the
+//                other blocks in PSRAM. The VGA interrupt reads the displayed screen, and
+//                from PSRAM that costs it ~500 cycles a line.
+//   network on:  all blocks in PSRAM, to leave internal RAM for WiFi (~67.5 KB).
+// ROM, cartridge and ROM-write scratch (56 KB) in one PSRAM heap block in both layouts (Task
+// 43a fix: WiFi's static DRAM left no room for them internal), attached to the machine.
+// Call before allocateCocoRam() and loadRoms(); false if the block is not available.
+bool allocateRomBuffers(emu::Coco3&);
+// All kMaxBlockCount (2 MB), whatever size is in use, placed as above.
+// All or nothing: on failure nothing stays allocated or attached and *failedBlock names the block.
+bool allocateCocoRam(emu::Coco3&, bool network, int* failedBlock = nullptr);
+
+// --- sd_config.cpp ----------------------------------------------------------
+// The settings files in /sdcard/coco/, name like "keyboard.cfg". With the card mounted, from
+// core 0, never core 1. Read: name, or if it is missing name.tmp when that ends in a newline
+// (what a save cut short leaves); *fromTmp (may be null) says which. 0 if neither is there,
+// -1 if the file can't be read whole within max bytes, else the length; buf needs max + 1,
+// and holds the text NUL-terminated. Write: name.tmp, then unlink name and rename; false on
+// any failure. A failed rename keeps the .tmp, which the next read takes.
+int sdConfigRead(const char* name, char* buf, size_t max, bool* fromTmp);
+bool sdConfigWrite(const char* name, const char* text);
+
+// --- net_config.cpp ---------------------------------------------------------
+// /sdcard/coco/network.cfg, the Network setting (net_config.h). Load from sysTask at boot,
+// before the memory is allocated: it mounts the card, and no card, no file or a bad file is
+// Off; one line on Serial. It sets both values below, and *wifi and *cfg to the file's
+// ssid= and password= (netCfgWifi; None without a file). The password is never printed: the
+// caller wipes *wifi once wifiBegin has it. Save from the menu (inputTask): false on any
+// failure, and then the saved value stays as it was; a file there that can't be read (over
+// kNetCfgMax, say) is a failure too, not replaced. Blocks that task on the card. Every save
+// and networkConfigReadWifi take one lock around the file's read-modify-write (made by
+// load), so a save from the httpd task (/api/bus) and one from the menu never lose either.
+// *dw and *dwCfg get the DriveWire keys (netCfgDw; Off without a file) and a line on Serial
+// when drivewire=on.
+bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg, NetDw* dw, DwCfg* dwCfg);
+bool networkConfigSave(bool on);
+// The WiFi screen's save: ssid= and password= replaced (ssid null or "": both removed, for
+// Forget), every other line kept. False on any failure, with why a short reason for the
+// screen ("cannot write the card"); the file is then as it was. Logs the SSID, never the
+// password. From inputTask, blocking it on the card.
+bool networkConfigSaveWifi(const char* ssid, const char* pass, char* why, size_t whyLen);
+// The file's ssid= and password= now (netCfgWifi; None if it can't be read). inputTask.
+WifiCfg networkConfigReadWifi(NetWifi* wifi);
+// The SSID the file has, as of the boot's load and the saves since ("" for none).
+const char* networkSavedSsid();
+// The Debug Server row's save: debug= replaced, every other line kept; false on any failure,
+// and then the saved value stays as it was. From inputTask, blocking it on the card.
+bool networkConfigSaveDebug(bool on);
+// The debug API's DriveWire save: drivewire=, dw_host=, dw_port=, dw_rom= replaced
+// (netCfgSerializeDw), every other line kept, for the next boot. False on any failure, with
+// why a short reason; the file is then as it was. From a core 0 task, blocking it on the card.
+bool networkConfigSaveDw(bool on, const NetDw& dw, char* why, size_t whyLen);
+// DriveWire as network.cfg has it now (netCfgDwSaved, as of the boot's load and the DriveWire
+// saves since): true for drivewire=on, and *dw the host ("" for none), port and ROM variant.
+// Setup's DriveWire screen shows it and saves from it. Takes the file's lock: inputTask.
+bool networkDwSaved(NetDw* dw);
+// drivewire= as this boot read it (with dwConfig(), what this boot runs).
+bool networkDwBootOn();
+bool networkDebugSaved();       // debug= as of the boot's load and the saves since
+bool networkRunning();          // the layout this boot has
+bool networkSaved();            // what the next boot will read
+
+// --- wifi_sta.cpp -----------------------------------------------------------
+// wifiBegin: once, from sysTask, after the memory and the ROMs and before emuTask and
+// vgaBegin (it may write flash: see the file). With network false: Off and nothing else.
+// With Network On and cfg Ok it starts the station and asks to connect; any step failing
+// leaves WiFi off with a line on Serial, never a halt. A copy of wifi is the driver's.
+// wifiTick: sysTask, about once a second: logs the changes, reconnects when the backoff says
+// so (wifi_logic.h), and prints the heap once, 10 s after the first IP.
+// The rest from any task on core 0.
+void wifiBegin(bool network, WifiCfg cfg, const NetWifi& wifi);
+void wifiTick();
+WifiState wifiState();
+bool wifiIp(char* out, size_t n);           // "a.b.c.d" while Connected, else false and ""
+void wifiStatusText(char* out, size_t n);   // the menu's WiFi row: WifiLink::text
+void wifiPanel(WifiPanel* out);             // the WiFi screen's status panel
+// The WiFi screen, from inputTask. With Network On the driver is started at boot even with
+// no SSID in network.cfg, so these work; wifiDriverUp is false with Network Off or when the
+// start failed, and then the rest do nothing (false, -1). Nothing here writes flash or
+// inits the driver again: storage is RAM, the driver is never stopped.
+bool wifiDriverUp();
+// A scan in the background (esp_wifi_scan_start, not blocking). A connection being tried
+// is stopped first (Stopped: the scan fails while connecting); a connected one stays.
+bool wifiScanStart();
+bool wifiScanDone();                        // the scan has ended: take its results
+// The results into out, strongest first, one per SSID (wifiNetAdd), at most max; the
+// driver's list and the records buffer are freed. -1 on a failure. Logs the heap.
+int wifiScanTake(WifiNet* out, int max);
+void wifiScanCancel();                      // stops a scan and frees what it found
+// Connects to w (copied into the driver's config; the caller wipes w), from any state:
+// a connection there is left first. False if esp_wifi_set_config failed (then Stopped).
+// These calls, and wifiTick's retry, are serialised: a decision and its driver call are
+// never split by another (wifi_sta.cpp).
+bool wifiConnectTo(const NetWifi& w);
+// Leaves the network and stays off it (Stopped) until wifiConnectTo or the next boot.
+void wifiDisconnect();
+// Forget: as wifiDisconnect, and the driver's config (SSID, password) and the panel's SSID
+// are cleared too.
+void wifiForgetDriver();
+
+// --- dw_client.cpp ----------------------------------------------------------
+// The DriveWire client for the Becker port (emu/becker.h), a low-priority task on core 0.
+// dwBegin: once, from sysTask, after wifiBegin and before emuTask. With the port enabled
+// (network, and cfg Ok) it starts the task, which waits for WiFi, connects to dw.host:port
+// over TCP, moves bytes between the socket and the machine's rings, and reconnects with a
+// backoff of 1..30 s; else it only records why it is off. A CoCo reset keeps the connection
+// (the rings are flushed and the old reply drained); it is opened again only when it fails. dwTick: sysTask, once a second: logs the changes (and in
+// VGA_STATS builds the counters every second). The rest from any task on core 0.
+void dwBegin(bool network, DwCfg cfg, const NetDw& dw);
+void dwTick();
+bool dwEnabled();                           // the Becker port is on this boot
+DwState dwState();
+void dwStatusText(char* out, size_t n);     // the WiFi panel's DriveWire line (DwLink::text)
+struct DwStats {
+    uint32_t toServer, fromServer;          // bytes over TCP since boot
+    uint32_t cocoRead, cocoWrote;           // bytes through $FF42 since boot (Becker counters)
+    uint32_t txDropped, underruns;          // Becker: a full tx ring, a data read with nothing there
+    uint32_t connects, maxReplyMs;          // connections made; longest server bytes -> all read by the CoCo
+    uint32_t resyncs, resyncDiscarded;      // CoCo resets on the connection; old-reply bytes thrown away
+};
+void dwStats(DwStats* out);
+// Before a deliberate restart (Setup's DriveWire screen, Restart now; /api/bus): the connection is closed with a
+// FIN, and the task then stays stopped. Waits up to timeoutMs; false if it did not finish.
+// A power cycle sends no FIN: single-connection servers then need a restart (README).
+bool dwShutdown(uint32_t timeoutMs);
+// What network.cfg had at boot, for Setup's DriveWire screen's "Restart to apply": host ("" if none or not Ok),
+// port and the ROM variant (dw_rom=timeout).
+const NetDw& dwConfig();
+// The byte trace for the debug API's /api/becker (Task 45e): the Becker port's accesses
+// (emu/becker.h, core 1, stamped with Coco3::traceStamp()) and the client's socket events
+// (recv, send, connect, close, with esp_timer_get_time()), in two rings in PSRAM, 2048 and
+// 256 entries. dwTraceEnable: the debug server's start (on) and stop (off), with the port
+// enabled; false if there is no memory, or no port. Off detaches the port ring and waits for
+// core 1 to pass a frame boundary (debugRunOnCore1, so the server must still be running)
+// before it frees it; if core 1 does not answer, the rings stay allocated, detached, and are
+// used again at the next on. The copies are taken while the rings run (no pause): once the
+// port ring has wrapped, core 1's pushes during a copy may overwrite (tear) its oldest
+// entries (trace_ring.h). The net ring is copied under the client's lock. dwTraceClear
+// empties both.
+bool dwTraceEnable(bool on);
+size_t dwTraceCopyPort(emu::BeckerEvent* out, size_t max, uint32_t* lost);
+size_t dwTraceCopyNet(emu::DwNetEvent* out, size_t max, uint32_t* lost);
+void dwTraceClear();
+bool dwTraceActive();                       // on: the port ring is attached
+constexpr uint32_t kDwTracePort = 2048, kDwTraceNet = 256;
+
+// --- debug_server.cpp -------------------------------------------------------
+// The debug HTTP API (docs/debug-api.md), TTGO-VGA32-COCO's routes on ESP-IDF's httpd, port
+// 80, core 0. With it off there is no task, no socket and no buffer; emuTask pays one atomic
+// load a frame.
+// debugBegin: once, from sysTask, after dwBegin and before emuTask: records the setting
+// (network.cfg's debug=, used only with Network On). debugTick: sysTask, about once a second:
+// starts the server when it is on and WiFi is Connected, stops it when it is off or WiFi is
+// not; one line on Serial for each. A stop drops an API pause, so a lost connection never
+// leaves the machine paused. debugSetEnabled: from the menu (inputTask): saves debug= first
+// (false, and nothing changes, if that failed), then starts or stops the server at once. Start
+// and stop are under one mutex, from either task, and a stop waits for the request in flight.
+void debugBegin(bool network, bool savedOn);
+void debugTick();
+bool debugSetEnabled(bool on);
+bool debugEnabled();
+void debugStatusText(char* out, size_t n);  // "Off", "On (Network Off)", "On (no WiFi)", "On (failed)" or "http://a.b.c.d"
+// emuTask, between frames and in the pause loop: runs a request waiting for core 1.
+void debugCore1Service();
+// Core 0, a server handler: fn(ctx) on core 1 at its next frame boundary or pause tick (so it
+// also runs with the machine paused or the menu open). False only if core 1 had not taken it
+// within timeoutMs, and then it never runs; once taken it is waited for. Never returns while fn
+// may still run.
+bool debugRunOnCore1(DbgSlot::Fn fn, void* ctx, uint32_t timeoutMs);
 
 // --- rom_loader.cpp ---------------------------------------------------------
 constexpr const char* kSdMountPath = "/sdcard";     // FAT volume, for stdio paths
 constexpr const char* kRomDir = "/coco/roms/";      // relative to the volume
 constexpr const char* kDiskDir = "/coco/disks/";    // relative to the volume: new blank disks
 
-struct RomSet { uint8_t* coco3; uint8_t* disk; };
+// cartName: the file in the cartridge slot (disk11.rom, or the DriveWire HDB-DOS).
+struct RomSet { uint8_t* coco3; uint8_t* disk; const char* cartName; };
 enum class RomError { Ok, NoCard, Missing, BadSize, NoMemory };
 
 // Mounts the card through FabGL on this board's pins. Call from core 0: the SPI
@@ -133,7 +366,15 @@ enum class RomError { Ok, NoCard, Missing, BadSize, NoMemory };
 bool sdMount();
 // On failure *failedName and *expected describe the file (not for NoCard) and
 // roms holds nothing. On success release the buffers with freeRoms().
-RomError loadRoms(RomSet&, const char** failedName, size_t* expected);
+// cartRom: the DriveWire boot's HDB-DOS (dwRomFile), null for Disk BASIC. If it is missing,
+// not 8 KB or doesn't fit in memory, a line on Serial and disk11.rom, never an error.
+RomError loadRoms(RomSet&, const char** failedName, size_t* expected, const char* cartRom = nullptr);
+// The cartridge ROM loaded this boot ("" before loadRoms succeeds).
+const char* cartRomLoaded();
+// From core 0, any time: the size of /coco/roms/<name> (-1 if no card or no such file), and
+// whether the HDB-DOS variant (dwRomFile) is there at 8 KB.
+long romFileSize(const char* name);
+bool dwRomPresent(bool timeout);
 void freeRoms(RomSet&);
 // Shows msg on VGA and on Serial and never returns. Only safe before emuTask and
 // before VGA output start: it brings up FabGL's text controller, which takes the
@@ -151,9 +392,32 @@ constexpr int kVgaOverlayCols = 40, kVgaOverlayRows = 20, kVgaOverlayCellLines =
 void vgaBegin();
 // rows: kVgaOverlayCols * kVgaOverlayRows bytes in internal RAM, read during the
 // VGA interrupt until overlay is off. Stays yours; changing it can only tear.
-// opaque: no cell is 0, so the overlay draws every pixel of its lines and the picture
-// under it is not rendered at all. Leave it false when any cell can be 0.
-void vgaSetOverlay(const uint8_t* rows, bool on, bool opaque = false);
+void vgaSetOverlay(const uint8_t* rows, bool on);
+// The pixel overlay: kVgaPixelWidth x kVgaPixelHeight pixels of 4 bits, each an index of
+// the menu palette (kMenuPalette), line y at fb + y * kVgaPixelRowBytes; the order of
+// the pixels in a line is menu_canvas.h's. While on it is the whole picture: no render,
+// and the cell overlay is not drawn. fb is read during the VGA interrupt until it is
+// off, so it must stay allocated; drawing into it while on can only tear.
+// src/platform/menu_canvas.h draws into it.
+constexpr int kVgaPixelWidth = 640, kVgaPixelHeight = 240, kVgaPixelRowBytes = kVgaPixelWidth / 2;
+void vgaSetPixelOverlay(const uint8_t* fb, bool on);
+// From vgaBegin: a buffer of that size in PSRAM, black (zero), never freed; nullptr if
+// the allocation failed.
+uint8_t* vgaPixelBuffer();
+// The debug API's screenshot, from a core 0 task with the machine paused (renderLine reads
+// live memory). vgaRenderFrame renders the front frame's 240 lines into out (640*240 bytes,
+// raw device pixels) with a line buffer and render scratch of its own, never the
+// interrupt's; false if the pixel layout is not known (no 64 distinct colour indexes) or
+// its buffer (920 bytes, PSRAM first, taken at the first shot) can't be had.
+// vgaRenderLine: the same, one line (the fallback path). vgaShotDone: after the shot's last
+// line, from the same task: frees that buffer if it had to come from internal RAM (kept in PSRAM).
+// The menu and the text overlays are not in it. vgaRawToIndex: a raw pixel's colour bits,
+// 0..63; vgaPngPalette: the RGB of each such index.
+bool vgaRenderFrame(uint8_t* out);
+bool vgaRenderLine(int line, uint8_t* out640);
+void vgaShotDone();
+void vgaPngPalette(uint8_t rgb[64][3]);
+uint8_t vgaRawToIndex(uint8_t raw);
 // Colours of the given monitor; the picture may tear for a frame. RGB at start.
 void vgaSetMonitor(emu::MonitorType monitor);
 #ifdef VGA_STATS

@@ -1,0 +1,49 @@
+// license:BSD-3-Clause
+// copyright-holders:reyco
+// /sdcard/coco/keyboard.cfg: the keyboard language and the Key Mapper's bindings, in the
+// text format of KeyRemap::serialize (input_logic.h), read and written by sd_config.cpp.
+// Both functions run on inputTask, the only user of the one buffer; it is static to keep
+// the task's 5 KB stack for the menu.
+#include <Arduino.h>
+#include <cstring>
+#include "platform/platform.h"
+
+using namespace emu;
+
+namespace {
+
+constexpr size_t kCfgMax = 2048;        // the file as parsed or written: 31 maps are about 600 bytes
+char s_buf[kCfgMax + 1];
+
+} // namespace
+
+KbdLang keyboardConfigLoad()
+{
+    KeyRemap& remap = inputRemap();
+    remap.clearAll();
+    bool fromTmp;
+    const int n = sdConfigRead("keyboard.cfg", s_buf, kCfgMax, &fromTmp);
+    const char* used = fromTmp ? "keyboard.cfg.tmp" : "keyboard.cfg";
+    if (n == 0) {
+        Serial.println("keyboard.cfg: not found, US layout, no key mappings");
+        return KbdLang::US;
+    }
+    char code[16];
+    if (n < 0 || !remap.parse(s_buf, code, sizeof code)) {
+        remap.clearAll();
+        Serial.printf("%s: unreadable or bad, ignored\n", used);
+        return KbdLang::US;
+    }
+    // A stale file can't bind a key the platform keeps (the hotkeys, Shift, Esc, Delete).
+    remap.dropUnbindable(inputBindable);
+    const KbdLang lang = kbdLangFromCode(code);
+    Serial.printf("%s: language %s, %d key mappings\n", used, kbdLangCode(lang), remap.count());
+    inputSetLanguage(lang);
+    return lang;
+}
+
+bool keyboardConfigSave(KbdLang lang)
+{
+    if (!inputRemap().serialize(s_buf, sizeof s_buf, kbdLangCode(lang))) return false;
+    return sdConfigWrite("keyboard.cfg", s_buf);
+}

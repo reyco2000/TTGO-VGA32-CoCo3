@@ -2,9 +2,20 @@
 // copyright-holders:reyco
 // Memory map after MAME trs/gime.cpp update_memory() (copyright-holders: Nathan Woods)
 #include "emu/memory.h"
+#include <cassert>
 #include <cstring>
 
 namespace emu {
+
+void Memory::attachRomBuffers(RomBuffers* b)
+{
+    scratch_ = b->scratch;
+    rom_ = b->rom;
+    cart_ = b->cart;
+    memset(scratch_, 0, sizeof b->scratch);
+    memset(rom_, 0, sizeof b->rom);
+    memset(cart_, 0xFF, sizeof b->cart);
+}
 
 void Memory::attachBlock(int block, uint8_t* p) { blocks_[uint32_t(block) % kMaxBlockCount] = p; }
 
@@ -15,16 +26,18 @@ void Memory::setBlockCount(uint32_t n)
 
 void Memory::loadRoms(const uint8_t* coco3_32k, const uint8_t* cart, size_t cartLen)
 {
-    if (coco3_32k) memcpy(rom_, coco3_32k, sizeof rom_);
+    assert(rom_ && "Memory::attachRomBuffers() not called");
+    if (coco3_32k) memcpy(rom_, coco3_32k, 0x8000);
     if (cart && cartLen) {
-        for (size_t i = 0; i < sizeof cart_; i++) cart_[i] = cart[i % cartLen];
+        for (size_t i = 0; i < 0x4000; i++) cart_[i] = cart[i % cartLen];
     } else {
-        memset(cart_, 0xFF, sizeof cart_);
+        memset(cart_, 0xFF, 0x4000);
     }
 }
 
 void Memory::remap(const MapState& s)
 {
+    assert(rom_ && "Memory::attachRomBuffers() not called");
     // As in MAME gime.cpp update_memory(): ROM is decided on the MMU-translated block,
     // by its low 6 bits whatever the RAM size, so it shows in every 512K bank. The
     // block is the MMU's 8 bits, then FF9B bits 5-4 as bits 9-8, mod the RAM size.

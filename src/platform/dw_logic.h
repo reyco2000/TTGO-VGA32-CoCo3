@@ -1,0 +1,186 @@
+// license:BSD-3-Clause
+// copyright-holders:reyco
+// The DriveWire client's state, as dw_client.cpp drives it and the WiFi screen shows it.
+// Nothing of the board: the native tests run it, the time a millisecond count (wraps fine).
+//
+//   Off          the port is not enabled this boot (Network Off, or drivewire= not on)
+//   NoHost       drivewire=on with no dw_host= ("No host")
+//   BadConfig    dw_host= or dw_port= that can't be used ("Bad network.cfg")
+//   WaitWifi     enabled, the station not connected yet
+//   Connecting   resolving the name / TCP connect under way
+//   Connected    the link is up
+//   Failed       the resolve, the connect or the link failed with an errno (0: the name did
+//                not resolve), and a new try is due: 1 s after the first failure, then 2,
+//                4, 8, 16, and 30 s from then on. A connection sets it back to 1 s.
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include "platform/net_config.h"
+
+enum class DwState : uint8_t { Off, NoHost, BadConfig, WaitWifi, Connecting, Connected, Failed };
+
+class DwLink {
+public:
+    static constexpr uint32_t kFirstRetryMs = 1000, kMaxRetryMs = 30000;
+
+    // At boot: what network.cfg gave (only Ok and Network On makes it WaitWifi).
+    void configure(bool network, DwCfg cfg, const char* host, uint16_t port)
+    {
+        snprintf(host_, sizeof host_, "%s", host ? host : "");
+        port_ = port;
+        if (!network || cfg == DwCfg::Off) set(DwState::Off);
+        else if (cfg == DwCfg::NoHost) set(DwState::NoHost);
+        else if (cfg != DwCfg::Ok) set(DwState::BadConfig);
+        else set(DwState::WaitWifi);
+    }
+    bool enabled() const { return state_ >= DwState::WaitWifi; }
+
+    // The station lost its IP (or has none yet): wait for it, no backoff owed.
+    void waitWifi()
+    {
+        if (enabled() && state_ != DwState::WaitWifi) set(DwState::WaitWifi);
+    }
+    void connecting() { set(DwState::Connecting); }
+    void connected()
+    {
+        delayMs_ = kFirstRetryMs;
+        connects_++;
+        set(DwState::Connected);
+    }
+    // dwShutdown closed the connection for a restart: Off from here.
+    void shutDown() { set(DwState::Off); }
+    // A failure (err 0: no address for the name): the next try in delayMs.
+    void failed(int err, uint32_t nowMs)
+    {
+        err_ = err;
+        retryAt_ = nowMs + delayMs_;
+        lastDelayMs_ = delayMs_;
+        delayMs_ = delayMs_ * 2 > kMaxRetryMs ? kMaxRetryMs : delayMs_ * 2;
+        set(DwState::Failed);
+    }
+    // While Failed: true once the next try is due.
+    bool retryDue(uint32_t nowMs) const { return state_ == DwState::Failed && int32_t(nowMs - retryAt_) >= 0; }
+
+    DwState state() const { return state_; }
+    int err() const { return err_; }
+    uint32_t lastRetryDelayMs() const { return lastDelayMs_; }
+    uint32_t connects() const { return connects_; }
+    uint32_t changes() const { return changes_; }   // up on every change, for the log
+
+    // The WiFi panel's DriveWire line: Off, No host, Bad network.cfg, Waiting for WiFi,
+    // Connecting host:port, Connected host:port, Failed (errno), Failed (DNS).
+    void text(char* out, size_t n) const
+    {
+        switch (state_) {
+        case DwState::Off:        snprintf(out, n, "Off"); break;
+        case DwState::NoHost:     snprintf(out, n, "No host"); break;
+        case DwState::BadConfig:  snprintf(out, n, "Bad network.cfg"); break;
+        case DwState::WaitWifi:   snprintf(out, n, "Waiting for WiFi"); break;
+        case DwState::Connecting: snprintf(out, n, "Connecting %s:%u", host_, unsigned(port_)); break;
+        case DwState::Connected:  snprintf(out, n, "Connected %s:%u", host_, unsigned(port_)); break;
+        default:
+            if (err_) snprintf(out, n, "Failed (%d)", err_);
+            else snprintf(out, n, "Failed (DNS)");
+            break;
+        }
+    }
+
+private:
+    void set(DwState s)
+    {
+        state_ = s;
+        changes_++;
+    }
+
+    DwState state_ = DwState::Off;
+    char host_[kDwHostMax + 1] = {};
+    uint16_t port_ = kDwDefaultPort;
+    int err_ = 0;
+    uint32_t retryAt_ = 0, delayMs_ = kFirstRetryMs, lastDelayMs_ = 0, connects_ = 0, changes_ = 0;
+};
+
+// How the client waits while connected (dw_client.cpp). Idle: no lwIP call but a recv every
+// kLivenessMs (a closed or failed socket, or bytes the server sent on its own), and a 1-tick
+// sleep that only looks at the tx ring. Active: select() on the socket with a 1 ms timeout,
+// so a reply goes into the ring as it lands. Active from a send until the reply's first byte
+// (at most kAwaitMaxMs: past that the liveness recv picks a late reply up), and then until
+// kQuietMs pass with no byte either way. A send or bytes in either ring also make it active
+// (the caller checks the rings).
+class DwPacer {
+public:
+    static constexpr uint32_t kQuietMs = 20, kAwaitMaxMs = 1000, kLivenessMs = 500;
+
+    void start(uint32_t nowMs)
+    {
+        awaiting_ = false;
+        lastAt_ = nowMs - kQuietMs;     // idle
+        checkAt_ = nowMs;
+    }
+    void sent(uint32_t nowMs)
+    {
+        awaiting_ = true;
+        sentAt_ = lastAt_ = nowMs;
+    }
+    void received(uint32_t nowMs)
+    {
+        awaiting_ = false;
+        lastAt_ = checkAt_ = nowMs;
+    }
+    bool active(uint32_t nowMs) const
+    {
+        if (awaiting_ && nowMs - sentAt_ < kAwaitMaxMs) return true;
+        return nowMs - lastAt_ < kQuietMs;
+    }
+    bool awaiting(uint32_t nowMs) const { return awaiting_ && nowMs - sentAt_ < kAwaitMaxMs; }
+    // While idle: true every kLivenessMs (the caller then does one recv).
+    bool livenessDue(uint32_t nowMs)
+    {
+        if (nowMs - checkAt_ < kLivenessMs) return false;
+        checkAt_ = nowMs;
+        return true;
+    }
+
+private:
+    bool awaiting_ = false;
+    uint32_t sentAt_ = 0, lastAt_ = 0, checkAt_ = 0;
+};
+
+// After a CoCo reset the connection is kept and what the server still sends for the old
+// request is thrown away: until kQuietMs pass with no byte, or kMaxMs in all.
+class DwResync {
+public:
+    static constexpr uint32_t kQuietMs = 50, kMaxMs = 500;
+
+    void start(uint32_t nowMs)
+    {
+        startAt_ = lastAt_ = nowMs;
+        discarded_ = 0;
+    }
+    void got(uint32_t n, uint32_t nowMs)
+    {
+        discarded_ += n;
+        lastAt_ = nowMs;
+    }
+    bool done(uint32_t nowMs) const { return nowMs - lastAt_ >= kQuietMs || nowMs - startAt_ >= kMaxMs; }
+    uint32_t discarded() const { return discarded_; }
+
+private:
+    uint32_t startAt_ = 0, lastAt_ = 0, discarded_ = 0;
+};
+
+// The state's name, as /api/becker's "link" gives it.
+inline const char* dwStateName(DwState s)
+{
+    switch (s) {
+    case DwState::Off: return "Off";
+    case DwState::NoHost: return "NoHost";
+    case DwState::BadConfig: return "BadConfig";
+    case DwState::WaitWifi: return "WaitWifi";
+    case DwState::Connecting: return "Connecting";
+    case DwState::Connected: return "Connected";
+    case DwState::Failed: return "Failed";
+    }
+    return "?";
+}

@@ -14,6 +14,7 @@ using namespace emu;
 
 static uint8_t g_blocks[64][0x2000];
 static Coco3   g_m;
+static RomBuffers g_romBuf;
 
 void setUp() {}
 void tearDown() {}
@@ -89,6 +90,7 @@ void test_bench_fast_mode_frames()
     TEST_ASSERT_TRUE_MESSAGE(readRom(std::string(dir) + "/coco3.rom", coco3, sizeof coco3), "coco3.rom");
     TEST_ASSERT_TRUE_MESSAGE(readRom(std::string(dir) + "/disk11.rom", disk, sizeof disk), "disk11.rom");
     for (int i = 0; i < 64; i++) g_m.attachRam(i, g_blocks[i]);
+    g_m.attachRomBuffers(&g_romBuf);
     g_m.loadRoms(coco3, disk);
     g_m.reset(true);
     frames(120);

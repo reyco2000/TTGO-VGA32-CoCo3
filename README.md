@@ -18,15 +18,19 @@ rewritten in plain C++ small and fast enough for the ESP32.
   WD1793 (FD-502).
 - **Hard disks:** two virtual hard disks of `.vhd` images (MAME's `coco_vhd`), as used by
   NitrOS-9.
+- **DriveWire:** the Becker port at `$FF41/$FF42` (as MAME, XRoar and VCC have it) and a
+  DriveWire TCP client over WiFi, with HDB-DOS in the cartridge slot.
 - **Sound:** the 6-bit DAC and the 1-bit sound output, on GPIO25.
 - **Input:**
-  - a PS/2 keyboard mapped to the CoCo matrix;
+  - a PS/2 keyboard mapped to the CoCo matrix, in English (US), Spanish (Latin America),
+    Portuguese (Brazil ABNT2), French or Italian layout, with a Key Mapper to bind any PC key
+    to a CoCo symbol, arrow or ALT/CTRL/CLEAR/F1/F2 key;
   - a PS/2 mouse as the right or left joystick.
 
 Software checked on the board: Disk Extended Color BASIC, OS-9 Level 2, NitrOS-9 6309
 Level 2 from a hard disk, and games. See [docs/acceptance.md](docs/acceptance.md).
 
-**Not emulated:** the cassette, serial and Becker ports, cartridge ROM packs, save states,
+**Not emulated:** the cassette and serial ports, cartridge ROM packs, save states,
 real joysticks and the hi-res joystick interface.
 
 ## Hardware
@@ -44,8 +48,99 @@ real joysticks and the hi-res joystick interface.
 ```
 /coco/roms/coco3.rom    Color BASIC 3 / Extended BASIC, 32 KB  (required)
 /coco/roms/disk11.rom   Disk BASIC 1.1, 8 KB                    (for disks)
+/coco/roms/hdbdw3bc3.rom  HDB-DOS 1.4 for the CoCo 3 Becker port, 8 KB  (for DriveWire)
+/coco/roms/hdbdw3bc3t.rom the same with a 2 s DriveWire timeout, 8 KB   (optional)
 /coco/disks/            a good place for .dsk and .vhd images; new blank disks go here
+/coco/network.cfg       the Network setting and the WiFi network (optional)
 ```
+
+`network.cfg` is plain text, a `key=value` a line, for example:
+
+```
+network=on
+ssid=MyHomeNetwork
+password=my secret passphrase
+```
+
+With `network=on` the board joins that network at boot (WPA2, or an open network with no
+`password=` line or an empty one) and Setup > Network > WiFi shows `Connecting`, the IP address, or
+`Failed (reason)`; it retries on its own. The SSID is up to 32 bytes, the password 8 to 63.
+A value is everything after the first `=`, with spaces at both ends trimmed, so a password
+can hold `=` but cannot start or end with a space. The Network row changes only the
+`network=` line, the WiFi screen only `ssid=` and `password=`; other lines are kept. If only a cut-short `network.cfg.tmp` is on
+the card (a save interrupted by a power cut), a save from the menu fails rather than lose
+its lines: fix the file on a PC. The password is never printed on the serial port or shown
+on the screen (except as you type it on the WiFi screen).
+
+`debug=on|off` (default off) turns on the HTTP debug API; Setup > Network > Debug Server sets it. It
+needs `network=on` and a WiFi connection. See [docs/debug-api.md](docs/debug-api.md): with it
+you can read and write registers and memory, press keys, mount disks, take screenshots and
+trace the DriveWire port from a PC, with curl or an MCP bridge.
+
+### DriveWire
+
+The Becker port is the emulator-only DriveWire link: HDB-DOS (or NitrOS-9 built for the
+Becker port) talks through `$FF41`/`$FF42`, and the board passes the bytes over WiFi to a
+**DriveWire server on your LAN**: [pyDriveWire](https://github.com/n6il/pyDriveWire), DW4,
+lwwire or FujiNet-PC, listening on TCP port 65504. The disks are then the server's. Add to
+`network.cfg`:
+
+```
+network=on
+ssid=MyHomeNetwork
+password=my secret passphrase
+drivewire=on
+dw_host=192.168.1.20
+dw_port=65504
+dw_rom=standard
+```
+
+- `drivewire=on|off` (default off). The port is on only when this boot has `network=on`,
+  `drivewire=on` and a `dw_host=`. It does not need a WiFi network yet: with no `ssid=`,
+  HDB-DOS is still loaded and the port waits (`Waiting for WiFi`) until you join one from
+  the WiFi screen.
+- `dw_host=` the server's IPv4 address or name, up to 63 bytes (letters, digits, `.`, `-`).
+- `dw_port=` 1 to 65535, default 65504.
+- `dw_rom=standard|timeout` (default standard): which HDB-DOS goes in the cartridge slot.
+  `standard` is `/coco/roms/hdbdw3bc3.rom`; `timeout` is `hdbdw3bc3t.rom`, the same HDB-DOS
+  with a 2 s timeout in DWRead. **Standard waits for the server:** with the server down (at
+  boot or mid-command) the CoCo sits in DWRead with interrupts masked and looks frozen, as
+  on real hardware, and carries on by itself when the server answers. **Timeout** gives up
+  after 2 s and reports an I/O error instead.
+
+**DriveWire on swaps Disk BASIC for HDB-DOS**: `disk11.rom` is not loaded, so the floppy
+drives (`.dsk` through the WD1793) are not usable from BASIC; set `drivewire=off` to get them
+back. If the HDB-DOS file is missing or not 8 KB, the boot says so on the serial port and
+loads `disk11.rom` as usual. The boot's `ROMs loaded:` line names the cartridge ROM used.
+The port is always there, the server may not be: with no server connected `$FF41` says
+nothing is waiting and what the CoCo writes is kept and sent when the server connects (as
+real Becker hardware and TTGO-VGA32-COCO, not MAME, whose port with no socket reads `$5A`
+and lets HDB-DOS run on with junk). If the server drops while a request is still going
+out, the request is sent again whole on the next connection; one that had all gone out is
+lost with the connection, and the standard HDB-DOS then waits until a reset. A CoCo reset keeps the connection: what the server still sends for the old
+request is thrown away, and HDB-DOS's next command carries on. The connection is opened
+again only if it fails or the server closes it.
+
+**Single-connection servers** (pyDriveWire, FujiNet-PC) serve one connection at a time and
+ignore a new one while they think the old one is still open. A power cycle or a crash of the
+board sends no FIN, so the server keeps waiting on the dead connection and the board's new
+one times out (`Failed (116)`): **restart the server after a power cycle of the board.** A
+restart from the menu closes the connection properly first. The WiFi screen's panel
+has a `DriveWire` line: `Off`, `No host`, `Bad network.cfg`, `Waiting for WiFi`,
+`Connecting host:port`, `Connected host:port`, or `Failed (errno)` (`Failed (DNS)` when the
+name does not resolve), with retries after 1, 2, 4, 8, 16, then every 30 s.
+
+**Setup > Network > DriveWire** (F3 menu) edits these keys: a panel with the link, the bytes to and
+from the server and `Restart to apply` when the file differs from what this boot runs, then
+the rows **DriveWire** (On / Off), **Server** (the host, or `none`), **Port** and **Restart
+now** (asks Yes / No, then restarts the board). Each change is saved to `network.cfg` at once
+(the toggle at once, host and port on Enter), every other line kept; a bad host or port gives
+the reason on the status line and saves nothing. The new values apply after the restart.
+`dw_rom=` stays file-only. The DriveWire row shows `On`, `Off`, `On (no host)` or
+`On (Network Off)`.
+
+**pyDriveWire over WiFi needs `dw server timeout 5`**: with a shorter timeout it drops the
+status byte after a TCP retransmission (`cmdReadEx timeout getting crc` in its log).
 
 You supply the ROMs. The GIME character font is built in. The F3 menu can browse the
 whole card, so images can sit in any folder.
@@ -54,14 +149,45 @@ whole card, so images can sit in any folder.
 
 | Key | |
 |---|---|
-| F3 | Menu: mount and eject disks, joystick side, keyboard layout, monitor type, artifact colours, RAM size, CPU |
+| F3 | Menu (the supervisor): disks, machine (RAM size, CPU, monitor, artifact colours), setup (joystick side, perf overlay, and the Keyboard and Network menus), reset, about |
 | F11 | Performance overlay |
 | F12 | Reset (soft) |
 | Ctrl+F12 | Hard reset (power cycle) |
 
-In the menu, arrows move, Left/Right change a value, Enter applies, and Esc or F3 closes.
-A change of RAM size or CPU takes effect with a hard reset. Mounts and settings are not
-saved across power cycles.
+The menu is drawn like the supervisor of [TTGO-VGA32-COCO](https://github.com/reyco2000/TTGO-VGA32-COCO):
+a green box with six tiles (Disks, Machine, Setup, Reset, About, Resume), icon lists under
+them and small popups. Arrows move over the tiles and up and down the lists; Left/Right
+change a value; Enter opens or applies; Esc goes back one level (on the tiles it closes);
+F3 closes from anywhere. Disks lists drives 0 and 1 and hard disks 0 and 1 (Enter opens the
+file list, `.dsk` or `.vhd`, with PgUp/PgDn/Home/End), Eject and New blank disk. Memory and
+CPU open a picker with the current choice marked; picking the other asks No/Yes and on Yes
+hard-resets the CoCo with it. Machine's COMPOSITE-RGB Artifact row picks the artifact colours
+(Off, A, B); changing Monitor sets it to what that monitor shows.
+
+Setup has four rows: Joystick, Keyboard, Perf overlay and Network. Keyboard and Network open
+menus of their own (Esc comes back to their row); Setup's row shows a summary of each
+(`Symbol, English (US)`; `On`, `Off`, or `On` and the IP when connected).
+
+- **Setup > Keyboard**: Keyboard Mode (Symbol or Positional), Keyboard Language and Key
+  Mapper. Key Mapper shows the CoCo 3 keyboard: Enter on a key binds a PC key to it (Delete
+  clears, Esc cancels), T tests what keys type, C clears all; bindings are saved on the card.
+  Keyboard Language picks the PC keyboard's layout (Symbol mode; Positional mode always uses
+  US positions). The language and the bindings are kept in `/coco/keyboard.cfg` on the card.
+- **Setup > Network**: Network (Off/On), WiFi, DriveWire and Debug Server. Network is kept in
+  `/coco/network.cfg` and picks the memory layout at the next boot (`On (restart)` means
+  saved, not yet in use; restart the board to apply it). With Network On the WiFi row shows
+  the station's state (`Off`, `No SSID`, `Connecting`, the IP, `Failed (201)` with the reason
+  code, `Failed (retry)`, `Disconnected`, or `Not started` if WiFi could not be brought up).
+  Enter on it opens the WiFi screen: a status panel (state, SSID, IP, DriveWire) and Config
+  WiFi (scan, pick a network, type its password; `Other network...` asks for the name first;
+  R rescans), Connect (the saved network), Stop / Disconnect (until Connect or the next boot)
+  and Forget Credentials (asks first). A picked network is saved to `network.cfg`; if that
+  fails it is joined anyway for this boot and the panel says `Not saved: <reason>`. With
+  Network Off the screen only says `Set Network On and restart`. Typing uses the keyboard
+  language. DriveWire opens the DriveWire screen (above), and Debug Server turns the debug
+  API on or off.
+
+Reset asks Soft reset, Hard reset or Cancel. Mounts and the other settings are not saved across power cycles.
 
 ## Building
 
@@ -89,7 +215,11 @@ disk and stack counters every second.
   - the menu.
 - **Memory:**
   - the hot code is in IRAM;
-  - the top 64K of CoCo RAM is in internal RAM, the rest in PSRAM.
+  - the CoCo RAM is in PSRAM, except, with Network Off (the default), the 64K the power-on
+    map uses, which is internal so the VGA interrupt reads the screen fast (the ROM is in
+    PSRAM in both layouts);
+    Network On puts all of it in PSRAM to leave the internal RAM for WiFi. The setting is
+    read at boot.
 
 | Folder | |
 |---|---|
@@ -105,6 +235,7 @@ disk and stack counters every second.
 | [docs/gime.md](docs/gime.md) | The GIME: registers, MMU, video modes, timing, and how it maps onto the board |
 | [docs/coco3-audio.md](docs/coco3-audio.md) | The sound path from the PIAs to the DAC, and the fixes that made it clean |
 | [docs/hard-disk.md](docs/hard-disk.md) | The virtual hard disk: registers, and how it differs from MAME |
+| [docs/cpu6309.md](docs/cpu6309.md) | The HD6309: what comes from MAME, how one interpreter runs both CPUs, where it differs |
 | [docs/perf.md](docs/perf.md) | Timing budgets, measurements and what they cost |
 | [docs/acceptance.md](docs/acceptance.md) | Acceptance results on the real board |
 | [docs/superpowers/specs/](docs/superpowers/specs/) | Design spec |

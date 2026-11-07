@@ -17,6 +17,59 @@ std::atomic<uint32_t> g_ramBlocks{kBlockCount};
 std::atomic<CpuModel> g_cpuModel{CpuModel::MC6809};
 
 namespace {
+// Who holds the pause (PauseHolders' mask). g_pauseRequest follows it: see pauseHold.
+std::atomic<uint8_t> s_pauseMask{0};
+// What the machine runs now (set at each reset), for core 0; and core 1's own cycle count.
+std::atomic<uint32_t> s_runBlocks{kBlockCount};
+std::atomic<bool> s_run6309{false};
+uint64_t s_cpuCycles;
+std::atomic<bool> s_resetBusy{false};   // serviceReset between taking a request and finishing it
+std::atomic<bool> s_clearing{false};    // a hard reset's RAM clear under way (set by serviceReset, cleared by runClear)
+} // namespace
+
+void pauseHold(PauseOwner who, bool on)
+{
+    uint8_t m = s_pauseMask.load();
+    PauseHolders h;
+    do {
+        h.mask = m;
+        h.hold(who, on);
+    } while (!s_pauseMask.compare_exchange_weak(m, h.mask));
+    // Two holders on two tasks can store in the other order than their CASes ran: each one
+    // stores what the mask says, then looks again, and stores again if it moved meanwhile.
+    // The last to store saw the mask unchanged after its store, so the request matches it.
+    for (;;) {
+        const uint8_t now = s_pauseMask.load();
+        g_pauseRequest.store(now != 0);
+        if (s_pauseMask.load() == now) break;
+    }
+    // The caller's next read of g_paused stays after the store (emuTask's side: see there).
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+
+bool pauseHeld(PauseOwner who)
+{
+    PauseHolders h;
+    h.mask = s_pauseMask.load();
+    return h.held(who);
+}
+
+void emuMachineNow(uint32_t* blocks, bool* hd6309)
+{
+    *blocks = s_runBlocks.load(std::memory_order_relaxed);
+    *hd6309 = s_run6309.load(std::memory_order_relaxed);
+}
+
+uint64_t emuCpuCycles() { return s_cpuCycles; }
+
+// seq_cst all: busy is set before the exchange that takes a request; clearing is set before
+// busy drops, and drops only once the hard reset's RAM is all zero.
+bool emuResetPending()
+{
+    return g_resetRequest.load() != kResetNone || s_resetBusy.load() || s_clearing.load();
+}
+
+namespace {
 
 constexpr size_t kMinPsram = 512 * 1024;
 constexpr int64_t kTickUs = 1000000 / configTICK_RATE_HZ;
@@ -27,8 +80,8 @@ constexpr int kSysCore = 0, kEmuCore = 1;
 constexpr uint32_t kSysStack = 8192, kEmuStack = 4096;
 constexpr UBaseType_t kSysPriority = 1, kEmuPriority = configMAX_PRIORITIES - 1;
 
-// Core 1 times each reset, core 0 logs it. The hard reset's clear isn't in it: the machine
-// does that over the next frames (Coco3::ClearMode::Spread).
+// Core 1 times each reset, core 0 logs it. The hard reset's clear isn't in it: emuTask does
+// that afterwards, paced (runClear), running or paused (Coco3::ClearMode::Spread).
 std::atomic<uint32_t> s_resetUs{0}, s_resetBlocks{0};
 std::atomic<bool> s_reset6309{false};
 
@@ -49,6 +102,31 @@ void taskPrintStats()
     Serial.printf("tasks emuStackFree=%u sysStackFree=%u\n",
                   s_emuHandle ? unsigned(uxTaskGetStackHighWaterMark(s_emuHandle)) : 0u,
                   unsigned(uxTaskGetStackHighWaterMark(nullptr)));
+}
+#endif
+
+#ifdef GIME_TRACE
+// Core 0, from sysTask's loop: drains the video trace core 1 fills (emu/video_trace.h) to
+// the serial port, a line per entry. Serial blocks sysTask, never core 1: what doesn't fit
+// in the ring is dropped and counted. No task of its own: its stack would come out of the
+// internal RAM the SD file browser needs.
+constexpr int kTraceWakeMs = 20, kTraceWakesPerSecond = 1000 / kTraceWakeMs, kTraceBatch = 64;
+
+void traceDrain()
+{
+    static TracePrinter printer;    // keeps a snapshot's first half between calls
+    TraceEntry e;
+    char line[160];
+    for (int i = 0; i < kTraceBatch && g_machine.trace.pop(e); i++) {
+        const int n = printer.format(e, line, sizeof line);
+        if (n > 0) Serial.write(reinterpret_cast<const uint8_t*>(line), size_t(n));
+    }
+}
+
+void tracePrintCounters()
+{
+    Serial.printf("C writes=%u suppressed=%u dropped=%u\n", unsigned(g_machine.trace.writes()),
+                  unsigned(g_machine.trace.suppressed()), unsigned(g_machine.trace.dropped()));
 }
 #endif
 
@@ -102,19 +180,50 @@ void sysTask(void*)
         fatalHalt(msg);
     }
 
-    int failedBlock = -1;
-    if (!allocateCocoRam(g_machine, &failedBlock)) {
-        snprintf(msg, sizeof msg, "Out of memory: CoCo RAM block 0x%02X", failedBlock);
+    // The card before the memory: the Network setting on it picks the layout (ram_alloc.cpp),
+    // fixed until the next boot. No card or no file is Off; loadRoms then says what is missing.
+    NetWifi wifi;
+    WifiCfg wifiCfg;
+    NetDw dw;
+    DwCfg dwCfg;
+    const bool network = networkConfigLoad(&wifi, &wifiCfg, &dw, &dwCfg);
+    // The Becker port and HDB-DOS in place of Disk BASIC: Network On, drivewire=on, a dw_host.
+    const bool drivewire = network && dwCfg == DwCfg::Ok;
+    const char* const mode = network ? "network on" : "network off";
+    if (!allocateRomBuffers(g_machine)) {
+        snprintf(msg, sizeof msg, "Out of memory: ROM buffers (56K PSRAM, %s)", mode);
         fatalHalt(msg);
     }
-    printHeap("after RAM");
+    printHeap("after ROM buffers");
+
+    int failedBlock = -1;
+    if (!allocateCocoRam(g_machine, network, &failedBlock)) {
+        snprintf(msg, sizeof msg, "Out of memory: CoCo RAM block 0x%02X (%s)", failedBlock, mode);
+        fatalHalt(msg);
+    }
+    Serial.printf("memory layout: %s, internal free=%u largest=%u dma free=%u psram free=%u\n", mode,
+                  unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+                  unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
+                  unsigned(heap_caps_get_free_size(MALLOC_CAP_DMA)),
+                  unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+#ifdef GIME_TRACE
+    // 32 KB: internal RAM can't hold it.
+    auto* const traceBuf = static_cast<TraceEntry*>(heap_caps_calloc(VideoTrace::kSize, sizeof(TraceEntry), MALLOC_CAP_SPIRAM));
+    if (!traceBuf) fatalHalt("Out of memory: trace ring");
+    g_machine.trace.attach(traceBuf);
+#endif
 
     RomSet roms{};
     const char* failedName = "";
     size_t expected = 0;
-    const RomError e = loadRoms(roms, &failedName, &expected);
+    const RomError e = loadRoms(roms, &failedName, &expected, drivewire ? dwRomFile(dw.romTimeout) : nullptr);
     if (e != RomError::Ok) fatalRom(e, failedName, expected);
-    Serial.println("ROMs loaded");
+    Serial.printf("ROMs loaded: coco3.rom, cartridge %s%s\n", roms.cartName,
+                  drivewire ? ", Becker port on ($FF41/$FF42)" : "");
+    if (drivewire)
+        Serial.printf("rom: %s %s, %s %s\n", kDwRomStandard, dwRomPresent(false) ? "present" : "missing or not 8 KB",
+                      kDwRomTimeout, dwRomPresent(true) ? "present" : "missing or not 8 KB");
+    g_machine.setBeckerEnabled(drivewire);
 
     g_machine.loadRoms(roms.coco3, roms.disk);
     freeRoms(roms);
@@ -125,6 +234,23 @@ void sysTask(void*)
     const uint32_t resetUs = uint32_t(esp_timer_get_time() - r0);
     Serial.printf("reset: %uK RAM, %s, %u us\n", unsigned(g_machine.mem.blockCount() * 8),
                   g_machine.cpu.model() == CpuModel::HD6309 ? "6309" : "6809", unsigned(resetUs));
+    s_runBlocks.store(g_machine.mem.blockCount(), std::memory_order_relaxed);
+    s_run6309.store(g_machine.cpu.model() == CpuModel::HD6309, std::memory_order_relaxed);
+
+#ifdef GIME_TRACE
+    Serial.println("GIME_TRACE on: pc=instruction start, SAM on bit change, F=state at frame start");
+#endif
+
+    // WiFi here: past the memory and the ROMs, before emuTask and vgaBegin, as starting it
+    // may write flash (PHY calibration), and with the cache off the VGA interrupt would
+    // read PSRAM (docs/gime.md). It never halts: a failure leaves WiFi off.
+    wifiBegin(network, wifiCfg, wifi);
+    for (volatile char* p = wifi.password; p < wifi.password + sizeof wifi.password; p++) *p = 0;
+    printHeap("after wifi");
+    // Its task only waits for WiFi until emuTask runs, and starts no flash writes.
+    dwBegin(network, dwCfg, dw);
+    // Only records the setting: the server starts from debugTick, once WiFi is up.
+    debugBegin(network, networkDebugSaved());
 
     // emuTask may never yield when behind, so core 1's idle task may starve. The
     // Arduino sdkconfig does not subscribe it, which reads as INVALID_ARG here;
@@ -161,10 +287,23 @@ void sysTask(void*)
     taskPinReport();
     printHeap("input up");
 
+#ifdef GIME_TRACE
+    // Wakes every 20 ms to drain the trace; the once-a-second work runs every 50th wake.
+    for (int wake = 1;; wake++) {
+        vTaskDelay(pdMS_TO_TICKS(kTraceWakeMs));
+        traceDrain();
+        if (wake < kTraceWakesPerSecond) continue;
+        wake = 0;
+        tracePrintCounters();
+#else
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));
+#endif
         perfPrint();
         printReset();
+        wifiTick();
+        dwTick();
+        debugTick();
         perfOverlayUpdate();
 #ifdef VGA_STATS
         vgaPrintStats();
@@ -175,6 +314,44 @@ void sysTask(void*)
 #endif
     }
 }
+
+// Core 1, emuTask only, between frames or in the pause loop: a reset asked for with
+// menuRequestReset. Here and not on the core that asked: nothing else may touch the machine.
+void serviceReset()
+{
+    if (g_resetRequest.load(std::memory_order_relaxed) == kResetNone) return;
+    s_resetBusy.store(true);
+    const int request = g_resetRequest.exchange(kResetNone);
+    // A new RAM size or CPU only comes with a hard reset, which clears the RAM in
+    // this task's slack or pause loop, paced (runClear), with the CPU held: one 2 MB
+    // memset here starved the VGA interrupt of PSRAM (Task 27). 2 MB takes about 0.6 s.
+    g_machine.setRamBlocks(g_ramBlocks.load(std::memory_order_relaxed));
+    g_machine.setCpuModel(g_cpuModel.load(std::memory_order_relaxed));
+    const int64_t r0 = esp_timer_get_time();
+    g_machine.reset(request == kResetHard, Coco3::ClearMode::Spread);
+    s_resetUs.store(uint32_t(esp_timer_get_time() - r0), std::memory_order_relaxed);
+    s_reset6309.store(g_machine.cpu.model() == CpuModel::HD6309, std::memory_order_relaxed);
+    s_resetBlocks.store(g_machine.mem.blockCount(), std::memory_order_release);
+    s_runBlocks.store(g_machine.mem.blockCount(), std::memory_order_relaxed);
+    s_run6309.store(g_machine.cpu.model() == CpuModel::HD6309, std::memory_order_relaxed);
+    // Before busy drops, so emuResetPending never reads false between the two.
+    if (g_machine.clearRemaining()) s_clearing.store(true);
+    s_resetBusy.store(false);
+}
+
+// Core 1: the hard reset's clear, in ClearPacer's chunks with gaps, until it is done or the
+// deadline; now() at the end. emuResetPending turns false once the last chunk is out.
+int64_t runClear(int64_t deadline)
+{
+    static ClearPacer pacer;
+    const int64_t t = pacer.run(g_machine, deadline, [] { return int64_t(esp_timer_get_time()); });
+    if (!g_machine.clearRemaining()) s_clearing.store(false);
+    return t;
+}
+
+// The pause loop's share of a tick for the clear: the rest of the tick is the yield. At
+// ClearPacer's duty, 2 MB takes about 0.8 s paused.
+constexpr int64_t kPauseClearUs = 4000;
 
 } // namespace
 
@@ -187,35 +364,36 @@ void emuTask(void*)
 
     for (;;) {
         if (g_pauseRequest.load(std::memory_order_acquire)) {
-            g_paused.store(true, std::memory_order_release);
-            while (g_pauseRequest.load(std::memory_order_acquire)) {
-                diskCore1Service();
-                vTaskDelay(1);
-            }
-            g_paused.store(false, std::memory_order_release);
+            // Looked at again once g_paused is false: a holder that took the pause just as it
+            // ended may have read the old g_paused (true) as its acknowledgement, so no frame
+            // runs until the request is seen clear after that store (seq_cst both sides).
+            do {
+                g_paused.store(true);
+                while (g_pauseRequest.load(std::memory_order_acquire)) {
+                    // A reset asked for while paused happens now, as TTGO's in place: the
+                    // machine stays paused (g_paused untouched). A hard reset's clear goes
+                    // on here too, paced, a few ms a tick, then the yield, so a reset's
+                    // reply (requestReset waits for the clear) never needs a resume.
+                    serviceReset();
+                    diskCore1Service();
+                    debugCore1Service();
+                    if (g_machine.clearRemaining()) runClear(esp_timer_get_time() + kPauseClearUs);
+                    vTaskDelay(1);
+                }
+                g_paused.store(false);
+            } while (g_pauseRequest.load());
             t0 = start = esp_timer_get_time();
             n = 0;
         }
-        // Here and not on the core that asked: nothing else may touch the machine.
-        if (g_resetRequest.load(std::memory_order_relaxed) != kResetNone) {
-            const int request = g_resetRequest.exchange(kResetNone, std::memory_order_acquire);
-            // A new RAM size or CPU only comes with a hard reset, which clears the RAM in
-            // this task's slack, paced (ClearPacer), with the CPU held: one 2 MB memset here
-            // starved the VGA interrupt of PSRAM (Task 27). 2 MB takes about 0.6 s.
-            g_machine.setRamBlocks(g_ramBlocks.load(std::memory_order_relaxed));
-            g_machine.setCpuModel(g_cpuModel.load(std::memory_order_relaxed));
-            const int64_t r0 = esp_timer_get_time();
-            g_machine.reset(request == kResetHard, Coco3::ClearMode::Spread);
-            s_resetUs.store(uint32_t(esp_timer_get_time() - r0), std::memory_order_relaxed);
-            s_reset6309.store(g_machine.cpu.model() == CpuModel::HD6309, std::memory_order_relaxed);
-            s_resetBlocks.store(g_machine.mem.blockCount(), std::memory_order_release);
-        }
+        serviceReset();
         diskCore1Service();
+        debugCore1Service();
 
 #ifdef VGA_STATS
         perfNoteFill(g_machine.audio.size());
 #endif
         g_machine.runFrame();
+        s_cpuCycles += g_machine.cpuCyclesLastFrame;
 #ifdef VGA_STATS
         perfNoteFill(g_machine.audio.size());
 #endif
@@ -237,8 +415,7 @@ void emuTask(void*)
         int64_t t2;
         if (g_machine.clearRemaining()) {
             // The slack is the clear's, in chunks with gaps; no sleep until it's done.
-            static ClearPacer pacer;
-            t2 = pacer.run(g_machine, next, [] { return int64_t(esp_timer_get_time()); });
+            t2 = runClear(next);
         } else {
             if (remain > 2 * kTickUs) vTaskDelay(TickType_t(remain / kTickUs - 1));   // lets core 1's idle task run
             t2 = esp_timer_get_time();

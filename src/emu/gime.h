@@ -62,6 +62,13 @@ public:
     // (coco_state::floating_bus_read), so the machine supplies it.
     void setFloatingBus(uint8_t v) { floating_ = v; }
 
+#ifdef GIME_TRACE
+    // For the video trace (emu/video_trace.h) only.
+    uint16_t samBits() const { return sam_; }
+    bool legacyLatched() const { return legacy_; }
+    uint32_t traceVideoBase() const { return videoBase(); }
+#endif
+
 private:
     static constexpr uint16_t kSamTy = 0x8000, kSamR1 = 0x1000, kSamR0 = 0x0800;
 

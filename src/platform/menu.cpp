@@ -2,7 +2,8 @@
 // copyright-holders:reyco
 // The F3 menu's effects on the machine. Runs on inputTask (platform.h says why), at low
 // priority on core 0: VGA and audio, in their interrupt and higher-priority task, go on
-// through whatever the card is doing here. All the VGA interrupt sees of it is the cells.
+// through whatever the card is doing here. All the VGA interrupt sees of it is the pixel
+// overlay, painted here through MenuCanvas (menu_logic.h decides what, menu_draw.h how).
 #include <Arduino.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -12,8 +13,10 @@
 #include <cstdio>
 #include <string>
 #include "esp_heap_caps.h"
+#include "esp_system.h"
 #include "emu/jvc.h"
 #include "emu/render.h"
+#include "platform/menu_canvas.h"
 #include "platform/platform.h"
 #include "platform/sd_backend.h"
 
@@ -21,7 +24,8 @@ using namespace emu;
 
 namespace {
 
-static_assert(kMenuCols == kVgaOverlayCols && kMenuRows == kVgaOverlayRows, "the menu is drawn on the overlay");
+static_assert(kVgaPixelWidth == menudraw::DISPLAY_WIDTH && kVgaPixelHeight == menudraw::DISPLAY_HEIGHT,
+              "the menu is drawn on the pixel overlay");
 static_assert(std::char_traits<char>::length(kSdMountPath) + kMenuPathSize == 128, "sd_disk.cpp's kMaxPath");
 
 // The list's block: 256 names of 37 characters. RAM a byte can be stored to, as plain
@@ -33,13 +37,19 @@ constexpr uint32_t kListCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
 constexpr size_t kHeapFloor = 6 * 1024;
 constexpr int kBlankTracks = 35, kBlankSides = 1;
 
-// Internal RAM, as vgaSetOverlay wants.
-uint8_t s_cells[kVgaOverlayCols * kVgaOverlayRows];
+// The pixel overlay's buffer (PSRAM, vgaPixelBuffer) and the canvas on it, set up at the
+// first open. Painted while it is on screen: a change can only tear for a frame.
+uint8_t* s_pixels;
+MenuCanvas s_canvas{nullptr};
 MenuModel s_model;
 bool s_active;
 uint32_t s_openedAt;
+uint32_t s_polledAt;
+// How often an open menu looks at the WiFi state, which changes on its own.
+constexpr uint32_t kPollWifiMs = 250;
+constexpr uint32_t kSyncWaitMs = 200;       // menuOpen's wait for the disk layer (syncDrives)
 
-void show() { s_model.render(s_cells); }
+void show() { s_model.render(s_canvas); }
 
 void logHeap(const char* what)
 {
@@ -49,30 +59,45 @@ void logHeap(const char* what)
                   unsigned(heap_caps_get_largest_free_block(kListCaps)));
 }
 
+// A binding changed in the Key Mapper: kept on the card.
+void keymapChanged()
+{
+    if (!keyboardConfigSave(KbdLang(s_model.settings().lang))) s_model.setStatus("Cannot save keyboard settings");
+}
+
 void freeList() { heap_caps_free(s_model.list().clear()); }
+
+// The WiFi screen's network list: PSRAM, from a scan's end until the screen is done with it.
+void freeNets() { heap_caps_free(s_model.takeNets()); }
 
 void close()
 {
     freeList();
+    if (s_model.wifiScanning()) wifiScanCancel();
+    freeNets();
     s_model.hideList();
-    vgaSetOverlay(s_cells, false);
+    vgaSetPixelOverlay(s_pixels, false);
     perfOverlaySuspend(false);
     s_active = false;
-    g_pauseRequest.store(false, std::memory_order_release);
-    while (g_paused.load(std::memory_order_acquire)) vTaskDelay(1);     // or the next open could see a stale ack
-    audioMute(false);
+    // An API pause (debug server) outlives the menu: the machine stays paused, and silent.
+    pauseHold(PauseOwner::Menu, false);
+    while (!g_pauseRequest.load(std::memory_order_acquire) && g_paused.load(std::memory_order_acquire))
+        vTaskDelay(1);
+    if (!pauseHeld(PauseOwner::Api)) audioMute(false);
     Serial.printf("menu: closed after %u ms\n", unsigned(millis() - s_openedAt));
 }
 
 void reset(int kind)
 {
-    // Takes effect on the machine's next frame, which is the resume.
+    // emuTask takes it at its next pause tick, the menu's pause still held, or else at its
+    // next frame; a hard reset's RAM clear then goes on paced, paused or running, with the
+    // CPU held until it is done (main.cpp).
     menuRequestReset(g_resetRequest, kind);
     close();
 }
 
 // The list on the screen stays there until this has the next one: the old one is freed
-// first, but the cells keep what they showed.
+// first, but the pixels keep what they showed.
 void readFolder()
 {
     s_model.setStatus("Reading the card...");
@@ -107,6 +132,33 @@ void mountPath(int drive, const char* path, const char* name)
         s_model.setDrive(drive, nullptr);
         s_model.setStatus(err);
         Serial.printf("menu: %s: %s\n", path, err);
+    }
+}
+
+// What the drives hold now, mounts made elsewhere (the debug API) included. A mount or flush
+// still running past waitMs in all (a big image mounted from the API, say) leaves those
+// names as they were and s_syncPending set: menuPoll tries again, so PS/2 keeps draining.
+bool s_syncPending;
+
+void syncDrives(uint32_t waitMs)
+{
+    const uint32_t t0 = millis();
+    char path[kMenuPathSize];
+    uint32_t bytes;
+    bool ro, dirty;
+    s_syncPending = false;
+    for (int d = 0; d < kMenuDrives; d++) {
+        const uint32_t spent = millis() - t0;
+        const uint32_t left = spent < waitMs ? waitMs - spent : 0;
+        const DiskQuery q = d >= kMenuHardDisk0
+                                ? vhdInfo(d - kMenuHardDisk0, path, sizeof path, &bytes, &ro, &dirty, left)
+                                : diskInfo(d, path, sizeof path, &bytes, &ro, &dirty, left);
+        if (q == DiskQuery::Busy) {
+            s_syncPending = true;
+            continue;
+        }
+        const char* slash = q == DiskQuery::Mounted ? strrchr(path, '/') : nullptr;
+        s_model.setDrive(d, q == DiskQuery::Mounted ? (slash ? slash + 1 : path) : nullptr);
     }
 }
 
@@ -197,25 +249,176 @@ void newBlank(int drive)
     }
 }
 
+// --- the WiFi screen ---------------------------------------------------------------
+
+// The panel and the WiFi row's value (Setup > Network), as the station has them now. True if either changed.
+bool pollWifiState()
+{
+    char wifi[kMenuNameCols + 1];
+    wifiStatusText(wifi, sizeof wifi);
+    WifiPanel panel;
+    wifiPanel(&panel);
+    dwStatusText(panel.dw, sizeof panel.dw);
+    const bool row = s_model.setWifi(wifi);
+    return s_model.setWifiPanel(panel) || row;
+}
+
+bool pollDebugText()
+{
+    char text[24];
+    debugStatusText(text, sizeof text);
+    return s_model.setDebugText(text);
+}
+
+// --- the DriveWire screen ----------------------------------------------------------
+
+// The panel's link line and byte counts. True if they changed.
+bool pollDw()
+{
+    char link[64];
+    dwStatusText(link, sizeof link);
+    DwStats st;
+    dwStats(&st);
+    return s_model.setDwPanel(link, st.toServer, st.fromServer);
+}
+
+// DwToggle and DwSave: the one shared save, under network.cfg's lock. Blocks inputTask on the
+// card as the WiFi screen's saves do.
+void dwSave()
+{
+    bool on;
+    NetDw dw;
+    s_model.dwPending(&on, &dw);
+    char why[48];
+    s_model.dwSaveResult(networkConfigSaveDw(on, dw, why, sizeof why));
+}
+
+// Restart now, Yes: as /api/bus, the disks flushed and the server's connection closed with
+// a FIN first (single-connection servers, README).
+void dwRestart()
+{
+    s_model.setStatus("Restarting...");
+    show();
+    diskFlushAll();
+    dwShutdown(1000);
+    Serial.println("menu: DriveWire screen, restarting");
+    Serial.flush();
+    esp_restart();
+}
+
+void wifiScan()
+{
+    freeNets();
+    if (!wifiDriverUp()) s_model.wifiScanFailed("WiFi is not running");
+    else if (!wifiScanStart()) s_model.wifiScanFailed("Cannot scan now");
+}
+
+// The scan has ended: its networks into a PSRAM block the list keeps.
+void wifiScanEnded()
+{
+    auto* nets = static_cast<WifiNet*>(heap_caps_malloc(kWifiNetsMax * sizeof(WifiNet), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    const int n = nets ? wifiScanTake(nets, kWifiNetsMax) : -1;
+    if (!nets) wifiScanCancel();
+    if (n < 0) {
+        heap_caps_free(nets);
+        s_model.wifiScanFailed("Scan failed");
+    } else if (!s_model.wifiScanResult(nets, n)) {
+        heap_caps_free(nets);
+    }
+}
+
+// Saved first, then joined: a save that fails still connects, for this boot only.
+void wifiConnectNew()
+{
+    freeNets();
+    NetWifi w;
+    s_model.takePick(&w);
+    char why[32], note[kMenuCols + 1] = "";
+    if (!networkConfigSaveWifi(w.ssid, w.password, why, sizeof why)) snprintf(note, sizeof note, "Not saved: %s", why);
+    s_model.setWifiNote(note);
+    s_model.setWifiSaved(networkSavedSsid());
+    if (!wifiDriverUp()) s_model.setStatus("WiFi is not running");
+    else if (!wifiConnectTo(w)) s_model.setStatus("Cannot connect: see Serial");
+    for (volatile char* p = reinterpret_cast<char*>(&w); p < reinterpret_cast<char*>(&w) + sizeof w; p++) *p = 0;
+}
+
+void wifiConnectSaved()
+{
+    if (!wifiDriverUp()) {
+        s_model.setStatus("WiFi is not running");
+        return;
+    }
+    NetWifi w;
+    const WifiCfg cfg = networkConfigReadWifi(&w);
+    if (cfg == WifiCfg::Ok) {
+        if (!wifiConnectTo(w)) s_model.setStatus("Cannot connect: see Serial");
+    } else {
+        s_model.setStatus(cfg == WifiCfg::None ? "No saved network" : "Bad network.cfg");
+    }
+    for (volatile char* p = reinterpret_cast<char*>(&w); p < reinterpret_cast<char*>(&w) + sizeof w; p++) *p = 0;
+}
+
+void wifiForget()
+{
+    char why[32], msg[kMenuCols + 1];
+    const bool ok = networkConfigSaveWifi(nullptr, nullptr, why, sizeof why);
+    wifiForgetDriver();
+    s_model.setWifiSaved(networkSavedSsid());
+    if (ok) s_model.setWifiNote("");
+    snprintf(msg, sizeof msg, ok ? "WiFi network forgotten" : "Not forgotten: %s", why);
+    s_model.setStatus(msg);
+}
+
 } // namespace
+
+// What a key left to do, and the repaint.
+static void apply(MenuAct act);
 
 bool menuActive() { return s_active; }
 
 void menuOpen()
 {
     if (s_active) return;
+    if (!s_pixels) {
+        s_pixels = vgaPixelBuffer();
+        if (!s_pixels) {
+            Serial.println("menu: no pixel overlay buffer (PSRAM allocation failed), menu not opened");
+            return;
+        }
+        s_canvas = MenuCanvas(s_pixels);
+        const MenuFont* fonts = menuBoardFonts();
+        s_canvas.setFonts(&fonts[0], &fonts[1], &fonts[2]);
+    }
     s_openedAt = millis();
-    g_pauseRequest.store(true, std::memory_order_release);
+    pauseHold(PauseOwner::Menu, true);
     while (!g_paused.load(std::memory_order_acquire)) vTaskDelay(1);
     audioMute(true);
     diskFlushAll();
+    syncDrives(kSyncWaitMs);
     perfOverlaySuspend(true);
     s_model.setPerfOn(perfOverlayOn());
     s_model.setRam2M(g_ramBlocks.load(std::memory_order_relaxed) == kMaxBlockCount);
     s_model.setCpu6309(g_cpuModel.load(std::memory_order_relaxed) == CpuModel::HD6309);
-    s_model.setStatus("");
-    show();
-    vgaSetOverlay(s_cells, true, true);
+    s_model.setLanguage(uint8_t(inputLanguage()));
+    s_model.setNetwork(networkSaved(), networkRunning());
+    {
+        NetDw dw;
+        const bool on = networkDwSaved(&dw);
+        s_model.setDwSaved(on, dw);
+        s_model.setDwRunning(networkDwBootOn(), dwConfig());
+        pollDw();
+    }
+    pollWifiState();
+    s_model.setWifiSaved(networkSavedSsid());
+    pollDebugText();
+    s_polledAt = millis();
+    s_model.setRemap(&inputRemap());
+    s_model.setKeyNamer(inputKeyName);
+    s_model.setAboutStats(heap_caps_get_free_size(kListCaps), ESP.getFreePsram());
+    s_model.setBuildDate(firmwareBuildDateRaw());
+    s_model.reopen();
+    show();     // the whole screen, before it goes up
+    vgaSetPixelOverlay(s_pixels, true);
     s_active = true;
     Serial.printf("menu: open in %u ms\n", unsigned(millis() - s_openedAt));
 }
@@ -223,7 +426,19 @@ void menuOpen()
 void menuKey(MenuKey key, bool first)
 {
     if (!s_active) return;
-    const MenuAct act = s_model.key(key, first);
+    apply(s_model.key(key, first));
+}
+
+void menuTextKey(TextKey key, uint8_t ascii, bool first)
+{
+    if (!s_active) return;
+    apply(s_model.textKey(key, ascii, first));
+}
+
+bool menuWantsText() { return s_active && s_model.wantsText(); }
+
+static void apply(MenuAct act)
+{
     const MenuSettings& set = s_model.settings();
     switch (act) {
     case MenuAct::None:
@@ -262,6 +477,11 @@ void menuKey(MenuKey key, bool first)
     case MenuAct::Keyboard:
         inputSetKeyMapMode(set.positional ? KeyMapMode::Positional : KeyMapMode::Symbol);
         break;
+    case MenuAct::Language:
+        // The task applies it within a few ms, and in Positional mode keeps the US layout.
+        inputSetLanguage(KbdLang(set.lang));
+        if (!keyboardConfigSave(KbdLang(set.lang))) s_model.setStatus("Cannot save keyboard settings");
+        break;
     case MenuAct::Monitor:
         // Colours first: the artifact mixer works from the monitor's. Both only rewrite
         // tables the interrupt reads, so at worst a frame shows a mix, and it is safe to run
@@ -274,16 +494,59 @@ void menuKey(MenuKey key, bool first)
         break;
     case MenuAct::Memory:
     case MenuAct::Cpu:
-        // Both rows' choices, whichever row it was: emuTask, on core 1, gives them to the
-        // machine at the hard reset, and the reset request's release store publishes them.
+        // The one picked and the other as the machine has it: emuTask, on core 1, gives them
+        // to the machine at the hard reset, and the reset request's release store publishes them.
         g_ramBlocks.store(set.ram2M ? kMaxBlockCount : kBlockCount, std::memory_order_relaxed);
         g_cpuModel.store(set.cpu6309 ? CpuModel::HD6309 : CpuModel::MC6809, std::memory_order_relaxed);
         Serial.printf("menu: memory %s, CPU %s, hard reset\n", set.ram2M ? "2M" : "512K", set.cpu6309 ? "6309" : "6809");
         reset(kResetHard);
         return;
+    case MenuAct::KeymapChanged:
+        keymapChanged();
+        break;
+    case MenuAct::Network:
+        // For the next boot only: the layout stays as this boot made it.
+        s_model.networkSaveResult(networkConfigSave(set.network));
+        break;
     case MenuAct::Perf:
         perfToggleOverlay();
         break;
+    case MenuAct::WifiScan:
+        wifiScan();
+        break;
+    case MenuAct::WifiScanCancel:
+        wifiScanCancel();
+        break;
+    case MenuAct::WifiCloseNets:
+        freeNets();
+        break;
+    case MenuAct::WifiConnectNew:
+        wifiConnectNew();
+        pollWifiState();
+        break;
+    case MenuAct::WifiConnectSaved:
+        wifiConnectSaved();
+        pollWifiState();
+        break;
+    case MenuAct::WifiDisconnect:
+        wifiDisconnect();
+        pollWifiState();
+        break;
+    case MenuAct::WifiForget:
+        wifiForget();
+        pollWifiState();
+        break;
+    case MenuAct::DebugToggle:
+        if (!debugSetEnabled(!debugEnabled())) s_model.setStatus("cannot write the card");
+        pollDebugText();
+        break;
+    case MenuAct::DwToggle:
+    case MenuAct::DwSave:
+        dwSave();
+        break;
+    case MenuAct::DwRestart:
+        dwRestart();
+        return;
     case MenuAct::SoftReset:
         reset(kResetSoft);
         return;
@@ -291,5 +554,32 @@ void menuKey(MenuKey key, bool first)
         reset(kResetHard);
         return;
     }
+    show();
+}
+
+void menuPoll()
+{
+    if (!s_active || millis() - s_polledAt < kPollWifiMs) return;
+    s_polledAt = millis();
+    if (s_model.wifiScanning() && wifiScanDone()) {
+        wifiScanEnded();
+        pollWifiState();
+        show();
+        return;
+    }
+    const bool wifi = pollWifiState();
+    const bool dbg = pollDebugText();
+    const bool dw = pollDw();
+    const bool drives = s_syncPending;
+    if (drives) syncDrives(0);      // a try only: the poll never waits on the disks
+    if (wifi || dbg || dw || drives) show();    // a row or a panel alone, if on show
+}
+
+bool menuWantsRawKey() { return s_active && s_model.wantsRawKey(); }
+
+void menuRawKey(uint16_t id, uint16_t vk, bool bindable, const char* name, const char* describe)
+{
+    if (!s_active) return;
+    if (s_model.rawKey(id, vk, bindable, name, describe) == MenuAct::KeymapChanged) keymapChanged();
     show();
 }

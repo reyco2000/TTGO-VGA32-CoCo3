@@ -3,6 +3,7 @@
 // Mapped by CoCo keycap legends (CoCo 3 keyboard): shift+1..9 = ! " # $ % & ' ( ),
 // shift+: = *, shift+- = =, shift+; = +, shift+, . / = < > ?.
 #include "emu/keymap.h"
+#include <cstdio>
 
 namespace emu {
 
@@ -12,6 +13,50 @@ struct Map { bool valid; CocoKey coco; S sh; };
 
 Map none() { return {false, CocoKey::AT, S::Real}; }
 
+struct Remap { const char* label; CocoKey coco; S sh; };
+// TTGO-VGA32-COCO KM_CHARS (hal_keyboard.cpp): * really is SHIFT+:, + is SHIFT+;. The arrows,
+// ALT, CTRL, CLEAR, F1 and F2 leave SHIFT alone, so CoCo SHIFT+arrow stays reachable.
+const Remap kRemap[kRemapCount] = {
+  {"!", CocoKey::K1, S::Force},       {"\"", CocoKey::K2, S::Force},    {"#", CocoKey::K3, S::Force},
+  {"$", CocoKey::K4, S::Force},       {"%", CocoKey::K5, S::Force},     {"&", CocoKey::K6, S::Force},
+  {"'", CocoKey::K7, S::Force},       {"(", CocoKey::K8, S::Force},     {")", CocoKey::K9, S::Force},
+  {":", CocoKey::COLON, S::Suppress}, {"*", CocoKey::COLON, S::Force},  {"-", CocoKey::MINUS, S::Suppress},
+  {"=", CocoKey::MINUS, S::Force},    {"@", CocoKey::AT, S::Suppress},  {"+", CocoKey::SEMI, S::Force},
+  {";", CocoKey::SEMI, S::Suppress},  {"<", CocoKey::COMMA, S::Force},  {">", CocoKey::PERIOD, S::Force},
+  {",", CocoKey::COMMA, S::Suppress}, {".", CocoKey::PERIOD, S::Suppress},
+  {"?", CocoKey::SLASH, S::Force},    {"/", CocoKey::SLASH, S::Suppress},
+  {"ARROW UP", CocoKey::UP, S::Real},     {"ARROW DOWN", CocoKey::DOWN, S::Real},
+  {"ARROW LEFT", CocoKey::LEFT, S::Real}, {"ARROW RIGHT", CocoKey::RIGHT, S::Real},
+  {"ALT", CocoKey::ALT, S::Real},     {"CTRL", CocoKey::CTRL, S::Real}, {"CLEAR", CocoKey::CLEAR, S::Real},
+  {"F1", CocoKey::F1, S::Real},       {"F2", CocoKey::F2, S::Real},
+};
+
+// CoCo matrix cell names, indexed by CocoKey.
+const char* const kMatrixName[56] = {
+  "@", "A", "B", "C", "D", "E", "F", "G",
+  "H", "I", "J", "K", "L", "M", "N", "O",
+  "P", "Q", "R", "S", "T", "U", "V", "W",
+  "X", "Y", "Z", "UP", "DOWN", "LEFT", "RIGHT", "SPACE",
+  "0", "1", "2", "3", "4", "5", "6", "7",
+  "8", "9", ":", ";", ",", "-", ".", "/",
+};
+const char* matrixName(CocoKey k)
+{
+  static const char* const top[8] = {"ENTER", "CLEAR", "BREAK", "ALT", "CTRL", "F1", "F2", "SHIFT"};
+  int v = static_cast<int>(k);
+  return v < 48 ? kMatrixName[v] : top[v - 48];
+}
+
+bool isRemap(PcKey k)
+{
+  return k >= PcKey::Remap0 && k <= PcKey::Remap30;
+}
+Map remapMap(PcKey k)
+{
+  const Remap& r = kRemap[static_cast<int>(k) - static_cast<int>(PcKey::Remap0)];
+  return {true, r.coco, r.sh};
+}
+
 Map symbolMap(PcKey k)
 {
   int v = static_cast<int>(k);
@@ -19,8 +64,11 @@ Map symbolMap(PcKey k)
   int d0 = static_cast<int>(PcKey::D0), d9 = static_cast<int>(PcKey::D9);
   if (v >= a && v <= z)
     return {true, static_cast<CocoKey>(static_cast<int>(CocoKey::A) + v - a), S::Real};
+  // Suppress: a layout that makes digits with SHIFT (AZERTY) still types the digit. On a US
+  // layout a digit key never comes with shift, so nothing changes there.
   if (v >= d0 && v <= d9)
-    return {true, static_cast<CocoKey>(static_cast<int>(CocoKey::K0) + v - d0), S::Real};
+    return {true, static_cast<CocoKey>(static_cast<int>(CocoKey::K0) + v - d0), S::Suppress};
+  if (isRemap(k)) return remapMap(k);
   switch (k) {
     case PcKey::EXCLAIM:    return {true, CocoKey::K1, S::Force};
     case PcKey::QUOTEDBL:   return {true, CocoKey::K2, S::Force};
@@ -67,6 +115,10 @@ Map symbolMap(PcKey k)
 // is *), PC = is - (and shift is =), and @ is on PC [.
 Map positionalMap(PcKey k)
 {
+  int v = static_cast<int>(k);
+  int d0 = static_cast<int>(PcKey::D0), d9 = static_cast<int>(PcKey::D9);
+  if (v >= d0 && v <= d9)  // the key at the position, with the real shift
+    return {true, static_cast<CocoKey>(static_cast<int>(CocoKey::K0) + v - d0), S::Real};
   switch (k) {
     case PcKey::QUOTE:     return {true, CocoKey::K7, S::Real};
     case PcKey::SEMICOLON: return {true, CocoKey::SEMI, S::Real};
@@ -80,6 +132,32 @@ Map positionalMap(PcKey k)
   }
 }
 }  // namespace
+
+const char* remapLabel(int i)
+{
+  return (i >= 0 && i < kRemapCount) ? kRemap[i].label : "";
+}
+
+void describeKey(PcKey k, KeyMapMode mode, char* buf, size_t n)
+{
+  if (n == 0) return;
+  if (isRemap(k)) {
+    snprintf(buf, n, "%s (custom)", remapLabel(static_cast<int>(k) - static_cast<int>(PcKey::Remap0)));
+    return;
+  }
+  Map mp = mode == KeyMapMode::Positional ? positionalMap(k) : symbolMap(k);
+  if (!mp.valid) {
+    snprintf(buf, n, "(nothing)");
+    return;
+  }
+  for (const Remap& r : kRemap) {  // "#" rather than "SHIFT+3"
+    if (r.coco == mp.coco && r.sh == mp.sh && mp.sh != S::Real) {
+      snprintf(buf, n, "%s", r.label);
+      return;
+    }
+  }
+  snprintf(buf, n, "%s%s", mp.sh == S::Force ? "SHIFT+" : "", matrixName(mp.coco));
+}
 
 KeyMapper::KeyMapper(KeyMatrix& m) : m_(m)
 {

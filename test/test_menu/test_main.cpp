@@ -1,9 +1,12 @@
 // license:BSD-3-Clause
 // copyright-holders:reyco
-// The part of the F3 menu that knows nothing of the board: the listing and what each key
-// does. What it does to the machine is checked on the board: docs/perf.md.
+// The part of the F3 menu that knows nothing of the board: the listing, what each key
+// does, and what it paints (on a host MenuCanvas, with a recorder of the text drawn).
+// What it does to the machine is checked on the board: docs/perf.md.
 #include <unity.h>
+#include <array>
 #include <atomic>
+#include <initializer_list>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -12,11 +15,120 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "platform/dw_logic.h"
 #include "platform/menu_logic.h"
+#include "platform/net_config.h"
+#include "platform/wifi_logic.h"
+
+using namespace menudraw;
 
 static char g_root[64], g_a[96], g_b[96];
-static uint8_t g_cells[kMenuCols * kMenuRows];
 alignas(4) static uint8_t g_block[16 * 1024];   // what menu.cpp gets from internal RAM
+
+// --- the canvas -----------------------------------------------------------------
+
+static constexpr int W = 640, H = 240;
+// The buffer starts all 0xFF: every pixel index 15, a spare entry the canvas never draws.
+static constexpr uint8_t kUntouched = 0xFF;
+static_assert(15 >= kMenuColours, "a spare entry");
+alignas(4) static uint8_t g_fb[W / 2 * H], g_before[W / 2 * H];
+// The board's font sizes (FabGL 6x8, 8x8, 8x14); every glyph a pattern, so text paints.
+static uint8_t g_glyphs[256 * 14];
+static const MenuFont kFonts[3] = {{6, 8, g_glyphs}, {8, 8, g_glyphs}, {8, 14, g_glyphs}};
+
+struct Text {
+    std::string s;
+    int x, y;
+    uint16_t fg, bg;
+};
+
+// Colours drawn with that are not an entry of the menu palette (and so would be drawn
+// as the nearest one).
+static int g_offPalette;
+static uint16_t onPalette(uint16_t c)
+{
+    if (kMenuPalette[menuColourIndex(rgb565to222(c))] != rgb565to222(c)) g_offPalette++;
+    return c;
+}
+
+// MenuCanvas, keeping a note of every string drawn and checking every colour.
+struct RecCanvas {
+    MenuCanvas c{g_fb};
+    std::vector<Text> texts;
+    RecCanvas() { c.setFonts(&kFonts[0], &kFonts[1], &kFonts[2]); }
+    void fillScreen(uint16_t col) { c.fillScreen(onPalette(col)); }
+    void drawPixel(int32_t x, int32_t y, uint16_t col) { c.drawPixel(x, y, onPalette(col)); }
+    void fillRect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t col) { c.fillRect(x, y, w, h, onPalette(col)); }
+    void drawRect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t col) { c.drawRect(x, y, w, h, onPalette(col)); }
+    void drawFastHLine(int32_t x, int32_t y, int32_t w, uint16_t col) { c.drawFastHLine(x, y, w, onPalette(col)); }
+    void drawFastVLine(int32_t x, int32_t y, int32_t h, uint16_t col) { c.drawFastVLine(x, y, h, onPalette(col)); }
+    void drawLine(int32_t a, int32_t b, int32_t d, int32_t e, uint16_t col) { c.drawLine(a, b, d, e, onPalette(col)); }
+    void fillEllipse(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t col) { c.fillEllipse(x, y, w, h, onPalette(col)); }
+    void setTextFont(uint8_t f) { c.setTextFont(f); }
+    void setTextColor(uint16_t fg, uint16_t bg) { c.setTextColor(onPalette(fg), onPalette(bg)); }
+    void setTextDatum(uint8_t d) { c.setTextDatum(d); }
+    int16_t textWidth(const char* s) const { return c.textWidth(s); }
+    int16_t fontHeight() const { return c.fontHeight(); }
+    void drawString(const char* s, int32_t x, int32_t y)
+    {
+        if (s[0]) texts.push_back({s, int(x), int(y), c.textcolor, c.textbgcolor});
+        c.drawString(s, x, y);
+    }
+};
+static RecCanvas g_canvas;
+
+// The RRGGBB colour of a pixel, or kUntouched.
+static uint8_t colourOf(const uint8_t* fb, int x, int y)
+{
+    const uint8_t i = menuPixel(fb, W, x, y);
+    return i == 15 ? kUntouched : kMenuPalette[i];
+}
+static uint8_t px(int x, int y) { return colourOf(g_fb, x, y); }
+static uint8_t raw(uint16_t c) { return rgb565to222(c); }
+
+// The whole screen, as on a change of screen, with only what it drew in the notes.
+static void render(MenuModel& m)
+{
+    g_canvas.texts.clear();
+    m.invalidate();
+    m.render(g_canvas);
+}
+// What a key's repaint draws, from a screen already on the buffer.
+static void renderChanges(MenuModel& m)
+{
+    g_canvas.texts.clear();
+    m.render(g_canvas);
+}
+// The last string drawn holding this text (the one on top), or null.
+static const Text* find(const char* text)
+{
+    for (auto t = g_canvas.texts.rbegin(); t != g_canvas.texts.rend(); ++t)
+        if (t->s.find(text) != std::string::npos) return &*t;
+    return nullptr;
+}
+static const Text* findFirst(const char* text)
+{
+    for (const Text& t : g_canvas.texts)
+        if (t.s.find(text) != std::string::npos) return &t;
+    return nullptr;
+}
+// Exactly this string, drawn at this y.
+static bool drawnAt(const char* text, int y)
+{
+    for (const Text& t : g_canvas.texts)
+        if (t.s == text && t.y == y) return true;
+    return false;
+}
+static bool shown(const char* text) { return find(text) != nullptr; }
+// Drawn on the accent bar: the cursor's row or tile.
+static bool highlighted(const char* text)
+{
+    const Text* t = find(text);
+    TEST_ASSERT_NOT_NULL_MESSAGE(t, text);
+    return t->bg == SVW_DKBLUE;
+}
+
+// --- the volume -----------------------------------------------------------------
 
 static void touch(const char* dir, const std::string& name)
 {
@@ -49,36 +161,11 @@ void setUp()
     snprintf(g_b, sizeof g_b, "%s/b", g_root);
     mkdir(g_a, 0700);
     mkdir(g_b, 0700);
+    memset(g_fb, kUntouched, sizeof g_fb);
+    for (size_t i = 0; i < sizeof g_glyphs; i++) g_glyphs[i] = uint8_t(0x5A ^ i);
+    g_canvas.texts.clear();
 }
 void tearDown() { removeDir(g_root); }
-
-static std::string row(int r)
-{
-    std::string s;
-    for (int c = 0; c < kMenuCols; c++) s += char(g_cells[r * kMenuCols + c] & 0x7F);
-    return s;
-}
-static bool inverse(int r) { return g_cells[r * kMenuCols] & 0x80; }
-static std::string trimmed(int r)
-{
-    std::string s = row(r);
-    while (!s.empty() && s.back() == ' ') s.pop_back();
-    return s;
-}
-static void render(const MenuModel& m)
-{
-    memset(g_cells, 0, sizeof g_cells);
-    m.render(g_cells);
-    // vgaSetOverlay(..., opaque) relies on this: the picture under the menu is not rendered.
-    for (int i = 0; i < kMenuCols * kMenuRows; i++) TEST_ASSERT_NOT_EQUAL_UINT8(0, g_cells[i]);
-}
-// The first row on the screen holding this text, or -1.
-static int findRow(const char* text)
-{
-    for (int r = 0; r < kMenuRows; r++)
-        if (row(r).find(text) != std::string::npos) return r;
-    return -1;
-}
 
 static bool load(FolderList& l, const char* dir, bool up = false, size_t maxEntries = kMenuMaxDisks,
                  size_t size = sizeof g_block)
@@ -118,6 +205,53 @@ static MenuAct enterOn(MenuModel& m, const char* name)
     const MenuAct act = m.key(MenuKey::Enter, true);
     if (act == MenuAct::ReadFolder) m.readFolder(g_root, g_block, sizeof g_block);
     return act;
+}
+
+// From the main menu: onto this tile and into it.
+static void openTile(MenuModel& m, MenuTile t)
+{
+    for (int i = 0; i < 3; i++) {
+        m.key(MenuKey::Up, true);
+        m.key(MenuKey::Left, true);
+    }
+    const int n = int(t);
+    if (n >= 3) m.key(MenuKey::Down, true);
+    for (int i = 0; i < n % 3; i++) m.key(MenuKey::Right, true);
+    TEST_ASSERT_EQUAL_INT(n, m.tile());
+    m.key(MenuKey::Enter, true);
+}
+static void toRow(MenuModel& m, int r)
+{
+    for (int i = 0; i < 8; i++) m.key(MenuKey::Up, true);
+    for (int i = 0; i < r; i++) m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(r, m.row());
+}
+static void openDisksRow(MenuModel& m, DisksRow r)
+{
+    openTile(m, MenuTile::Disks);
+    toRow(m, int(r));
+}
+static void openMachineRow(MenuModel& m, MachineRow r)
+{
+    openTile(m, MenuTile::Machine);
+    toRow(m, int(r));
+}
+// Setup -> Keyboard or Setup -> Network (Task 47), onto this row.
+static void openKeyboardRow(MenuModel& m, KeyboardRow r)
+{
+    openTile(m, MenuTile::Setup);
+    toRow(m, int(SetupRow::Keyboard));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Keyboard);
+    toRow(m, int(r));
+}
+static void openNetworkRow(MenuModel& m, NetworkRow r)
+{
+    openTile(m, MenuTile::Setup);
+    toRow(m, int(SetupRow::Network));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Network);
+    toRow(m, int(r));
 }
 
 // --- names ------------------------------------------------------------------
@@ -469,7 +603,7 @@ void test_cursor_returns_to_the_folder_it_came_from()
     TEST_ASSERT_TRUE(enterOn(m, "..") == MenuAct::ReadFolder);
     TEST_ASSERT_EQUAL_STRING("f30", m.list().name(m.listCursor()));
     render(m);
-    TEST_ASSERT_TRUE(inverse(findRow("f30/")));     // and on the screen
+    TEST_ASSERT_TRUE(highlighted("f30"));     // and on the screen
 }
 void test_a_new_folder_starts_at_the_top()
 {
@@ -480,14 +614,15 @@ void test_a_new_folder_starts_at_the_top()
     TEST_ASSERT_TRUE(enterOn(m, "sub") == MenuAct::ReadFolder);
     TEST_ASSERT_EQUAL_INT(0, m.listCursor());
     render(m);
-    TEST_ASSERT_TRUE(inverse(findRow("..")));
+    TEST_ASSERT_TRUE(highlighted(".."));
 }
 void test_the_folder_is_remembered_between_lists()
 {
     MenuModel m;
+    openTile(m, MenuTile::Disks);
     browse(m, "/");
     enterOn(m, "b");
-    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::CloseList);
     m.hideList();
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
     TEST_ASSERT_EQUAL_STRING("/b/", m.folder());
@@ -502,7 +637,7 @@ void test_a_start_folder_that_is_not_there_falls_back_quietly()
     m.showList(0);
     TEST_ASSERT_TRUE(has(m.list(), "a"));
     render(m);
-    TEST_ASSERT_EQUAL_INT(-1, findRow("Cannot"));
+    TEST_ASSERT_FALSE(shown("Cannot"));
 }
 void test_a_folder_that_cannot_be_read_says_so_and_stays_usable()
 {
@@ -516,8 +651,8 @@ void test_a_folder_that_cannot_be_read_says_so_and_stays_usable()
     m.readFolder(g_root, g_block, sizeof g_block);
     TEST_ASSERT_EQUAL_STRING("/a/", m.folder());
     render(m);
-    TEST_ASSERT_TRUE(findRow("Cannot read gone") >= 0);
-    TEST_ASSERT_TRUE(findRow("here.dsk") >= 0);
+    TEST_ASSERT_TRUE(shown("Cannot read gone"));
+    TEST_ASSERT_TRUE(shown("here.dsk"));
     TEST_ASSERT_TRUE(enterOn(m, "here.dsk") == MenuAct::Mount);
 }
 void test_a_card_that_cannot_be_read_says_so_and_esc_leaves()
@@ -527,7 +662,7 @@ void test_a_card_that_cannot_be_read_says_so_and_esc_leaves()
     m.readFolder("/tmp/no/such/card", g_block, sizeof g_block);
     m.showList(0);
     render(m);
-    TEST_ASSERT_TRUE(findRow("Cannot read the card") >= 0);
+    TEST_ASSERT_TRUE(shown("Cannot read the card"));
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
     TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::CloseList);
 }
@@ -539,7 +674,9 @@ void test_the_card_failing_on_open_is_on_the_status_line()
     TEST_ASSERT_EQUAL_INT(0, m.list().size());
     m.showList(0);
     render(m);
-    TEST_ASSERT_TRUE(findRow("Cannot read the card") >= 0);
+    const Text* t = find("Cannot read the card");
+    TEST_ASSERT_NOT_NULL(t);
+    TEST_ASSERT_EQUAL_INT(STATUS_Y, t->y);
 }
 
 // With the slashes 82 long; kMenuPathSize leaves room for 120, so a further 40 won't go.
@@ -560,7 +697,7 @@ void test_a_folder_too_long_is_refused_and_nothing_moves()
     TEST_ASSERT_EQUAL_STRING(f.c_str(), m.folder());
     TEST_ASSERT_EQUAL_STRING(n40b.c_str(), m.list().name(m.listCursor()));
     render(m);
-    TEST_ASSERT_TRUE(findRow("Folder path too long") >= 0);
+    TEST_ASSERT_TRUE(shown("Folder path too long"));
 }
 void test_the_longest_folder_that_fits_goes_in()
 {
@@ -590,7 +727,7 @@ void test_a_disk_path_too_long_is_refused_and_the_list_stays()
     TEST_ASSERT_TRUE(enterOn(m, "A.DSK") == MenuAct::None);
     TEST_ASSERT_TRUE(m.inList());
     render(m);
-    TEST_ASSERT_TRUE(findRow("Path too long") >= 0);
+    TEST_ASSERT_TRUE(shown("Path too long"));
 }
 void test_a_folder_at_the_limit_shows_shortened_from_the_left()
 {
@@ -600,8 +737,11 @@ void test_a_folder_at_the_limit_shows_shortened_from_the_left()
     MenuModel m;
     browse(m, f.c_str());
     render(m);
-    TEST_ASSERT_EQUAL_CHAR('~', row(1)[0]);
-    TEST_ASSERT_TRUE(trimmed(1).size() == kMenuCols && trimmed(1).find("/end/") == kMenuCols - 5);
+    const Text* t = find("/end/");
+    TEST_ASSERT_NOT_NULL(t);
+    TEST_ASSERT_EQUAL_INT(FB_FOLDER_Y, t->y);
+    TEST_ASSERT_EQUAL_CHAR('~', t->s[0]);
+    TEST_ASSERT_TRUE(t->s.size() == kMenuCols && t->s.find("/end/") == kMenuCols - 5);
 }
 
 // --- blank names ------------------------------------------------------------
@@ -618,322 +758,175 @@ void test_blank_name_skips_what_exists()
     TEST_ASSERT_FALSE(menuBlankName([](const char*) { return true; }, name));
 }
 
-// --- the main screen --------------------------------------------------------
+// --- the main menu -------------------------------------------------------------
 
-void test_main_screen_lists_every_item_within_the_overlay()
+void test_main_menu_shows_six_tiles_on_disks()
 {
     MenuModel m;
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
     render(m);
-    for (const char* t : {"0: (empty)", "1: (empty)", "Hard disk 0: (empty)", "Hard disk 1: (empty)", "Eject drive 0",
-                          "New blank disk", "Joystick: Right",
-                          "Keyboard: Symbol", "Monitor: RGB", "Artifact: Off", "Memory: 512K", "Soft reset", "Hard reset", "Perf overlay: Off"})
-        TEST_ASSERT_TRUE_MESSAGE(findRow(t) >= 0, t);
-    for (size_t i = 0; i < sizeof g_cells; i++) TEST_ASSERT_NOT_EQUAL(0, g_cells[i]);  // no see-through cell
+    TEST_ASSERT_TRUE(shown("COCO SUPERVISOR"));
+    TEST_ASSERT_TRUE(shown("Arrows   ENTER Select   ESC/F3 Exit"));
+    const char* const labels[] = {"Disks", "Machine", "Setup", "Reset", "About", "Resume"};
+    for (int i = 0; i < 6; i++) {
+        const Text* t = find(labels[i]);
+        TEST_ASSERT_NOT_NULL_MESSAGE(t, labels[i]);
+        TEST_ASSERT_EQUAL_INT(tileX(i) + TILE_W / 2, t->x);     // centred: TC_DATUM
+        TEST_ASSERT_EQUAL_INT(tileY(i) + 39, t->y);
+        TEST_ASSERT_EQUAL_INT(i == 0, highlighted(labels[i]));
+    }
 }
-void test_cursor_moves_inverts_and_wraps()
+// sv_menu_on_key: no wrap at any edge.
+void test_grid_moves_stop_at_the_edges()
 {
     MenuModel m;
-    render(m);
-    TEST_ASSERT_TRUE(inverse(findRow("0: (empty)")));
-    TEST_ASSERT_FALSE(inverse(findRow("1: (empty)")));
-    m.key(MenuKey::Down, true);
-    render(m);
-    TEST_ASSERT_FALSE(inverse(findRow("0: (empty)")));
-    TEST_ASSERT_TRUE(inverse(findRow("1: (empty)")));
+    m.key(MenuKey::Left, true);
     m.key(MenuKey::Up, true);
+    TEST_ASSERT_EQUAL_INT(0, m.tile());
+    m.key(MenuKey::Right, true);
+    TEST_ASSERT_EQUAL_INT(1, m.tile());
+    m.key(MenuKey::Right, true);
+    m.key(MenuKey::Right, true);
+    TEST_ASSERT_EQUAL_INT(2, m.tile());
     m.key(MenuKey::Up, true);
-    render(m);
-    TEST_ASSERT_TRUE(inverse(findRow("Perf overlay")));
+    TEST_ASSERT_EQUAL_INT(2, m.tile());
     m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(5, m.tile());
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Right, true);
+    TEST_ASSERT_EQUAL_INT(5, m.tile());
+    m.key(MenuKey::Left, true);
+    TEST_ASSERT_EQUAL_INT(4, m.tile());
+    m.key(MenuKey::Left, true);
+    m.key(MenuKey::Left, true);
+    TEST_ASSERT_EQUAL_INT(3, m.tile());
+    m.key(MenuKey::Up, true);
+    TEST_ASSERT_EQUAL_INT(0, m.tile());
     render(m);
-    TEST_ASSERT_TRUE(inverse(findRow("0: (empty)")));
+    TEST_ASSERT_TRUE(highlighted("Disks"));
 }
-static void moveTo(MenuModel& m, MenuItem item)
+void test_enter_on_each_tile()
 {
-    for (int i = 0; i < int(item); i++) m.key(MenuKey::Down, true);
+    const MenuScreen screens[] = {MenuScreen::Disks, MenuScreen::Machine, MenuScreen::Setup,
+                                  MenuScreen::Main, MenuScreen::About};
+    for (int t = 0; t < 5; t++) {
+        MenuModel m;
+        openTile(m, MenuTile(t));
+        TEST_ASSERT_TRUE(m.screen() == screens[t]);
+        TEST_ASSERT_TRUE(m.popup() == (t == 3 ? MenuPopup::Reset : MenuPopup::None));
+    }
+    MenuModel m;
+    for (int i = 0; i < 3; i++) m.key(MenuKey::Right, true);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(int(MenuTile::Resume), m.tile());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Close);
 }
-void test_esc_and_f3_close_from_main()
+void test_esc_goes_back_to_the_tile_that_opened_the_screen()
 {
+    const MenuTile tiles[] = {MenuTile::Disks, MenuTile::Machine, MenuTile::Setup, MenuTile::About};
+    for (MenuTile t : tiles) {
+        MenuModel m;
+        openTile(m, t);
+        m.key(MenuKey::Down, true);
+        TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
+        TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
+        TEST_ASSERT_EQUAL_INT(int(t), m.tile());
+    }
     MenuModel m;
     TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::Close);
-    TEST_ASSERT_TRUE(m.key(MenuKey::F3, true) == MenuAct::Close);
 }
+void test_enter_on_about_goes_back_too()
+{
+    MenuModel m;
+    openTile(m, MenuTile::About);
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
+    TEST_ASSERT_EQUAL_INT(int(MenuTile::About), m.tile());
+}
+// Every screen, popup and step of one.
+void test_f3_closes_from_every_state()
+{
+    for (int s = 0; s < 12; s++) {
+        MenuModel m;
+        switch (s) {
+        case 10: openKeyboardRow(m, KeyboardRow::Mode); break;
+        case 11: openNetworkRow(m, NetworkRow::Network); break;
+        case 1: openTile(m, MenuTile::Disks); break;
+        case 2: openTile(m, MenuTile::Disks); browse(m, "/"); break;
+        case 3: openTile(m, MenuTile::Machine); break;
+        case 4: openTile(m, MenuTile::Setup); break;
+        case 5: openTile(m, MenuTile::About); break;
+        case 6: openTile(m, MenuTile::Reset); break;
+        case 7: openMachineRow(m, MachineRow::Memory); m.key(MenuKey::Enter, true); break;
+        case 8: openMachineRow(m, MachineRow::Cpu); m.key(MenuKey::Enter, true); break;
+        case 9:
+            openMachineRow(m, MachineRow::Cpu);
+            m.key(MenuKey::Enter, true);
+            m.key(MenuKey::Down, true);
+            m.key(MenuKey::Enter, true);
+            TEST_ASSERT_TRUE(m.confirming());
+            break;
+        default: break;
+        }
+        TEST_ASSERT_TRUE_MESSAGE(m.key(MenuKey::F3, true) == MenuAct::Close, std::to_string(s).c_str());
+    }
+}
+// Typematic repeats move cursors and nothing else.
 void test_held_keys_only_move_the_cursor()
 {
     MenuModel m;
-    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, false) == MenuAct::None);
-    TEST_ASSERT_TRUE(m.key(MenuKey::F3, false) == MenuAct::None);
-    TEST_ASSERT_TRUE(m.key(MenuKey::F11, false) == MenuAct::None);
-    TEST_ASSERT_TRUE(m.key(MenuKey::F12, false) == MenuAct::None);
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, false) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
     m.key(MenuKey::Down, false);
-    render(m);
-    TEST_ASSERT_TRUE(inverse(findRow("1: (empty)")));
-}
-void test_drive_items_ask_for_the_list()
-{
-    MenuModel m;
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
-    TEST_ASSERT_EQUAL_INT(0, m.actDrive());
-    m.key(MenuKey::Down, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
-    TEST_ASSERT_EQUAL_INT(1, m.actDrive());
-}
-void test_eject_only_with_something_in_the_drive()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Eject);
-    m.key(MenuKey::Right, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Drive 1 is empty") >= 0);
-    m.setDrive(1, "GAME.DSK");
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Eject);
-    TEST_ASSERT_EQUAL_INT(1, m.actDrive());
-}
-void test_new_blank_targets_either_drive()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::NewBlank);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("drive 0") >= 0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::NewBlank);
-    TEST_ASSERT_EQUAL_INT(0, m.actDrive());
-    m.key(MenuKey::Right, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::NewBlank);
-    TEST_ASSERT_EQUAL_INT(1, m.actDrive());
-    m.key(MenuKey::Left, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::NewBlank);
-    TEST_ASSERT_EQUAL_INT(0, m.actDrive());
-}
-void test_toggles_report_and_show_their_state()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Joystick);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Joystick);
-    TEST_ASSERT_TRUE(m.settings().joyLeft);
-    m.key(MenuKey::Down, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Keyboard);
-    TEST_ASSERT_TRUE(m.settings().positional);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Joystick: Left") >= 0);
-    TEST_ASSERT_TRUE(findRow("Keyboard: Positional") >= 0);
-}
-void test_artifact_cycles_both_ways()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Artifact);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Artifact);
-    TEST_ASSERT_EQUAL_UINT8(1, m.settings().artifact);
-    m.key(MenuKey::Right, true);
-    TEST_ASSERT_EQUAL_UINT8(2, m.settings().artifact);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Artifact: B") >= 0);
-    m.key(MenuKey::Right, true);
-    TEST_ASSERT_EQUAL_UINT8(0, m.settings().artifact);
-    m.key(MenuKey::Left, true);
-    TEST_ASSERT_EQUAL_UINT8(2, m.settings().artifact);
-}
-// Boots with artifacts off on RGB: an RGB monitor shows none. A composite one always does.
-void test_monitor_brings_the_artifact_mode_it_implies()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Monitor);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Monitor);
-    TEST_ASSERT_TRUE(m.settings().composite);
-    TEST_ASSERT_EQUAL_UINT8(1, m.settings().artifact);
-    m.key(MenuKey::Enter, true);
-    TEST_ASSERT_FALSE(m.settings().composite);
-    TEST_ASSERT_EQUAL_UINT8(0, m.settings().artifact);
-}
-// The row shows what the machine has until stepped; only Enter applies, with a hard reset.
-void test_memory_starts_at_512k()
-{
-    MenuModel m;
-    TEST_ASSERT_FALSE(m.settings().ram2M);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Memory: 512K") >= 0);
-}
-void test_memory_steps_without_resetting()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Memory);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
-    TEST_ASSERT_TRUE(m.settings().ram2M);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Memory: 2M") >= 0);
-    TEST_ASSERT_TRUE(findRow("Enter: hard reset") >= 0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::None);
-    TEST_ASSERT_FALSE(m.settings().ram2M);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Memory: 512K") >= 0);
-    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
-}
-void test_memory_enter_applies_a_change_once()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Memory);
-    m.key(MenuKey::Right, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Memory);
-    TEST_ASSERT_TRUE(m.settings().ram2M);
-    // Applied: the same Enter again is no change, so no reset.
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("already 2M") >= 0);
-    m.key(MenuKey::Left, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Memory);
-    TEST_ASSERT_FALSE(m.settings().ram2M);
-}
-void test_memory_enter_without_a_change_does_not_reset()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Memory);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("already 512K") >= 0);
-    // There and back is no change either.
-    m.key(MenuKey::Right, true);
-    m.key(MenuKey::Right, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
-    TEST_ASSERT_FALSE(m.settings().ram2M);
-}
-void test_memory_reopened_shows_what_the_machine_has()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Memory);
-    m.key(MenuKey::Right, true);    // stepped, never applied
-    m.setRam2M(false);              // what menu.cpp does on open
-    TEST_ASSERT_FALSE(m.settings().ram2M);
-    m.setRam2M(true);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Memory: 2M") >= 0);
-    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
-}
-// The CPU row: the Memory row's pattern.
-void test_cpu_row_sits_under_memory_and_starts_at_6809()
-{
-    MenuModel m;
-    TEST_ASSERT_FALSE(m.settings().cpu6309);
-    render(m);
-    TEST_ASSERT_EQUAL_INT(findRow("Memory: 512K") + 1, findRow("CPU: 6809"));
-    TEST_ASSERT_EQUAL_INT(findRow("CPU: 6809") + 1, findRow("Soft reset"));
-    moveTo(m, MenuItem::Cpu);
-    render(m);
-    TEST_ASSERT_TRUE(inverse(findRow("CPU: 6809")));
-    for (size_t i = 0; i < sizeof g_cells; i++) TEST_ASSERT_NOT_EQUAL(0, g_cells[i]);
-}
-void test_cpu_steps_without_resetting()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Cpu);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
-    TEST_ASSERT_TRUE(m.settings().cpu6309);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("CPU: 6309  (Enter: hard reset)") >= 0);
-    TEST_ASSERT_TRUE(findRow("Enter resets the CoCo with 6309") >= 0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::None);
-    TEST_ASSERT_FALSE(m.settings().cpu6309);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("CPU: 6809") >= 0);
-    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
-    TEST_ASSERT_TRUE(findRow("Enter resets") < 0);
-}
-void test_cpu_enter_applies_a_change_once()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Cpu);
-    m.key(MenuKey::Right, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Cpu);
-    TEST_ASSERT_TRUE(m.settings().cpu6309);
-    TEST_ASSERT_FALSE(m.settings().ram2M);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("CPU: 6309") >= 0);
-    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
-    m.key(MenuKey::Left, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Cpu);
-    TEST_ASSERT_FALSE(m.settings().cpu6309);
-}
-// Enter with nothing to apply says how to change it, on both rows.
-void test_enter_without_a_change_gives_the_how_to()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Cpu);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("CPU is already 6809: <- -> then Enter") >= 0);
-    m.setCpu6309(true);
-    m.key(MenuKey::Enter, true);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("CPU is already 6309: <- -> then Enter") >= 0);
+    TEST_ASSERT_EQUAL_INT(3, m.tile());
     m.key(MenuKey::Up, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Memory is already 512K: <- -> then Enter") >= 0);
-    TEST_ASSERT_EQUAL_size_t(40, trimmed(findRow("Memory is already 512K")).size());   // the whole of it fits
-    m.setRam2M(true);
-    m.key(MenuKey::Enter, true);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Memory is already 2M: <- -> then Enter") >= 0);
+    openTile(m, MenuTile::Setup);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, false) == MenuAct::None);
+    TEST_ASSERT_FALSE(m.settings().joyLeft);
+    m.key(MenuKey::Down, false);
+    TEST_ASSERT_EQUAL_INT(1, m.row());
+    TEST_ASSERT_TRUE(m.key(MenuKey::F3, false) == MenuAct::None);
 }
-void test_cpu_reopened_shows_what_the_machine_has()
+void test_function_keys_work_from_any_screen()
 {
     MenuModel m;
-    moveTo(m, MenuItem::Cpu);
-    m.key(MenuKey::Right, true);    // stepped, never applied
-    m.setCpu6309(false);            // what menu.cpp does on open
-    TEST_ASSERT_FALSE(m.settings().cpu6309);
+    TEST_ASSERT_TRUE(m.key(MenuKey::F11, true) == MenuAct::Perf);
+    TEST_ASSERT_TRUE(m.settings().perfOn);
+    TEST_ASSERT_TRUE(m.key(MenuKey::F12, true) == MenuAct::SoftReset);
+    TEST_ASSERT_TRUE(m.key(MenuKey::CtrlF12, true) == MenuAct::HardReset);
+    openTile(m, MenuTile::Setup);
     render(m);
-    TEST_ASSERT_TRUE(findRow("CPU: 6809") >= 0);
-    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
-    m.setCpu6309(true);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("CPU: 6309") >= 0);
-    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(shown("On"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::F11, true) == MenuAct::Perf);
+    renderChanges(m);       // the Perf row, live
+    TEST_ASSERT_TRUE(shown("Perf overlay"));
+    TEST_ASSERT_TRUE(shown("Off"));
+    m.key(MenuKey::Esc, true);
+    openTile(m, MenuTile::Disks);
+    m.showList(0);
+    TEST_ASSERT_TRUE(m.key(MenuKey::F11, true) == MenuAct::Perf);
+    TEST_ASSERT_TRUE(m.settings().perfOn);
+    TEST_ASSERT_TRUE(m.key(MenuKey::F12, true) == MenuAct::SoftReset);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::CloseList);
+    m.hideList();
+    m.key(MenuKey::Esc, true);
+    openTile(m, MenuTile::Reset);
+    TEST_ASSERT_TRUE(m.key(MenuKey::CtrlF12, true) == MenuAct::HardReset);
 }
-// Both rows changed: one hard reset gives both, from either row, as the status says.
-void test_memory_and_cpu_pending_together_apply_together()
+void test_reopen_starts_on_main_on_the_last_tile()
 {
     MenuModel m;
-    moveTo(m, MenuItem::Memory);
-    m.key(MenuKey::Right, true);
-    m.key(MenuKey::Down, true);
-    m.key(MenuKey::Right, true);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Memory: 2M  (Enter: hard reset)") >= 0);
-    TEST_ASSERT_TRUE(findRow("CPU: 6309  (Enter: hard reset)") >= 0);
-    TEST_ASSERT_TRUE(findRow("Enter resets the CoCo with 2M and 6309") >= 0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Cpu);
-    TEST_ASSERT_TRUE(m.settings().ram2M);
-    TEST_ASSERT_TRUE(m.settings().cpu6309);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Enter: hard reset") < 0);
-    m.key(MenuKey::Up, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);     // the Memory row's went too
+    openTile(m, MenuTile::Setup);
+    m.reopen();
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
+    TEST_ASSERT_EQUAL_INT(int(MenuTile::Setup), m.tile());
+    openTile(m, MenuTile::Reset);
+    m.reopen();
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::None);
+}
 
-    // From the Memory row, with the CPU's waiting; undoing one leaves the other's status.
-    m.key(MenuKey::Left, true);
-    m.key(MenuKey::Down, true);
-    m.key(MenuKey::Left, true);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Enter resets the CoCo with 512K and 6809") >= 0);
-    m.key(MenuKey::Up, true);
-    m.key(MenuKey::Right, true);    // Memory back to what it has
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Enter resets the CoCo with 6809") >= 0);
-    m.key(MenuKey::Left, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Memory);
-    TEST_ASSERT_FALSE(m.settings().ram2M);
-    TEST_ASSERT_FALSE(m.settings().cpu6309);
-    // Enter on a row with no change of its own doesn't apply the other's.
-    m.key(MenuKey::Right, true);
-    m.key(MenuKey::Down, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Memory: 2M  (Enter: hard reset)") >= 0);
-}
+// --- reset ------------------------------------------------------------------
+
 // F12 and Ctrl+F12, the menu's resets: hard wins in either order, and none is lost.
 void test_reset_requests_hard_wins_over_soft()
 {
@@ -951,42 +944,569 @@ void test_reset_requests_hard_wins_over_soft()
     menuRequestReset(r, kResetSoft);
     TEST_ASSERT_EQUAL_INT(kResetSoft, r.load());
 }
-void test_resets_ask_for_themselves()
+void test_reset_popup_soft_hard_cancel()
 {
     MenuModel m;
-    moveTo(m, MenuItem::SoftReset);
+    openTile(m, MenuTile::Reset);
+    TEST_ASSERT_EQUAL_INT(0, m.popupCursor());
+    render(m);
+    TEST_ASSERT_TRUE(shown("Reset machine?"));
+    TEST_ASSERT_TRUE(highlighted("Soft reset"));
+    TEST_ASSERT_FALSE(highlighted("Hard reset"));
+    TEST_ASSERT_TRUE(shown("Cancel"));
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::SoftReset);
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::None);
+
+    openTile(m, MenuTile::Reset);
     m.key(MenuKey::Down, true);
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::HardReset);
+
+    openTile(m, MenuTile::Reset);
+    for (int i = 0; i < 4; i++) m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(2, m.popupCursor());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::None);
+    TEST_ASSERT_EQUAL_INT(int(MenuTile::Reset), m.tile());
+
+    openTile(m, MenuTile::Reset);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
+    openTile(m, MenuTile::Reset);
+    TEST_ASSERT_EQUAL_INT(0, m.popupCursor());      // Soft again
 }
-void test_function_keys_work_from_any_screen()
+
+// --- machine ----------------------------------------------------------------
+
+void test_memory_picker_marks_the_current_size()
 {
     MenuModel m;
-    TEST_ASSERT_TRUE(m.key(MenuKey::F11, true) == MenuAct::Perf);
-    TEST_ASSERT_TRUE(m.settings().perfOn);
+    openMachineRow(m, MachineRow::Memory);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::Memory);
+    TEST_ASSERT_EQUAL_INT(0, m.popupCursor());
     render(m);
-    TEST_ASSERT_TRUE(findRow("Perf overlay: On") >= 0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::F12, true) == MenuAct::SoftReset);
-    TEST_ASSERT_TRUE(m.key(MenuKey::CtrlF12, true) == MenuAct::HardReset);
+    TEST_ASSERT_TRUE(shown("CoCo 3 Memory"));
+    TEST_ASSERT_TRUE(highlighted("512K"));
+    const Text* cur = find("(current)");
+    TEST_ASSERT_NOT_NULL(cur);
+    TEST_ASSERT_EQUAL_INT(find("512K")->y, cur->y);
+    // The machine's own size: nothing happens, the popup goes.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Machine);
+    TEST_ASSERT_EQUAL_INT(int(MachineRow::Memory), m.row());
+}
+void test_memory_picker_confirms_with_no_first()
+{
+    MenuModel m;
+    openMachineRow(m, MachineRow::Memory);
     m.key(MenuKey::Enter, true);
-    m.showList(0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::F11, true) == MenuAct::Perf);
-    TEST_ASSERT_FALSE(m.settings().perfOn);
-    TEST_ASSERT_TRUE(m.key(MenuKey::F12, true) == MenuAct::SoftReset);
-    TEST_ASSERT_TRUE(m.key(MenuKey::F3, true) == MenuAct::Close);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.confirming());
+    TEST_ASSERT_EQUAL_INT(0, m.popupCursor());
+    render(m);
+    TEST_ASSERT_TRUE(shown("Set CoCo 3 memory to 2048K and reset?"));
+    TEST_ASSERT_TRUE(highlighted("No"));
+    TEST_ASSERT_FALSE(highlighted("Yes"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);     // No
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::None);
+    TEST_ASSERT_FALSE(m.settings().ram2M);
+}
+void test_memory_picker_yes_gives_the_memory_act()
+{
+    MenuModel m;
+    m.setCpu6309(true);
+    openMachineRow(m, MachineRow::Memory);
+    m.key(MenuKey::Enter, true);
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Enter, true);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Memory);
+    TEST_ASSERT_TRUE(m.settings().ram2M);
+    TEST_ASSERT_TRUE(m.settings().cpu6309);         // the other as the machine has it
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::None);
+    // Asked again, 2048K is now the current one.
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_EQUAL_INT(1, m.popupCursor());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+}
+void test_cpu_picker_yes_gives_the_cpu_act()
+{
+    MenuModel m;
+    m.setRam2M(true);
+    openMachineRow(m, MachineRow::Cpu);
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::Cpu);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Choose CPU"));
+    TEST_ASSERT_TRUE(highlighted("6809  (Motorola MC6809)"));
+    TEST_ASSERT_EQUAL_INT(find("6809  (Motorola")->y, find("(current)")->y);
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.confirming());
+    render(m);
+    TEST_ASSERT_TRUE(shown("Switch to the HD6309 and reset?"));
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Cpu);
+    TEST_ASSERT_TRUE(m.settings().cpu6309);
+    TEST_ASSERT_TRUE(m.settings().ram2M);
+}
+void test_picker_esc_steps_back_one()
+{
+    MenuModel m;
+    m.setCpu6309(true);
+    openMachineRow(m, MachineRow::Cpu);
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_EQUAL_INT(1, m.popupCursor());      // the machine's, preselected
+    m.key(MenuKey::Up, true);
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.confirming());
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_FALSE(m.confirming());
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::Cpu);
+    TEST_ASSERT_EQUAL_INT(0, m.popupCursor());      // on the one picked
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_TRUE(m.popup() == MenuPopup::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Machine);
+    TEST_ASSERT_EQUAL_INT(int(MachineRow::Cpu), m.row());
+    TEST_ASSERT_TRUE(m.settings().cpu6309);
+}
+void test_machine_rows_show_the_machine()
+{
+    MenuModel m;
+    m.setRam2M(true);
+    m.setCpu6309(true);
+    openTile(m, MenuTile::Machine);
+    render(m);
+    TEST_ASSERT_TRUE(shown("2048K"));
+    TEST_ASSERT_TRUE(shown("HD6309"));
+    TEST_ASSERT_TRUE(shown("RGB"));
+    TEST_ASSERT_TRUE(highlighted("Memory"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::None);     // a picker's row: Enter only
+}
+void test_monitor_brings_the_artifact_mode_it_implies()
+{
+    MenuModel m;
+    openMachineRow(m, MachineRow::Monitor);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Monitor);
+    TEST_ASSERT_TRUE(m.settings().composite);
+    TEST_ASSERT_EQUAL_UINT8(1, m.settings().artifact);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Monitor);
+    TEST_ASSERT_FALSE(m.settings().composite);
+    TEST_ASSERT_EQUAL_UINT8(0, m.settings().artifact);
+    m.key(MenuKey::Left, true);
+    render(m);
+    TEST_ASSERT_TRUE(drawnAt("Composite", m.rowY(int(MachineRow::Monitor)) + 1));
+    TEST_ASSERT_TRUE(drawnAt("A", m.rowY(int(MachineRow::Artifact)) + 1));
+}
+void test_artifact_cycles_both_ways()
+{
+    MenuModel m;
+    openMachineRow(m, MachineRow::Artifact);
+    const uint8_t fwd[] = {1, 2, 0};
+    for (uint8_t want : fwd) {
+        TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Artifact);
+        TEST_ASSERT_EQUAL_UINT8(want, m.settings().artifact);
+    }
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::Artifact);
+    TEST_ASSERT_EQUAL_UINT8(2, m.settings().artifact);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Artifact);
+    TEST_ASSERT_EQUAL_UINT8(0, m.settings().artifact);
+}
+// Task 47: the row's label, with room before its value.
+void test_machine_artifact_label()
+{
+    MenuModel m;
+    openMachineRow(m, MachineRow::Artifact);
+    for (int a = 0; a < 3; a++) {
+        render(m);
+        const int y = m.rowY(int(MachineRow::Artifact)) + 1;
+        TEST_ASSERT_TRUE(drawnAt("COMPOSITE-RGB Artifact", y));
+        TEST_ASSERT_TRUE(highlighted("COMPOSITE-RGB Artifact"));
+        const Text* label = find("COMPOSITE-RGB Artifact");
+        const Text* value = nullptr;
+        for (const Text& t : g_canvas.texts)
+            if (t.y == y && &t != label) value = &t;
+        TEST_ASSERT_NOT_NULL(value);
+        TEST_ASSERT_TRUE(label->x + g_canvas.textWidth(label->s.c_str()) + 16 <= value->x - g_canvas.textWidth(value->s.c_str()));
+        m.key(MenuKey::Right, true);
+    }
+    TEST_ASSERT_FALSE(drawnAt("Artifact", m.rowY(int(MachineRow::Artifact)) + 1));
+}
+
+// --- setup ------------------------------------------------------------------
+
+static void assertChangesOnlyIn(std::initializer_list<std::array<int, 4>> rects, const char* what);
+
+void test_setup_rows_toggle_live()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Setup);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Settings"));
+    TEST_ASSERT_TRUE(shown("Right"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Joystick);
+    TEST_ASSERT_TRUE(m.settings().joyLeft);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Joystick);
+    TEST_ASSERT_FALSE(m.settings().joyLeft);
+    // Keyboard: Left and Right do nothing, only Enter opens it.
+    m.key(MenuKey::Down, true);
+    const MenuSettings before = m.settings();
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
+    TEST_ASSERT_EQUAL_MEMORY(&before, &m.settings(), sizeof before);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Setup);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Perf);
+    TEST_ASSERT_TRUE(m.settings().perfOn);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Setup);
+    m.key(MenuKey::Down, true);                     // the last row: no wrap
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Network), m.row());
+    render(m);
+    TEST_ASSERT_TRUE(highlighted("Network"));
+}
+
+// Task 47: Joystick, Keyboard, Perf overlay, Network, all shown, centred as the other lists.
+void test_setup_has_four_rows_in_order()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Setup);
+    TEST_ASSERT_EQUAL_INT(4, int(SetupRow::Count));
+    TEST_ASSERT_EQUAL_INT(7, SVW_LIST_ROWS);
+    render(m);
+    const char* const labels[] = {"Joystick", "Keyboard", "Perf overlay", "Network"};
+    for (int i = 0; i < 4; i++) TEST_ASSERT_TRUE_MESSAGE(drawnAt(labels[i], m.rowY(i) + 1), labels[i]);
+    // The moved rows are not on Setup any more.
+    for (const char* t : {"Keyboard Mode", "Keyboard Language", "Key Mapper", "WiFi", "DriveWire", "Debug Server"})
+        TEST_ASSERT_FALSE_MESSAGE(shown(t), t);
+    TEST_ASSERT_EQUAL_INT(SVW_LIST_Y + (SVW_LIST_ROWS - 4) / 2 * SVW_ROW_H, m.rowY(0));
+    TEST_ASSERT_TRUE(m.rowY(3) + SVW_ROW_H < STATUS_Y - 1);
+    // Four rows fit: the window never scrolls, and a move repaints two rows only.
+    for (int i = 0; i < 6; i++) m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(0, m.rowsTop());
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Up, true);
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(2), SVW_LIST_W, SVW_ROW_H * 2}}, "move");
+}
+
+void test_keyboard_and_network_screens_open_and_esc_back()
+{
+    MenuModel m;
+    openKeyboardRow(m, KeyboardRow::Mode);
+    TEST_ASSERT_EQUAL_INT(3, int(KeyboardRow::Count));
+    render(m);
+    TEST_ASSERT_TRUE(shown("Keyboard"));                        // the title
+    const char* const kb[] = {"Keyboard Mode", "Keyboard Language", "Key Mapper"};
+    for (int i = 0; i < 3; i++) TEST_ASSERT_TRUE_MESSAGE(drawnAt(kb[i], m.rowY(i) + 1), kb[i]);
+    TEST_ASSERT_TRUE(highlighted("Keyboard Mode"));
+    TEST_ASSERT_FALSE(shown("Joystick"));
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Down, true);                                 // no wrap
+    TEST_ASSERT_EQUAL_INT(int(KeyboardRow::KeyMapper), m.row());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Setup);
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Keyboard), m.row());
+    render(m);
+    TEST_ASSERT_TRUE(highlighted("Keyboard"));
+    // Esc from Setup: back to its tile, as before.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
+    TEST_ASSERT_EQUAL_INT(int(MenuTile::Setup), m.tile());
+
+    MenuModel n;
+    openNetworkRow(n, NetworkRow::Network);
+    TEST_ASSERT_EQUAL_INT(4, int(NetworkRow::Count));
+    render(n);
+    const char* const net[] = {"Network", "WiFi", "DriveWire", "Debug Server"};
+    for (int i = 0; i < 4; i++) TEST_ASSERT_TRUE_MESSAGE(drawnAt(net[i], n.rowY(i) + 1), net[i]);
+    TEST_ASSERT_FALSE(shown("Joystick"));
+    for (int i = 0; i < 5; i++) n.key(MenuKey::Down, true);     // no wrap
+    TEST_ASSERT_EQUAL_INT(int(NetworkRow::Debug), n.row());
+    TEST_ASSERT_TRUE(n.key(MenuKey::Esc, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(n.screen() == MenuScreen::Setup);
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Network), n.row());
+    TEST_ASSERT_TRUE(n.key(MenuKey::Esc, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(n.screen() == MenuScreen::Main);
+    TEST_ASSERT_EQUAL_INT(int(MenuTile::Setup), n.tile());
+}
+
+// The value drawn right of a row's label on the list on show, or "".
+static std::string rowValue(MenuModel& m, int row, const char* label)
+{
+    render(m);
+    const int y = m.rowY(row) + 1;
+    for (const Text& t : g_canvas.texts)
+        if (t.y == y && t.s != label) return t.s;
+    return "";
+}
+
+void test_keyboard_and_network_rows_show_a_summary()
+{
+    MenuModel m;
+    m.setLanguage(uint8_t(emu::KbdLang::EsLatam));
+    m.setNetwork(true, true);
+    openTile(m, MenuTile::Setup);
+    TEST_ASSERT_EQUAL_STRING("Symbol, Spanish Latam", rowValue(m, int(SetupRow::Keyboard), "Keyboard").c_str());
+    TEST_ASSERT_EQUAL_STRING("On", rowValue(m, int(SetupRow::Network), "Network").c_str());
+    // Connected: the IP after On; a new IP repaints the Network row alone.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_TRUE(m.setWifi("192.168.8.190"));
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(SetupRow::Network)), SVW_LIST_W, SVW_ROW_H}}, "network summary");
+    TEST_ASSERT_TRUE(drawnAt("On 192.168.8.190", m.rowY(int(SetupRow::Network)) + 1));
+    // Not connected: no IP.
+    for (const char* s : {"Connecting", "Failed (201)", "No SSID", "Off"}) {
+        m.setWifi(s);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE("On", rowValue(m, int(SetupRow::Network), "Network").c_str(), s);
+    }
+    // The saved value, as the Network row has it, with the board's widest values in the column.
+    m.setNetwork(false, true);
+    TEST_ASSERT_EQUAL_STRING("Off", rowValue(m, int(SetupRow::Network), "Network").c_str());
+    m.setNetwork(true, true);
+    m.setWifi("255.255.255.255");
+    TEST_ASSERT_EQUAL_STRING("On 255.255.255.255", rowValue(m, int(SetupRow::Network), "Network").c_str());
+    // Changed on the Keyboard screen: Setup's row shows it on the way back.
+    m.key(MenuKey::Up, true);
+    m.key(MenuKey::Up, true);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Keyboard), m.row());
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Keyboard);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::Language);
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_EQUAL_STRING("Positional, English (US)", rowValue(m, int(SetupRow::Keyboard), "Keyboard").c_str());
+    // A language set from outside while Setup shows: the row repaints.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setLanguage(uint8_t(emu::KbdLang::Fr));
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(SetupRow::Keyboard)), SVW_LIST_W, SVW_ROW_H}}, "keyboard summary");
+    TEST_ASSERT_TRUE(drawnAt("Positional, French", m.rowY(int(SetupRow::Keyboard)) + 1));
+    // The widest summaries stay right of their labels.
+    m.setLanguage(uint8_t(emu::KbdLang::PtBr));
+    render(m);
+    for (int r : {int(SetupRow::Keyboard), int(SetupRow::Network)}) {
+        const Text* label = nullptr;
+        const Text* value = nullptr;
+        for (const Text& t : g_canvas.texts)
+            if (t.y == m.rowY(r) + 1) (label ? value : label) = &t;
+        TEST_ASSERT_NOT_NULL(value);
+        TEST_ASSERT_TRUE(label->x + g_canvas.textWidth(label->s.c_str()) + 16 <= value->x - g_canvas.textWidth(value->s.c_str()));
+        TEST_ASSERT_TRUE(value->x <= SVW_LIST_X + SVW_LIST_W - 12);
+    }
+}
+
+void test_setup_debug_row()
+{
+    MenuModel m;
+    openNetworkRow(m, NetworkRow::Debug);
+    const MenuSettings before = m.settings();
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::DebugToggle);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::DebugToggle);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::DebugToggle);
+    TEST_ASSERT_EQUAL_MEMORY(&before, &m.settings(), sizeof before);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Network);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Off"));
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_TRUE(m.setDebugText("http://1.2.3.4"));
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(NetworkRow::Debug)), SVW_LIST_W, SVW_ROW_H}}, "debug");
+    TEST_ASSERT_TRUE(shown("http://1.2.3.4"));
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_FALSE(m.setDebugText("http://1.2.3.4"));
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_TRUE(m.setDebugText("On (Network Off)"));
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("On (Network Off)"));
+    // On Setup: the text is kept and nothing paints.
+    m.key(MenuKey::Esc, true);
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_TRUE(m.setDebugText("On (failed)"));
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Enter, true);
+    render(m);
+    TEST_ASSERT_TRUE(shown("On (failed)"));
+}
+
+void test_language_cycles_both_ways_and_wraps()
+{
+    MenuModel m;
+    openKeyboardRow(m, KeyboardRow::Language);
+    TEST_ASSERT_EQUAL_UINT8(0, m.settings().lang);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::Language);      // back from the first: wraps
+    TEST_ASSERT_EQUAL_UINT8(uint8_t(emu::KbdLang::Count) - 1, m.settings().lang);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Language);     // forward from the last: wraps
+    TEST_ASSERT_EQUAL_UINT8(0, m.settings().lang);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Language);
+    TEST_ASSERT_EQUAL_UINT8(1, m.settings().lang);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Language);
+    TEST_ASSERT_EQUAL_UINT8(2, m.settings().lang);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::Language);
+    TEST_ASSERT_EQUAL_UINT8(1, m.settings().lang);
+    render(m);
+    TEST_ASSERT_TRUE(drawnAt("Spanish Latam", m.rowY(int(KeyboardRow::Language)) + 1));
+    TEST_ASSERT_EQUAL_STRING("", m.statusText());       // Symbol mode: nothing to say
+    // A language set from outside while the Keyboard screen shows: its row repaints alone.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setLanguage(uint8_t(emu::KbdLang::It));
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(KeyboardRow::Language)), SVW_LIST_W, SVW_ROW_H}}, "language");
+    TEST_ASSERT_TRUE(shown("Italian"));
+    for (int i = 0; i < int(emu::KbdLang::Count); i++) {
+        m.setLanguage(uint8_t(i));
+        TEST_ASSERT_EQUAL_STRING(emu::kbdLangName(emu::KbdLang(i)), emu::kbdLangName(emu::KbdLang(m.settings().lang)));
+    }
+    m.setLanguage(99);      // out of range: US
+    TEST_ASSERT_EQUAL_UINT8(0, m.settings().lang);
+}
+void test_language_in_positional_mode_says_so()
+{
+    MenuModel m;
+    openKeyboardRow(m, KeyboardRow::Mode);
+    render(m);
+    TEST_ASSERT_TRUE(drawnAt("Symbol", m.rowY(int(KeyboardRow::Mode)) + 1));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Keyboard);
+    TEST_ASSERT_TRUE(m.settings().positional);
+    renderChanges(m);
+    TEST_ASSERT_TRUE(drawnAt("Positional", m.rowY(int(KeyboardRow::Mode)) + 1));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::Keyboard);
+    TEST_ASSERT_FALSE(m.settings().positional);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Keyboard);
+    TEST_ASSERT_TRUE(m.settings().positional);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Language);
+    TEST_ASSERT_EQUAL_STRING("Language applies to Symbol mode", m.statusText());
+    m.key(MenuKey::Up, true);                           // any key clears it
+    TEST_ASSERT_EQUAL_STRING("", m.statusText());
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Keyboard);
+}
+void test_key_mapper_row_value_and_opening()
+{
+    MenuModel m;
+    openKeyboardRow(m, KeyboardRow::KeyMapper);
+    m.setMappedCount(3);
+    render(m);
+    TEST_ASSERT_TRUE(drawnAt("3 mapped", m.rowY(int(KeyboardRow::KeyMapper)) + 1));
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setMappedCount(0);
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(KeyboardRow::KeyMapper)), SVW_LIST_W, SVW_ROW_H}}, "mapped");
+    render(m);
+    TEST_ASSERT_FALSE(shown("mapped"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::None);     // only Enter opens it
+    TEST_ASSERT_EQUAL_INT(int(MenuScreen::Keyboard), int(m.screen()));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_EQUAL_INT(int(MenuScreen::KeyMapper), int(m.screen()));
+}
+
+// --- disks ------------------------------------------------------------------
+
+void test_disks_rows_and_their_values()
+{
+    MenuModel m;
+    m.setDrive(0, "GAME.DSK");
+    m.setDrive(kMenuHardDisk0, "NITROS9.VHD");
+    openTile(m, MenuTile::Disks);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Disk Manager"));
+    TEST_ASSERT_EQUAL_UINT16(SVW_DKBLUE, findFirst("Drive 0")->bg);
+    TEST_ASSERT_TRUE(shown("GAME.DSK"));
+    TEST_ASSERT_TRUE(shown("NITROS9.VHD"));
+    TEST_ASSERT_TRUE(shown("(empty)"));
+    TEST_ASSERT_TRUE(shown("Hard disk 1"));
+    TEST_ASSERT_TRUE(shown("New blank disk"));
+    // Up/Down don't wrap.
+    m.key(MenuKey::Up, true);
+    TEST_ASSERT_EQUAL_INT(0, m.row());
+    for (int i = 0; i < 8; i++) m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(int(DisksRow::NewBlank), m.row());
+    m.setDrive(0, nullptr);
+    TEST_ASSERT_TRUE(m.driveEmpty(0));
+    TEST_ASSERT_FALSE(m.driveEmpty(kMenuHardDisk0));
+}
+void test_drive_rows_ask_for_the_list()
+{
+    for (int d = 0; d < kMenuDrives; d++) {
+        MenuModel m;
+        openDisksRow(m, DisksRow(d));
+        TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
+        TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
+        TEST_ASSERT_EQUAL_INT(d, m.actDrive());
+    }
+}
+void test_eject_steps_through_all_four_drives()
+{
+    MenuModel m;
+    openDisksRow(m, DisksRow::Eject);
+    const char* const names[] = {"Drive 0", "Drive 1", "Hard disk 0", "Hard disk 1"};
+    for (int i = 0; i < 5; i++) {
+        render(m);
+        TEST_ASSERT_TRUE_MESSAGE(drawnAt(names[i % 4], m.rowY(int(DisksRow::Eject)) + 1), names[i % 4]);
+        m.key(MenuKey::Right, true);
+    }
+    m.key(MenuKey::Left, true);
+    m.key(MenuKey::Left, true);                     // back round to hard disk 1
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Hard disk 1 is empty"));
+    m.setDrive(kMenuHardDisk0 + 1, "OS9.VHD");
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Eject);
+    TEST_ASSERT_EQUAL_INT(kMenuHardDisk0 + 1, m.actDrive());
+}
+void test_eject_only_with_something_in_the_drive()
+{
+    MenuModel m;
+    openDisksRow(m, DisksRow::Eject);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Drive 0 is empty"));
+    m.setDrive(0, "A.DSK");
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Eject);
+    TEST_ASSERT_EQUAL_INT(0, m.actDrive());
+}
+void test_new_blank_targets_either_drive()
+{
+    MenuModel m;
+    openDisksRow(m, DisksRow::NewBlank);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::NewBlank);
+    TEST_ASSERT_EQUAL_INT(0, m.actDrive());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_TRUE(drawnAt("Drive 1", m.rowY(int(DisksRow::NewBlank)) + 1));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::NewBlank);
+    TEST_ASSERT_EQUAL_INT(1, m.actDrive());
+    m.key(MenuKey::Left, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::NewBlank);
+    TEST_ASSERT_EQUAL_INT(0, m.actDrive());
 }
 void test_status_line_shows_one_line_and_clears_on_a_key()
 {
     MenuModel m;
+    openTile(m, MenuTile::Disks);
     m.setStatus("Bad disk image: bad size");
     render(m);
-    TEST_ASSERT_TRUE(findRow("Bad disk image: bad size") >= 0);
+    const Text* t = find("Bad disk image: bad size");
+    TEST_ASSERT_NOT_NULL(t);
+    TEST_ASSERT_EQUAL_INT(STATUS_Y, t->y);
     m.key(MenuKey::Down, true);
     render(m);
-    TEST_ASSERT_EQUAL_INT(-1, findRow("Bad disk image"));
-    m.setStatus(std::string(100, 'x').c_str());     // stays inside the row
+    TEST_ASSERT_FALSE(shown("Bad disk image"));
+    m.setStatus(std::string(100, 'x').c_str());     // stays inside the box
     render(m);
-    TEST_ASSERT_EQUAL_size_t(40, trimmed(findRow("xxxx")).size());
+    TEST_ASSERT_EQUAL_size_t(40, find("xxxx")->s.size());
 }
 
 // --- the file list ----------------------------------------------------------
@@ -1006,18 +1526,17 @@ void test_scrolling_reaches_the_last_of_150_files()
     fill(m, 150);
     m.showList(0);
     render(m);
-    TEST_ASSERT_TRUE(findRow("f000.dsk") >= 0);
-    TEST_ASSERT_TRUE(row(0).find("1/150") != std::string::npos);
+    TEST_ASSERT_TRUE(shown("f000.dsk"));
+    TEST_ASSERT_TRUE(shown("1/150"));
     for (int i = 0; i < 149; i++) {
         m.key(MenuKey::Down, false);
         render(m);
         char want[16];
         snprintf(want, sizeof want, "f%03d.dsk", i + 1);
-        const int r = findRow(want);
-        TEST_ASSERT_TRUE_MESSAGE(r >= 1, want);
-        TEST_ASSERT_TRUE_MESSAGE(inverse(r), want);
+        TEST_ASSERT_TRUE_MESSAGE(shown(want), want);
+        TEST_ASSERT_TRUE_MESSAGE(highlighted(want), want);
     }
-    TEST_ASSERT_TRUE(row(0).find("150/150") != std::string::npos);
+    TEST_ASSERT_TRUE(shown("150/150"));
     TEST_ASSERT_EQUAL_INT(149, m.listCursor());
     m.key(MenuKey::Down, true);     // stays at the end
     TEST_ASSERT_EQUAL_INT(149, m.listCursor());
@@ -1032,7 +1551,7 @@ void test_paging_and_ends()
     m.key(MenuKey::End, true);
     TEST_ASSERT_EQUAL_INT(149, m.listCursor());
     render(m);
-    TEST_ASSERT_TRUE(inverse(findRow("f149.dsk")));
+    TEST_ASSERT_TRUE(highlighted("f149.dsk"));
     m.key(MenuKey::PageDown, true);
     TEST_ASSERT_EQUAL_INT(149, m.listCursor());
     m.key(MenuKey::PageUp, true);
@@ -1053,16 +1572,20 @@ void test_enter_mounts_the_entry_under_the_cursor()
     TEST_ASSERT_EQUAL_INT(1, m.actDrive());
     TEST_ASSERT_EQUAL_STRING("f020.dsk", m.list().name(m.listCursor()));
 }
-void test_esc_leaves_the_list_and_keeps_the_place_on_main()
+void test_esc_leaves_the_list_for_the_drive_row()
 {
     MenuModel m;
     fill(m, 3);
-    m.key(MenuKey::Down, true);
-    m.showList(1);
+    openDisksRow(m, DisksRow::Drive1);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
+    m.showList(m.actDrive());
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Browser);
     TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::CloseList);
     m.hideList();
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Disks);
+    TEST_ASSERT_EQUAL_INT(int(DisksRow::Drive1), m.row());
     render(m);
-    TEST_ASSERT_TRUE(inverse(findRow("1: (empty)")));
+    TEST_ASSERT_TRUE(highlighted("Drive 1"));
 }
 void test_truncated_names_show_with_a_tilde_and_stay_apart_by_cursor()
 {
@@ -1073,60 +1596,39 @@ void test_truncated_names_show_with_a_tilde_and_stay_apart_by_cursor()
     load(m.list(), g_a);
     m.showList(0);
     render(m);
-    TEST_ASSERT_EQUAL_CHAR('~', row(2)[35]);
-    TEST_ASSERT_EQUAL_CHAR('~', row(3)[35]);
+    int tildes = 0;
+    for (const Text& t : g_canvas.texts)
+        if (t.s.size() == size_t(kMenuNameCols) && t.s[35] == '~') tildes++;
+    TEST_ASSERT_EQUAL_INT(2, tildes);
     m.key(MenuKey::Down, true);
     TEST_ASSERT_TRUE(base + "TWO.dsk" == m.list().name(m.listCursor()));
 }
-void test_same_name_in_two_folders_is_told_apart_by_the_folder_row()
+void test_same_name_in_two_folders_is_told_apart_by_the_folder_line()
 {
     touch(g_a, "GAME.DSK");
     touch(g_b, "GAME.DSK");
     MenuModel m;
     browse(m, "/a/");
     render(m);
-    const std::string inA = row(findRow("GAME.DSK"));
-    TEST_ASSERT_TRUE(findRow("/a/") == 1);
+    TEST_ASSERT_EQUAL_INT(FB_FOLDER_Y, find("/a/")->y);
     browse(m, "/b/");
     render(m);
-    TEST_ASSERT_TRUE(findRow("/b/") == 1);
-    TEST_ASSERT_TRUE(inA == row(findRow("GAME.DSK")));  // nothing on the row itself: no tag
-    TEST_ASSERT_EQUAL_CHAR(' ', inA[kMenuCols - 1]);
+    TEST_ASSERT_EQUAL_INT(FB_FOLDER_Y, find("/b/")->y);
 }
-void test_folder_rows_end_in_a_slash_and_disk_rows_do_not()
+void test_folder_rows_say_dir_and_disk_rows_do_not()
 {
     makeDir("/a/sub");
     touch(g_a, "x.dsk");
     MenuModel m;
     browse(m, "/a/");
     render(m);
-    TEST_ASSERT_TRUE(findRow("..") >= 0);
-    TEST_ASSERT_EQUAL_STRING("sub/", trimmed(findRow("sub")).c_str());
-    TEST_ASSERT_EQUAL_STRING("x.dsk", trimmed(findRow("x.dsk")).c_str());
-}
-void test_a_long_folder_name_keeps_its_slash()
-{
-    const std::string n(50, 'n');
-    makeDir(("/a/" + n).c_str());
-    MenuModel m;
-    browse(m, "/a/");
-    render(m);
-    const std::string r = trimmed(findRow("nnnn"));
-    TEST_ASSERT_EQUAL_size_t(kMenuNameCols + 1, r.size());
-    TEST_ASSERT_EQUAL_CHAR('~', r[kMenuNameCols - 1]);
-    TEST_ASSERT_EQUAL_CHAR('/', r[kMenuNameCols]);
-}
-void test_mounted_drive_shows_the_name_and_no_folder_note()
-{
-    MenuModel m;
-    m.setDrive(0, "GAME.DSK");
-    m.setDrive(1, "GAME.DSK");
-    render(m);
-    TEST_ASSERT_EQUAL_STRING("0: GAME.DSK", trimmed(findRow("0: GAME.DSK")).c_str());
-    TEST_ASSERT_EQUAL_STRING("1: GAME.DSK", trimmed(findRow("1: GAME.DSK")).c_str());
-    TEST_ASSERT_EQUAL_INT(-1, findRow("/coco/"));
-    m.setDrive(0, nullptr);
-    TEST_ASSERT_TRUE(m.driveEmpty(0));
+    int dirs = 0;
+    for (const Text& t : g_canvas.texts) dirs += t.s == "<DIR>";
+    TEST_ASSERT_EQUAL_INT(2, dirs);     // .. and sub
+    TEST_ASSERT_TRUE(drawnAt("<DIR>", find("..")->y));
+    TEST_ASSERT_TRUE(drawnAt("<DIR>", find("sub")->y));
+    TEST_ASSERT_FALSE(drawnAt("<DIR>", find("x.dsk")->y));
+    TEST_ASSERT_EQUAL_STRING("x.dsk", find("x.dsk")->s.c_str());
 }
 void test_full_list_says_so()
 {
@@ -1139,7 +1641,7 @@ void test_full_list_says_so()
     TEST_ASSERT_TRUE(load(m.list(), g_a, false, 10));
     m.showList(0);
     render(m);
-    TEST_ASSERT_TRUE(findRow("List full") >= 0);
+    TEST_ASSERT_TRUE(shown("List full"));
 }
 void test_empty_root_says_so_and_enter_does_nothing()
 {
@@ -1147,7 +1649,7 @@ void test_empty_root_says_so_and_enter_does_nothing()
     load(m.list(), g_a);
     m.showList(0);
     render(m);
-    TEST_ASSERT_TRUE(findRow("No .dsk files") >= 0);
+    TEST_ASSERT_TRUE(shown("No .dsk files"));
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
     m.key(MenuKey::Down, true);
     m.key(MenuKey::End, true);
@@ -1159,23 +1661,10 @@ void test_empty_folder_says_so_and_up_still_works()
     browse(m, "/a/");
     TEST_ASSERT_EQUAL_INT(1, m.list().size());
     render(m);
-    TEST_ASSERT_TRUE(findRow("No .dsk files") >= 0);
-    TEST_ASSERT_TRUE(inverse(findRow("..")));
+    TEST_ASSERT_TRUE(shown("No .dsk files"));
+    TEST_ASSERT_TRUE(highlighted(".."));
     TEST_ASSERT_TRUE(enterOn(m, "..") == MenuAct::ReadFolder);
     TEST_ASSERT_EQUAL_STRING("/", m.folder());
-}
-void test_odd_characters_cannot_reach_the_overlay_as_codes()
-{
-    touch(g_a, "caf\xC3\xA9.dsk");
-    MenuModel m;
-    load(m.list(), g_a);
-    m.showList(0);
-    render(m);
-    TEST_ASSERT_EQUAL_CHAR('?', row(2)[3]);
-    for (int c = 0; c < kMenuCols; c++) {
-        const uint8_t v = g_cells[2 * kMenuCols + c] & 0x7F;
-        TEST_ASSERT_TRUE(v >= 0x20 && v < 0x7F);
-    }
 }
 
 // --- hard disks ----------------------------------------------------------------
@@ -1189,55 +1678,6 @@ void test_vhd_names()
     TEST_ASSERT_FALSE(menuIsVhdName("a.dsk"));
     TEST_ASSERT_FALSE(menuIsDiskName("a.vhd"));
 }
-// Twenty rows: the items end on row 16, the status line is 17, then the note and the help.
-void test_main_screen_fits_with_the_hard_disk_rows()
-{
-    MenuModel m;
-    render(m);
-    TEST_ASSERT_EQUAL_INT(2, findRow("0: (empty)"));
-    TEST_ASSERT_EQUAL_INT(4, findRow("Hard disk 0: (empty)"));
-    TEST_ASSERT_EQUAL_INT(5, findRow("Hard disk 1: (empty)"));
-    TEST_ASSERT_EQUAL_INT(16, findRow("Perf overlay"));
-    TEST_ASSERT_EQUAL_INT(kMenuRows - 1, findRow("Esc or F3 close"));
-    m.setDrive(kMenuHardDisk0, "NITROS9.VHD");
-    m.setDrive(kMenuHardDisk0 + 1, nullptr);
-    render(m);
-    TEST_ASSERT_EQUAL_STRING("Hard disk 0: NITROS9.VHD", trimmed(findRow("Hard disk 0:")).c_str());
-    TEST_ASSERT_TRUE(m.driveEmpty(kMenuHardDisk0 + 1));
-    TEST_ASSERT_FALSE(m.driveEmpty(kMenuHardDisk0));
-}
-void test_hard_disk_rows_ask_for_the_list()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Hard0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
-    TEST_ASSERT_EQUAL_INT(kMenuHardDisk0, m.actDrive());
-    m.key(MenuKey::Down, true);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
-    TEST_ASSERT_EQUAL_INT(kMenuHardDisk0 + 1, m.actDrive());
-}
-void test_eject_steps_through_all_four_drives()
-{
-    MenuModel m;
-    moveTo(m, MenuItem::Eject);
-    const char* const rows[] = {"Eject drive 0", "Eject drive 1", "Eject hard disk 0", "Eject hard disk 1"};
-    for (int i = 0; i < 5; i++) {
-        render(m);
-        TEST_ASSERT_TRUE_MESSAGE(findRow(rows[i % 4]) >= 0, rows[i % 4]);
-        TEST_ASSERT_TRUE(inverse(findRow(rows[i % 4])));
-        m.key(MenuKey::Right, true);
-    }
-    m.key(MenuKey::Left, true);
-    m.key(MenuKey::Left, true);                     // back round to hard disk 1
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Eject hard disk 1") >= 0);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
-    render(m);
-    TEST_ASSERT_TRUE(findRow("Hard disk 1 is empty") >= 0);
-    m.setDrive(kMenuHardDisk0 + 1, "OS9.VHD");
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Eject);
-    TEST_ASSERT_EQUAL_INT(kMenuHardDisk0 + 1, m.actDrive());
-}
 // The hard disk rows list .vhd files, the drives .dsk, from the same folder.
 void test_hard_disk_list_shows_only_vhd_files()
 {
@@ -1247,7 +1687,7 @@ void test_hard_disk_list_shows_only_vhd_files()
     touch(g_a, "._BIG.VHD");
     MenuModel m;
     m.setFolder("/a/");
-    moveTo(m, MenuItem::Hard1);
+    openDisksRow(m, DisksRow::Hard1);
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
     m.readFolder(g_root, g_block, sizeof g_block);
     m.showList(m.actDrive());
@@ -1256,7 +1696,7 @@ void test_hard_disk_list_shows_only_vhd_files()
     TEST_ASSERT_FALSE(has(m.list(), "game.dsk"));
     TEST_ASSERT_FALSE(has(m.list(), "._BIG.VHD"));
     render(m);
-    TEST_ASSERT_TRUE(findRow("Hard disk 1: pick a .vhd") == 0);
+    TEST_ASSERT_EQUAL_INT(SVW_TITLE_Y, find("Hard disk 1: pick a .vhd")->y);
     TEST_ASSERT_TRUE(enterOn(m, "nitros9.vhd") == MenuAct::Mount);
     TEST_ASSERT_EQUAL_INT(kMenuHardDisk0 + 1, m.actDrive());
     char path[kMenuPathSize];
@@ -1264,26 +1704,2591 @@ void test_hard_disk_list_shows_only_vhd_files()
     TEST_ASSERT_EQUAL_STRING("/a/nitros9.vhd", path);
 
     m.hideList();
-    m.key(MenuKey::Home, true);
+    toRow(m, int(DisksRow::Drive0));
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
     m.readFolder(g_root, g_block, sizeof g_block);
     m.showList(m.actDrive());
     TEST_ASSERT_TRUE(has(m.list(), "game.dsk"));
     TEST_ASSERT_FALSE(has(m.list(), "nitros9.vhd"));
     render(m);
-    TEST_ASSERT_TRUE(findRow("Drive 0: pick a disk") == 0);
+    TEST_ASSERT_EQUAL_INT(SVW_TITLE_Y, find("Drive 0: pick a disk")->y);
 }
 void test_empty_hard_disk_list_says_no_vhd()
 {
     touch(g_a, "game.dsk");
     MenuModel m;
     m.setFolder("/a/");
-    moveTo(m, MenuItem::Hard0);
+    openDisksRow(m, DisksRow::Hard0);
     m.key(MenuKey::Enter, true);
     m.readFolder(g_root, g_block, sizeof g_block);
     m.showList(m.actDrive());
     render(m);
-    TEST_ASSERT_TRUE(findRow("No .vhd files") >= 0);
+    TEST_ASSERT_TRUE(shown("No .vhd files"));
+}
+
+// --- painting ---------------------------------------------------------------
+
+// Nothing outside the 560x192 box: the rest of the buffer stays as it was (black on the
+// board, from vgaBegin).
+static void assertOnlyInsideTheBox(const char* what)
+{
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const bool inside = x >= SVW_BOX_X && x < SVW_BOX_X + SVW_BOX_W && y >= SVW_BOX_Y && y < SVW_BOX_Y + SVW_BOX_H;
+            if (!inside && px(x, y) != kUntouched) {
+                char msg[96];
+                snprintf(msg, sizeof msg, "%s: pixel (%d, %d) outside the box", what, x, y);
+                TEST_FAIL_MESSAGE(msg);
+            }
+        }
+}
+void test_every_screen_and_popup_paints_inside_the_box()
+{
+    g_offPalette = 0;
+    for (int s = 0; s < 10; s++) {
+        memset(g_fb, kUntouched, sizeof g_fb);
+        MenuModel m;
+        m.setDrive(0, std::string(60, 'L').c_str());
+        m.setStatus(std::string(60, 'S').c_str());
+        switch (s) {
+        case 1: openTile(m, MenuTile::Disks); break;
+        case 2: {
+            for (int i = 0; i < 30; i++) touch(g_b, std::string(50, char('a' + i % 26)) + std::to_string(i) + ".dsk");
+            openTile(m, MenuTile::Disks);
+            browse(m, "/b/");
+            m.key(MenuKey::End, true);
+            break;
+        }
+        case 3: openTile(m, MenuTile::Machine); break;
+        case 4: openTile(m, MenuTile::Setup); break;
+        case 5: openTile(m, MenuTile::About); break;
+        case 6: openTile(m, MenuTile::Reset); break;
+        case 7: openMachineRow(m, MachineRow::Memory); m.key(MenuKey::Enter, true); break;
+        case 8: openMachineRow(m, MachineRow::Cpu); m.key(MenuKey::Enter, true); break;
+        case 9:
+            openMachineRow(m, MachineRow::Cpu);
+            m.key(MenuKey::Enter, true);
+            m.key(MenuKey::Down, true);
+            m.key(MenuKey::Enter, true);
+            break;
+        default: break;
+        }
+        m.setStatus(std::string(60, 'S').c_str());
+        render(m);
+        m.key(MenuKey::Down, true);
+        renderChanges(m);
+        assertOnlyInsideTheBox(std::to_string(s).c_str());
+        // The box itself is painted whole: its corners are its border.
+        TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + 1, SVW_BOX_Y));
+        TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + SVW_BOX_W - 1, SVW_BOX_Y + SVW_BOX_H - 2));
+    }
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour outside the menu palette");
+}
+
+// Every pixel that differs from g_before lies in one of the rectangles {x, y, w, h}.
+static void assertChangesOnlyIn(std::initializer_list<std::array<int, 4>> rects, const char* what)
+{
+    int changed = 0;
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            if (colourOf(g_fb, x, y) == colourOf(g_before, x, y)) continue;
+            changed++;
+            const int sx = x;
+            bool in = false;
+            for (const auto& r : rects) in = in || (sx >= r[0] && sx < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]);
+            if (!in) {
+                char msg[96];
+                snprintf(msg, sizeof msg, "%s: pixel (%d, %d) changed", what, sx, y);
+                TEST_FAIL_MESSAGE(msg);
+            }
+        }
+    TEST_ASSERT_TRUE_MESSAGE(changed > 0, what);
+}
+void test_a_tile_move_repaints_only_the_two_tiles()
+{
+    MenuModel m;
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Right, true);
+    renderChanges(m);
+    assertChangesOnlyIn({{tileX(0), tileY(0), TILE_W, TILE_H}, {tileX(1), tileY(1), TILE_W, TILE_H}}, "right");
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Down, true);
+    renderChanges(m);
+    assertChangesOnlyIn({{tileX(1), tileY(1), TILE_W, TILE_H}, {tileX(4), tileY(4), TILE_W, TILE_H}}, "down");
+    // And it looks as a full repaint would.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    render(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    // A key that moves nothing paints nothing.
+    m.key(MenuKey::Down, true);
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+}
+void test_a_row_move_repaints_only_the_two_rows()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Disks);
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Down, true);
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(0), SVW_LIST_W, SVW_ROW_H}, {SVW_LIST_X, m.rowY(1), SVW_LIST_W, SVW_ROW_H}},
+                        "down");
+    memcpy(g_before, g_fb, sizeof g_fb);
+    render(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+}
+void test_a_value_change_repaints_only_its_row()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Setup);
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Right, true);
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(0), SVW_LIST_W, SVW_ROW_H}}, "joystick");
+    // F11 from the Setup screen, on the Perf row not under the cursor.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::F11, true);
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(SetupRow::Perf)), SVW_LIST_W, SVW_ROW_H}}, "perf");
+}
+// Task 47: Perf overlay's icon is a speedometer: in its 32x12 slot, in the menu's palette,
+// with a red needle; and the row shows it, not the WiFi bars it had.
+void test_perf_row_has_the_speedometer_icon()
+{
+    memset(g_fb, kUntouched, sizeof g_fb);
+    g_offPalette = 0;
+    const int x = 100, y = 100;
+    draw_row_icon(g_canvas, ROW_ICON_SPEEDO, x, y, SVW_GREEN, SVW_BLACK);
+    TEST_ASSERT_EQUAL_INT(0, g_offPalette);
+    bool red = false, white = false;
+    int n = 0;
+    for (int yy = 0; yy < H; yy++)
+        for (int xx = 0; xx < W; xx++) {
+            const uint8_t c = px(xx, yy);
+            if (c == kUntouched) continue;
+            TEST_ASSERT_TRUE(xx >= x && xx < x + 32 && yy >= y && yy < y + 12);
+            red |= c == raw(SVW_RED);
+            white |= c == raw(SVW_WHITE);
+            n++;
+        }
+    TEST_ASSERT_TRUE(red);
+    TEST_ASSERT_TRUE(white);
+    TEST_ASSERT_TRUE(n > 100);
+    for (bool hl : {false, true}) {
+        MenuModel m;
+        openTile(m, MenuTile::Setup);
+        if (hl) toRow(m, int(SetupRow::Perf));
+        render(m);
+        const int iy = m.rowY(int(SetupRow::Perf)) + 2;
+        const uint16_t bg = hl ? SVW_DKBLUE : SVW_GREEN, fg = hl ? SVW_WHITE : SVW_BLACK;
+        memcpy(g_before, g_fb, sizeof g_fb);
+        draw_row_icon(g_canvas, ROW_ICON_SPEEDO, SVW_ICON_X, iy, bg, fg);
+        TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);       // already there
+        draw_row_icon(g_canvas, ROW_ICON_WIFI, SVW_ICON_X, iy, bg, fg);
+        TEST_ASSERT_TRUE(memcmp(g_before, g_fb, sizeof g_fb) != 0);   // not the bars
+    }
+}
+void test_the_status_line_repaints_on_its_own()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Disks);
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setStatus("Mounting...");
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, STATUS_Y - 1, SVW_LIST_W, 10}}, "status");
+    // The drive row a mount changes, with the status that goes.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setDrive(1, "GAME.DSK");
+    m.setStatus("");
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(1), SVW_LIST_W, SVW_ROW_H}, {SVW_LIST_X, STATUS_Y - 1, SVW_LIST_W, 10}},
+                        "mount");
+}
+void test_a_file_list_move_repaints_two_rows_and_the_position()
+{
+    MenuModel m;
+    fill(m, 30);
+    m.showList(0);
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Down, true);
+    renderChanges(m);
+    assertChangesOnlyIn({{FB_LIST_X, FB_LIST_Y, FB_LIST_W, 2 * FB_ROW_H}, {FB_LIST_X, FB_FOLDER_Y - 1, FB_LIST_W, 10}},
+                        "down");
+    memcpy(g_before, g_fb, sizeof g_fb);
+    render(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    // A page past the bottom scrolls: the list and its bar, still nothing else.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::PageDown, true);
+    renderChanges(m);
+    assertChangesOnlyIn({{FB_LIST_X, FB_LIST_Y, FB_SB_X + 4 - FB_LIST_X, FB_ROWS * FB_ROW_H},
+                         {FB_LIST_X, FB_FOLDER_Y - 1, FB_LIST_W, 10}},
+                        "page");
+}
+void test_a_popup_paints_over_and_closing_repaints_underneath()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Machine);
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Enter, true);
+    renderChanges(m);
+    const int h = SVP_TITLE_H + 8 + 10 + 4 + 2 * SVP_ROW_H + 6;
+    const int px0 = (W - SVP_W) / 2, py0 = (H - h) / 2;
+    assertChangesOnlyIn({{px0, py0, SVP_W, h}}, "open");
+    TEST_ASSERT_TRUE(shown("CoCo 3 Memory"));
+    TEST_ASSERT_FALSE(shown("Machine"));            // the list underneath is left alone
+    // A move in it: the two option rows.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Down, true);
+    renderChanges(m);
+    const int ry = py0 + SVP_TITLE_H + 8 + 10 + 4;
+    assertChangesOnlyIn({{px0 + 4, ry, SVP_W - 8, 2 * SVP_ROW_H}}, "move");
+    m.key(MenuKey::Esc, true);
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("Machine"));
+    TEST_ASSERT_TRUE(highlighted("Memory"));
+}
+void test_about_shows_the_credits_and_the_version_badge()
+{
+    MenuModel m;
+    m.setAboutStats(123 * 1024 + 5, 3000 * 1024);
+    m.setBuildDate("Nov  4 2026");
+    openTile(m, MenuTile::About);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Tandy Color Computer 3 Emulator"));
+    TEST_ASSERT_TRUE(shown("ESP32 TTGO VGA"));
+    TEST_ASSERT_TRUE(shown("(C) 2026 Reinaldo Torres"));
+    TEST_ASSERT_TRUE(shown("Based on MAME"));
+    TEST_ASSERT_TRUE(shown("Co-developed with Claude Code"));
+    TEST_ASSERT_TRUE(shown("Heap:123K  PSRAM:3000K"));
+    TEST_ASSERT_TRUE(shown("ESC Back   F3 Exit"));
+    char date[11], want[48];
+    firmwareBuildDate(date, "Nov  4 2026");
+    snprintf(want, sizeof want, "v0.1.0  Build %s", date);
+    const Text* ver = find(want);
+    TEST_ASSERT_NOT_NULL(ver);
+    TEST_ASSERT_EQUAL_size_t(strlen(want), ver->s.size());
+    TEST_ASSERT_EQUAL_UINT16(SVW_WHITE, ver->bg);
+    // The badge: white, its text's width and 16, a blue edge, centred in the box.
+    const int w = int(strlen(want)) * 8 + 16, cx = SVW_BOX_X + SVW_BOX_W / 2, x = cx - w / 2;
+    const int y = ver->y - 3;
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(x, y + 6));
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(x + w - 1, y + 6));
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_GREEN), px(x - 1, y + 6));
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_GREEN), px(x + w, y + 6));
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_WHITE), px(x + 2, y + 1));
+    // The logo, in blue under the top strip.
+    int logo = 0;
+    for (int yy = SVW_BOX_Y + 13; yy < SVW_BOX_Y + 13 + 24; yy++)
+        for (int xx = cx - 91; xx < cx + 91; xx++) logo += px(xx, yy) == raw(SVW_DKBLUE);
+    TEST_ASSERT_TRUE(logo > 500);
+}
+void test_build_date_reads_as_dd_mm_yyyy()
+{
+    char d[11];
+    firmwareBuildDate(d, "Nov  4 2026");
+    TEST_ASSERT_EQUAL_STRING("04.11.2026", d);
+    firmwareBuildDate(d, "Jan 31 2025");
+    TEST_ASSERT_EQUAL_STRING("31.01.2025", d);
+    firmwareBuildDate(d, "Dec 25 1999");
+    TEST_ASSERT_EQUAL_STRING("25.12.1999", d);
+    firmwareBuildDate(d, "Foo 1 2026");
+    TEST_ASSERT_EQUAL_STRING("??.??.????", d);
+    firmwareBuildDate(d, nullptr);
+    TEST_ASSERT_EQUAL_STRING("??.??.????", d);
+    firmwareBuildDate(d, __DATE__);   // this file's compile date: a real one parses
+    TEST_ASSERT_EQUAL_size_t(10, strlen(d));
+    TEST_ASSERT_EQUAL_CHAR('.', d[2]);
+    TEST_ASSERT_EQUAL_CHAR('.', d[5]);
+    TEST_ASSERT_TRUE(d[0] != '?');
+    TEST_ASSERT_EQUAL_STRING("0.1.0", FIRMWARE_VERSION);
+}
+
+
+// --- the Key Mapper ---------------------------------------------------------------
+
+static const char* nameOf(uint16_t vk)
+{
+    static char buf[16];
+    snprintf(buf, sizeof buf, "NAME%u", unsigned(vk));
+    return buf;
+}
+static void openKeyMapper(MenuModel& m, emu::KeyRemap& remap)
+{
+    m.setRemap(&remap);
+    m.setKeyNamer(nameOf);
+    openKeyboardRow(m, KeyboardRow::KeyMapper);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_EQUAL_INT(int(MenuScreen::KeyMapper), int(m.screen()));
+}
+// The index of the (first) key with this label.
+static int keyIndex(const char* label)
+{
+    for (int i = 0; i < kKb.count; i++)
+        if (strcmp(kKb.keys[i].label, label) == 0) return i;
+    TEST_FAIL_MESSAGE(label);
+    return -1;
+}
+// Onto this key: to its row, then along it.
+static void goToKey(MenuModel& m, const char* label)
+{
+    const int want = keyIndex(label);
+    for (int n = 0; n < 8 && m.kmKey().row != kKb.keys[want].row; n++)
+        m.key(m.kmKey().row < kKb.keys[want].row ? MenuKey::Down : MenuKey::Up, true);
+    for (int n = 0; n < 20 && m.kmSelected() != want; n++)
+        m.key(kKb.keys[m.kmSelected()].x < kKb.keys[want].x ? MenuKey::Right : MenuKey::Left, true);
+    TEST_ASSERT_EQUAL_INT(want, m.kmSelected());
+}
+
+void test_the_coco3_keyboard_has_57_keys()
+{
+    TEST_ASSERT_EQUAL_INT(57, kKb.count);
+    int rows[KB_ROWS] = {};
+    int remappable = 0, two = 0, red = 0, arrows = 0;
+    for (int i = 0; i < kKb.count; i++) {
+        const KbKey& k = kKb.keys[i];
+        rows[k.row]++;
+        remappable += k.km[0] >= 0;
+        two += k.km[1] >= 0;
+        red += k.red;
+        arrows += k.glyph != KB_GLYPH_NONE;
+        TEST_ASSERT_TRUE(k.x >= 0 && k.x + k.w <= kKb.width);
+    }
+    TEST_ASSERT_EQUAL_INT(13, rows[0]);
+    TEST_ASSERT_EQUAL_INT(14, rows[1]);
+    TEST_ASSERT_EQUAL_INT(14, rows[2]);
+    TEST_ASSERT_EQUAL_INT(13, rows[3]);
+    TEST_ASSERT_EQUAL_INT(3, rows[4]);
+    TEST_ASSERT_EQUAL_INT(1, red);
+    TEST_ASSERT_EQUAL_INT(4, arrows);
+    TEST_ASSERT_EQUAL_INT(6, two);      // : *   - =   ; +   , <   . >   / ?
+    // Every remap target (0-30) is on exactly one key.
+    int seen[emu::kRemapCount] = {};
+    for (int i = 0; i < kKb.count; i++)
+        for (int j = 0; j < 2; j++)
+            if (kKb.keys[i].km[j] >= 0) seen[kKb.keys[i].km[j]]++;
+    for (int i = 0; i < emu::kRemapCount; i++) TEST_ASSERT_EQUAL_INT_MESSAGE(1, seen[i], emu::remapLabel(i));
+    TEST_ASSERT_EQUAL_INT(25, remappable);
+    // The number row, as kb_add_number_row has it: index 9 is ":" main, "*" shift.
+    const KbKey& zero = kKb.keys[9];
+    TEST_ASSERT_EQUAL_STRING("0", zero.label);
+    TEST_ASSERT_EQUAL_INT(-1, zero.km[0]);       // 0 has nothing to remap
+    const KbKey& colon = kKb.keys[10];
+    TEST_ASSERT_EQUAL_STRING(":", colon.label);
+    TEST_ASSERT_EQUAL_INT(9, colon.km[0]);
+    TEST_ASSERT_EQUAL_INT(10, colon.km[1]);
+    TEST_ASSERT_EQUAL_CHAR('*', colon.shift);
+}
+
+void test_key_mapper_opens_on_the_first_key_and_esc_goes_back_to_keyboard()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    openKeyMapper(m, remap);
+    TEST_ASSERT_EQUAL_STRING("1", m.kmKey().label);
+    TEST_ASSERT_TRUE(m.kmState() == KmState::List);
+    TEST_ASSERT_FALSE(m.wantsRawKey());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
+    TEST_ASSERT_EQUAL_INT(int(MenuScreen::Keyboard), int(m.screen()));
+    TEST_ASSERT_EQUAL_INT(int(KeyboardRow::KeyMapper), m.row());
+    // and Esc again: Setup, on the Keyboard row.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
+    TEST_ASSERT_EQUAL_INT(int(MenuScreen::Setup), int(m.screen()));
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Keyboard), m.row());
+    // F3 closes the menu from the Key Mapper, as from everywhere.
+    openKeyMapper(m, remap);
+    TEST_ASSERT_TRUE(m.key(MenuKey::F3, true) == MenuAct::Close);
+}
+
+void test_the_arrows_move_across_the_rows()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    openKeyMapper(m, remap);
+    goToKey(m, "Q");
+    m.key(MenuKey::Up, true);
+    TEST_ASSERT_EQUAL_INT(0, m.kmKey().row);                 // the number row
+    TEST_ASSERT_EQUAL_STRING("2", m.kmKey().label);          // nearest by centre
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_STRING("Q", m.kmKey().label);          // from "2" the nearest of the Q row
+    goToKey(m, "Q");
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_STRING("A", m.kmKey().label);
+    goToKey(m, "CTRL");
+    TEST_ASSERT_EQUAL_INT(2, m.kmKey().row);
+    m.key(MenuKey::Up, true);
+    TEST_ASSERT_EQUAL_STRING("ALT", m.kmKey().label);
+    m.key(MenuKey::Left, true);                              // nothing further left
+    TEST_ASSERT_EQUAL_STRING("ALT", m.kmKey().label);
+    m.key(MenuKey::Right, true);
+    TEST_ASSERT_EQUAL_STRING("Q", m.kmKey().label);          // the next one along the row
+    // Right along a whole row ends on its last key, and Up from the top row stays.
+    for (int i = 0; i < 30; i++) m.key(MenuKey::Right, true);
+    TEST_ASSERT_EQUAL_STRING("UP", m.kmKey().label);
+    goToKey(m, "1");
+    m.key(MenuKey::Up, true);
+    TEST_ASSERT_EQUAL_STRING("1", m.kmKey().label);
+}
+
+void test_enter_on_a_key_chooses_captures_or_does_nothing()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    openKeyMapper(m, remap);
+    goToKey(m, "Q");
+    m.key(MenuKey::Enter, true);                             // nothing to remap
+    TEST_ASSERT_TRUE(m.kmState() == KmState::List);
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::None);
+    goToKey(m, "SHIFT");
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::None);
+    goToKey(m, "@");                                         // one entry: the capture
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.kmState() == KmState::Capture);
+    TEST_ASSERT_EQUAL_INT(13, m.kmCapturing());
+    TEST_ASSERT_TRUE(m.wantsRawKey());
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_TRUE(m.kmState() == KmState::List);
+    TEST_ASSERT_FALSE(m.wantsRawKey());
+    goToKey(m, ";");                                         // two: ask which
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::Choose);
+    TEST_ASSERT_EQUAL_INT(0, m.kmPopupCursor());
+    render(m);
+    TEST_ASSERT_TRUE(shown(emu::remapLabel(15)));
+    TEST_ASSERT_TRUE(shown(emu::remapLabel(14)));
+    TEST_ASSERT_TRUE(shown("Remap which character?"));
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Down, true);                              // no further than the second
+    TEST_ASSERT_EQUAL_INT(1, m.kmPopupCursor());
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.kmState() == KmState::Capture);
+    TEST_ASSERT_EQUAL_INT(14, m.kmCapturing());              // km[1], the shifted one
+    // Esc in the popup closes it.
+    m.key(MenuKey::Esc, true);
+    goToKey(m, ";");
+    m.key(MenuKey::Enter, true);
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::None);
+    TEST_ASSERT_EQUAL_INT(int(MenuScreen::KeyMapper), int(m.screen()));
+}
+
+void test_capture_then_yes_sets_the_slot()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    openKeyMapper(m, remap);
+    goToKey(m, "@");
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.rawKey(0x21, 77, true, "F7", "x") == MenuAct::None);
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::ConfirmMap);
+    TEST_ASSERT_TRUE(m.kmState() == KmState::List);
+    render(m);
+    char msg[64];
+    snprintf(msg, sizeof msg, "Map  %s  to key  F7 ?", emu::remapLabel(13));
+    TEST_ASSERT_TRUE(shown(msg));
+    TEST_ASSERT_TRUE(highlighted("No"));
+    // No (the default) leaves it.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_EQUAL_INT(0, remap.count());
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::None);
+    // Esc leaves it too.
+    m.key(MenuKey::Enter, true);
+    m.rawKey(0x21, 77, true, "F7", "x");
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_EQUAL_INT(0, remap.count());
+    // Yes sets it.
+    m.key(MenuKey::Enter, true);
+    m.rawKey(0x21, 77, true, "F7", "x");
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::KeymapChanged);
+    TEST_ASSERT_EQUAL_UINT16(0x21, remap.id(13));
+    TEST_ASSERT_EQUAL_UINT16(77, remap.vk(13));
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::None);
+    TEST_ASSERT_TRUE(m.kmState() == KmState::List);
+    // The info lines name it, and the Setup row counts it.
+    render(m);
+    TEST_ASSERT_TRUE(shown("-> NAME77"));
+    m.key(MenuKey::Esc, true);
+    render(m);
+    TEST_ASSERT_TRUE(shown("1 mapped"));
+}
+
+void test_capture_delete_escape_and_unbindable_keys()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    remap.set(13, 0x21, 77);
+    openKeyMapper(m, remap);
+    goToKey(m, "@");
+    m.key(MenuKey::Enter, true);
+    // A key that can't be bound is ignored: still waiting.
+    TEST_ASSERT_TRUE(m.rawKey(0x12, 0x30, false, "LSHIFT", "") == MenuAct::None);
+    TEST_ASSERT_TRUE(m.kmState() == KmState::Capture);
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::None);
+    // Esc cancels back to the list, the binding kept.
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_TRUE(m.kmState() == KmState::List);
+    TEST_ASSERT_EQUAL_UINT16(0x21, remap.id(13));
+    // Delete clears the slot.
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Del, true) == MenuAct::KeymapChanged);
+    TEST_ASSERT_EQUAL_UINT16(0, remap.id(13));
+    TEST_ASSERT_TRUE(m.kmState() == KmState::List);
+    // Delete on the list itself does nothing.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Del, true) == MenuAct::None);
+    // A raw key out of Capture and Test does nothing.
+    TEST_ASSERT_TRUE(m.rawKey(0x21, 77, true, "F7", "x") == MenuAct::None);
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::None);
+}
+
+void test_c_asks_and_yes_clears_all()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    remap.set(13, 0x21, 77);
+    remap.set(5, 0x22, 78);
+    openKeyMapper(m, remap);
+    m.key(MenuKey::KeyC, true);
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::ConfirmClear);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Clear all custom key mappings?"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);     // No
+    TEST_ASSERT_EQUAL_INT(2, remap.count());
+    m.key(MenuKey::KeyC, true);
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_EQUAL_INT(2, remap.count());
+    m.key(MenuKey::KeyC, true);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::KeymapChanged);
+    TEST_ASSERT_EQUAL_INT(0, remap.count());
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::None);
+}
+
+void test_the_test_screen_keeps_the_last_two_lines()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    remap.set(13, 0x21, 77);
+    openKeyMapper(m, remap);
+    m.key(MenuKey::KeyT, true);
+    TEST_ASSERT_TRUE(m.kmState() == KmState::Test);
+    TEST_ASSERT_TRUE(m.wantsRawKey());
+    TEST_ASSERT_EQUAL_STRING("", m.kmTestLine(1));
+    m.rawKey(0x1C, 20, true, "A", "A");
+    TEST_ASSERT_EQUAL_STRING("", m.kmTestLine(0));
+    TEST_ASSERT_EQUAL_STRING("A -> A", m.kmTestLine(1));
+    m.rawKey(0x32, 21, true, "B", "SHIFT+B");
+    TEST_ASSERT_EQUAL_STRING("A -> A", m.kmTestLine(0));
+    TEST_ASSERT_EQUAL_STRING("B -> SHIFT+B", m.kmTestLine(1));
+    // A bound key says what it is bound to, whatever the platform described.
+    m.rawKey(0x21, 77, true, "F7", "(nothing)");
+    char want[48];
+    snprintf(want, sizeof want, "F7 -> %s (custom)", emu::remapLabel(13));
+    TEST_ASSERT_EQUAL_STRING(want, m.kmTestLine(1));
+    TEST_ASSERT_EQUAL_STRING("B -> SHIFT+B", m.kmTestLine(0));
+    // An unbindable key is shown too (SHIFT, the hotkeys).
+    m.rawKey(0x12, 30, false, "LSHIFT", "LSHIFT");
+    TEST_ASSERT_EQUAL_STRING("LSHIFT -> LSHIFT", m.kmTestLine(1));
+    render(m);
+    TEST_ASSERT_TRUE(shown("Key Mapper Test"));
+    TEST_ASSERT_TRUE(shown("Press any key to test"));
+    const Text* newest = find("LSHIFT -> LSHIFT");
+    TEST_ASSERT_NOT_NULL(newest);
+    TEST_ASSERT_EQUAL_UINT16(SVW_BLACK, newest->fg);
+    const Text* older = find("F7 ->");
+    TEST_ASSERT_NOT_NULL(older);
+    TEST_ASSERT_EQUAL_UINT16(SVW_DIM, older->fg);
+    TEST_ASSERT_TRUE(newest->y > older->y);
+    // Esc goes back to the list; T again starts with empty lines.
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_TRUE(m.kmState() == KmState::List);
+    TEST_ASSERT_EQUAL_INT(int(MenuScreen::KeyMapper), int(m.screen()));
+    m.key(MenuKey::KeyT, true);
+    TEST_ASSERT_EQUAL_STRING("", m.kmTestLine(0));
+    TEST_ASSERT_EQUAL_STRING("", m.kmTestLine(1));
+}
+
+void test_the_info_lines_under_the_keyboard()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    remap.set(15, 0x21, 77);
+    openKeyMapper(m, remap);
+    goToKey(m, ";");
+    render(m);
+    char l0[64], l1[64];
+    snprintf(l0, sizeof l0, "%-11s -> NAME77", emu::remapLabel(15));
+    snprintf(l1, sizeof l1, "%-11s -> default", emu::remapLabel(14));
+    const Text* a = find(l0);
+    const Text* b = find(l1);
+    TEST_ASSERT_NOT_NULL(a);
+    TEST_ASSERT_NOT_NULL(b);
+    TEST_ASSERT_EQUAL_INT(KB_INFO_Y + 11, b->y);
+    TEST_ASSERT_EQUAL_INT(KB_INFO_Y, a->y);
+    TEST_ASSERT_EQUAL_UINT16(SVW_BLACK, a->fg);
+    goToKey(m, "Q");
+    renderChanges(m);
+    const Text* c = find("Q  cannot be remapped");
+    TEST_ASSERT_NOT_NULL(c);
+    TEST_ASSERT_EQUAL_UINT16(SVW_DIM, c->fg);
+    TEST_ASSERT_EQUAL_INT(50, int(c->s.size()));             // padded to wipe the old text
+}
+
+void test_the_keyboard_is_painted_with_its_colours()
+{
+    g_offPalette = 0;
+    memset(g_fb, kUntouched, sizeof g_fb);
+    MenuModel m;
+    emu::KeyRemap remap;
+    remap.set(13, 0x21, 77);
+    openKeyMapper(m, remap);
+    render(m);
+    const auto keyPixel = [](const char* label) {
+        const KbKey& k = kKb.keys[keyIndex(label)];
+        return menuPixel(g_fb, W, kbOriginX() + k.x + 1, KB_Y + k.row * KB_PITCH_Y + 1);
+    };
+    TEST_ASSERT_EQUAL_UINT8(12, keyPixel("BRK"));           // pure red
+    TEST_ASSERT_EQUAL_HEX8(0x30, kMenuPalette[12]);
+    TEST_ASSERT_EQUAL_UINT8(13, keyPixel("ENTER"));         // a fixed cap is cream
+    TEST_ASSERT_EQUAL_HEX8(0x3E, kMenuPalette[13]);
+    TEST_ASSERT_EQUAL_UINT8(13, keyPixel("Q"));
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_ORANGE), kMenuPalette[keyPixel("@")]);      // has a binding
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_WHITE), kMenuPalette[keyPixel(";")]);       // remappable
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), kMenuPalette[keyPixel("1")]);      // selected
+    // The case, its badge and the dots.
+    TEST_ASSERT_TRUE(shown("CoCo 3"));
+    const int by = KB_Y + 4 * KB_PITCH_Y + 5;
+    TEST_ASSERT_EQUAL_UINT8(12, menuPixel(g_fb, W, kbOriginX() + 6 + 2, by + 2));
+    TEST_ASSERT_EQUAL_HEX8(raw(0x07E0), kMenuPalette[menuPixel(g_fb, W, kbOriginX() + 6 + 12, by + 2)]);
+    TEST_ASSERT_EQUAL_HEX8(0x03, kMenuPalette[menuPixel(g_fb, W, kbOriginX() + 6 + 22, by + 2)]);
+    TEST_ASSERT_TRUE(shown("Key Mapper"));
+    TEST_ASSERT_TRUE(shown("Arrows Select key   ENTER Remap   T Test   C Clear all   ESC Back"));
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour outside the menu palette");
+}
+
+void test_a_key_mapper_move_repaints_two_keys_and_the_info()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    openKeyMapper(m, remap);
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    const int from = m.kmSelected();
+    m.key(MenuKey::Right, true);
+    const int to = m.kmSelected();
+    TEST_ASSERT_TRUE(from != to);
+    renderChanges(m);
+    const auto rect = [](int i) {
+        const KbKey& k = kKb.keys[i];
+        return std::array<int, 4>{kbOriginX() + k.x, KB_Y + k.row * KB_PITCH_Y, k.w, KB_KEY_H};
+    };
+    assertChangesOnlyIn({rect(from), rect(to), {kbOriginX(), KB_INFO_Y, 400, 19}}, "right");
+    // And it looks as a full repaint would.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    render(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    // A key that moves nothing paints nothing.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Up, true);
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+}
+
+void test_every_key_mapper_screen_paints_inside_the_box()
+{
+    g_offPalette = 0;
+    for (int s = 0; s < 6; s++) {
+        memset(g_fb, kUntouched, sizeof g_fb);
+        MenuModel m;
+        emu::KeyRemap remap;
+        remap.set(13, 0x21, 77);
+        openKeyMapper(m, remap);
+        switch (s) {
+        case 1: goToKey(m, ";"); m.key(MenuKey::Enter, true); break;                    // Choose
+        case 2: goToKey(m, "@"); m.key(MenuKey::Enter, true); break;                    // Capture
+        case 3:
+            goToKey(m, "@");
+            m.key(MenuKey::Enter, true);
+            m.rawKey(0x22, 90, true, std::string(23, 'N').c_str(), "");                 // ConfirmMap
+            break;
+        case 4: m.key(MenuKey::KeyC, true); break;                                      // ConfirmClear
+        case 5:
+            m.key(MenuKey::KeyT, true);
+            m.rawKey(0x22, 90, true, std::string(23, 'N').c_str(), std::string(23, 'D').c_str());
+            break;
+        default: break;
+        }
+        render(m);
+        m.key(MenuKey::Down, true);
+        renderChanges(m);
+        assertOnlyInsideTheBox(std::to_string(s).c_str());
+        TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + 1, SVW_BOX_Y));
+    }
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour outside the menu palette");
+}
+
+void test_the_capture_window_names_the_key_and_what_it_has()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    remap.set(13, 0x21, 77);
+    openKeyMapper(m, remap);
+    goToKey(m, "@");
+    m.key(MenuKey::Enter, true);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Press the new key"));
+    char msg[64];
+    snprintf(msg, sizeof msg, "CoCo key  %s   (now: NAME77)", emu::remapLabel(13));
+    TEST_ASSERT_TRUE(shown(msg));
+    TEST_ASSERT_TRUE(shown("DEL clears the mapping, ESC cancels."));
+    // An ignored key repaints nothing, a cancel brings the keyboard back whole.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.rawKey(0x12, 30, false, "LSHIFT", "");
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Esc, true);
+    renderChanges(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    render(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+}
+
+
+// --- the Network row and network.cfg ------------------------------------------------
+
+// The value drawn on the Network row (right of its label), or "".
+static std::string networkValue(MenuModel& m)
+{
+    render(m);
+    const int y = m.rowY(int(NetworkRow::Network)) + 1;
+    for (const Text& t : g_canvas.texts)
+        if (t.y == y && t.s != "Network") return t.s;
+    return "";
+}
+
+void test_network_row_toggles_saved_value_and_marks_a_restart()
+{
+    MenuModel m;
+    m.setNetwork(false, false);
+    openNetworkRow(m, NetworkRow::Network);
+    TEST_ASSERT_EQUAL_STRING("Off", networkValue(m).c_str());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Network);
+    TEST_ASSERT_TRUE(m.settings().network);
+    TEST_ASSERT_EQUAL_STRING("Applies after restart", m.statusText());
+    TEST_ASSERT_EQUAL_STRING("On (restart)", networkValue(m).c_str());
+    // Back to what this boot has: no mark and nothing to apply.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::Network);
+    TEST_ASSERT_FALSE(m.settings().network);
+    TEST_ASSERT_EQUAL_STRING("", m.statusText());
+    TEST_ASSERT_EQUAL_STRING("Off", networkValue(m).c_str());
+    // Enter toggles too; a typematic repeat does nothing.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Network);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, false) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.settings().network);
+}
+
+void test_network_row_running_on()
+{
+    MenuModel m;
+    m.setNetwork(true, true);
+    openNetworkRow(m, NetworkRow::Network);
+    TEST_ASSERT_EQUAL_STRING("On", networkValue(m).c_str());
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_EQUAL_STRING("Off (restart)", networkValue(m).c_str());
+    TEST_ASSERT_EQUAL_STRING("Applies after restart", m.statusText());
+    // Saved Off by an earlier visit: the mark shows from the start.
+    MenuModel n;
+    n.setNetwork(false, true);
+    openNetworkRow(n, NetworkRow::Network);
+    TEST_ASSERT_EQUAL_STRING("Off (restart)", networkValue(n).c_str());
+}
+
+// A failed save: the saved value back, and the failure said. A good one changes nothing.
+void test_network_failed_save_puts_back_the_saved_value()
+{
+    MenuModel m;
+    m.setNetwork(false, false);
+    openNetworkRow(m, NetworkRow::Network);
+    render(m);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Network);
+    m.networkSaveResult(true);
+    TEST_ASSERT_TRUE(m.settings().network);
+    TEST_ASSERT_EQUAL_STRING("Applies after restart", m.statusText());
+    // On is on the card; back to Off fails: the row shows On again.
+    render(m);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Network);
+    TEST_ASSERT_FALSE(m.settings().network);
+    m.networkSaveResult(false);
+    TEST_ASSERT_TRUE(m.settings().network);
+    TEST_ASSERT_EQUAL_STRING("Cannot save network setting", m.statusText());
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("Cannot save network setting"));
+    TEST_ASSERT_TRUE(drawnAt("On (restart)", m.rowY(int(NetworkRow::Network)) + 1));   // the row repainted
+    TEST_ASSERT_FALSE(shown("Applies after restart"));
+}
+
+void test_network_cfg_parse()
+{
+    TEST_ASSERT_FALSE(netCfgParse(nullptr));                    // no file
+    TEST_ASSERT_FALSE(netCfgParse(""));
+    TEST_ASSERT_TRUE(netCfgParse("network=on\n"));
+    TEST_ASSERT_FALSE(netCfgParse("network=off\n"));
+    TEST_ASSERT_TRUE(netCfgParse("network=on"));                // no final newline
+    TEST_ASSERT_TRUE(netCfgParse("network=on\r\n"));            // CRLF
+    TEST_ASSERT_TRUE(netCfgParse("  Network =  ON \t\r\n"));    // any case, spaces
+    TEST_ASSERT_FALSE(netCfgParse("ssid=home\n# a comment\n")); // missing line: Off
+    TEST_ASSERT_FALSE(netCfgParse("network=yes\n"));            // a bad value is skipped
+    TEST_ASSERT_TRUE(netCfgParse("network=on\nnetwork=maybe\n"));
+    TEST_ASSERT_FALSE(netCfgParse("network=on\nnetwork=off\n"));    // the last one counts
+    TEST_ASSERT_TRUE(netCfgParse("ssid=x\r\nnetwork=on\r\npass=y"));
+    TEST_ASSERT_FALSE(netCfgParse("networks=on\n"));            // another key
+    TEST_ASSERT_FALSE(netCfgParse("network on\n"));             // no =
+    TEST_ASSERT_FALSE(netCfgParse("\x01\xff junk\n=on\n"));
+}
+
+void test_network_cfg_serialize_keeps_other_lines()
+{
+    char out[kNetCfgMax + kNetCfgSlack];
+    TEST_ASSERT_TRUE(netCfgSerialize(true, nullptr, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("network=on\n", out);
+    TEST_ASSERT_TRUE(netCfgSerialize(false, "", out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("network=off\n", out);
+    // Other keys kept in order, CRLF made LF, every network= line replaced by the one first.
+    TEST_ASSERT_TRUE(netCfgSerialize(true, "ssid=home\r\nnetwork=off\r\n Network = junk\npass=a b", out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("network=on\nssid=home\npass=a b\n", out);
+    TEST_ASSERT_TRUE(netCfgParse(out));
+    // Round trip.
+    TEST_ASSERT_TRUE(netCfgSerialize(false, out, out + 512, 512));
+    TEST_ASSERT_EQUAL_STRING("network=off\nssid=home\npass=a b\n", out + 512);
+    TEST_ASSERT_FALSE(netCfgParse(out + 512));
+    // Too small: false.
+    TEST_ASSERT_FALSE(netCfgSerialize(true, nullptr, out, 11));
+    TEST_ASSERT_TRUE(netCfgSerialize(true, nullptr, out, 12));
+    TEST_ASSERT_FALSE(netCfgSerialize(true, "ssid=home\n", out, 21));
+    TEST_ASSERT_TRUE(netCfgSerialize(true, "ssid=home\n", out, 22));
+    // The largest file there can be always fits in kNetCfgMax + kNetCfgSlack.
+    std::string big(kNetCfgMax, 'x');
+    TEST_ASSERT_TRUE(netCfgSerialize(false, big.c_str(), out, sizeof out));
+    TEST_ASSERT_EQUAL_size_t(12 + kNetCfgMax + 1, strlen(out));
+}
+
+// The file itself, in a temp folder: the text written is what is read back.
+void test_network_cfg_file_round_trip()
+{
+    char dir[] = "/tmp/t42_netcfg_XXXXXX";
+    TEST_ASSERT_NOT_NULL(mkdtemp(dir));
+    const std::string path = std::string(dir) + "/network.cfg";
+    FILE* f = fopen(path.c_str(), "wb");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("# kept\r\nnetwork=off\r\nssid=x\r\n", f);
+    fclose(f);
+    char old[kNetCfgMax + 1] = {};
+    f = fopen(path.c_str(), "rb");
+    old[fread(old, 1, kNetCfgMax, f)] = 0;
+    fclose(f);
+    TEST_ASSERT_FALSE(netCfgParse(old));
+    char out[kNetCfgMax + kNetCfgSlack];
+    TEST_ASSERT_TRUE(netCfgSerialize(true, old, out, sizeof out));
+    f = fopen(path.c_str(), "wb");
+    fputs(out, f);
+    fclose(f);
+    f = fopen(path.c_str(), "rb");
+    old[fread(old, 1, kNetCfgMax, f)] = 0;
+    fclose(f);
+    TEST_ASSERT_EQUAL_STRING("network=on\n# kept\nssid=x\n", old);
+    TEST_ASSERT_TRUE(netCfgParse(old));
+    unlink(path.c_str());
+    TEST_ASSERT_EQUAL_INT(0, rmdir(dir));
+}
+
+void test_a_failed_save_shows_on_the_key_mapper_until_the_next_key()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    openKeyMapper(m, remap);
+    goToKey(m, "@");
+    m.key(MenuKey::Enter, true);
+    m.rawKey(0x21, 77, true, "F7", "x");
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::KeymapChanged);
+    m.setStatus("Cannot save keyboard settings");
+    render(m);
+    const Text* t = find("Cannot save keyboard settings");
+    TEST_ASSERT_NOT_NULL(t);
+    TEST_ASSERT_EQUAL_INT(SVW_HINT_Y, t->y);
+    // Repainting with nothing new draws nothing more; the next key brings the hint back.
+    renderChanges(m);
+    TEST_ASSERT_FALSE(shown("Cannot save"));
+    m.key(MenuKey::Right, true);
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("Arrows Select key"));
+    // The same on the Test screen, and a status set while a change is painted.
+    m.key(MenuKey::KeyT, true);
+    render(m);
+    m.setStatus("Cannot save keyboard settings");
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("Cannot save keyboard settings"));
+    m.key(MenuKey::Esc, true);
+    renderChanges(m);
+    TEST_ASSERT_FALSE(shown("Cannot save"));
+}
+
+// The platform's rule (input_ps2.cpp handleKey): a key the Key Mapper took raw has its
+// repeats dropped. Held Down as the captured key leaves ConfirmMap on No.
+void test_repeats_of_the_captured_key_do_not_move_the_popup()
+{
+    MenuModel m;
+    emu::KeyRemap remap;
+    emu::RawHold hold;
+    openKeyMapper(m, remap);
+    goToKey(m, "@");
+    m.key(MenuKey::Enter, true);
+    const uint16_t id = 0x72;           // the Down arrow
+    TEST_ASSERT_TRUE(m.wantsRawKey());
+    hold.press(id);                     // its first press, raw
+    m.rawKey(id, 40, true, "DOWN", "DOWN");
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::ConfirmMap);
+    for (int i = 0; i < 5; i++) {       // typematic repeats
+        if (hold.holds(id)) continue;
+        m.key(MenuKey::Down, false);
+    }
+    TEST_ASSERT_EQUAL_INT(0, m.kmPopupCursor());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_EQUAL_INT(0, remap.count());
+    // After its release the key is an ordinary one again, and the table holds four.
+    hold.release(id);
+    TEST_ASSERT_FALSE(hold.holds(id));
+    for (uint16_t i = 1; i <= 4; i++) hold.press(i);
+    for (uint16_t i = 1; i <= 4; i++) TEST_ASSERT_TRUE(hold.holds(i));
+    TEST_ASSERT_FALSE(hold.holds(0));
+}
+
+
+// --- the WiFi row, network.cfg's WiFi keys and the station's state ---------------------
+
+void test_wifi_row_shows_the_state_and_repaints_alone()
+{
+    MenuModel m;
+    openNetworkRow(m, NetworkRow::Wifi);
+    render(m);
+    TEST_ASSERT_TRUE(drawnAt("Off", m.rowY(int(NetworkRow::Wifi)) + 1));      // before any state
+    const MenuSettings before = m.settings();
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
+    // Enter opens the WiFi screen (Task 43b); Esc comes back to this row.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Wifi);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Network);
+    TEST_ASSERT_EQUAL_INT(int(NetworkRow::Wifi), m.row());
+    TEST_ASSERT_EQUAL_MEMORY(&before, &m.settings(), sizeof before);
+    TEST_ASSERT_EQUAL_STRING("", m.statusText());
+    render(m);
+    // A new state repaints that row only; the same one again paints nothing.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_TRUE(m.setWifi("Connecting"));
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(NetworkRow::Wifi)), SVW_LIST_W, SVW_ROW_H}}, "wifi");
+    TEST_ASSERT_TRUE(drawnAt("Connecting", m.rowY(int(NetworkRow::Wifi)) + 1));
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_FALSE(m.setWifi("Connecting"));
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    // Off the Network and Setup screens the text is kept for the next time it shows, and
+    // nothing paints.
+    m.key(MenuKey::Esc, true);
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_TRUE(m.setWifi("192.168.1.50"));
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    openNetworkRow(m, NetworkRow::Wifi);
+    render(m);
+    TEST_ASSERT_TRUE(drawnAt("192.168.1.50", m.rowY(int(NetworkRow::Wifi)) + 1));
+}
+
+void test_network_cfg_wifi_keys()
+{
+    NetWifi w;
+    TEST_ASSERT_TRUE(netCfgWifi(nullptr, &w) == WifiCfg::None);
+    TEST_ASSERT_TRUE(netCfgWifi("", &w) == WifiCfg::None);
+    TEST_ASSERT_TRUE(netCfgWifi("network=on\n", &w) == WifiCfg::None);    // missing
+    TEST_ASSERT_TRUE(netCfgWifi("network=on\nssid=\npassword=12345678\n", &w) == WifiCfg::None);  // empty
+    // Spaces inside kept, blanks around trimmed, CRLF, keys in any case.
+    TEST_ASSERT_TRUE(netCfgWifi("network=on\r\n SSID = My Home Net \r\nPassword=\tpass word 1\t\r\n", &w) == WifiCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("My Home Net", w.ssid);
+    TEST_ASSERT_EQUAL_STRING("pass word 1", w.password);
+    // An = in the value: all after the first one.
+    TEST_ASSERT_TRUE(netCfgWifi("ssid=a=b\npassword==x=y=z==\n", &w) == WifiCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("a=b", w.ssid);
+    TEST_ASSERT_EQUAL_STRING("=x=y=z==", w.password);
+    // No password line, or an empty one: an open network.
+    TEST_ASSERT_TRUE(netCfgWifi("ssid=cafe", &w) == WifiCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("cafe", w.ssid);
+    TEST_ASSERT_EQUAL_STRING("", w.password);
+    TEST_ASSERT_TRUE(netCfgWifi("ssid=cafe\npassword=\n", &w) == WifiCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("", w.password);
+    // The last line of a key counts; other keys that start the same don't.
+    TEST_ASSERT_TRUE(netCfgWifi("ssid=one\nssid=two\nssids=three\npasswords=x\n", &w) == WifiCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("two", w.ssid);
+    TEST_ASSERT_EQUAL_STRING("", w.password);
+    // The limits: SSID 32, password 8..63.
+    const std::string s32(32, 's'), p8(8, 'p'), p63(63, 'p');
+    TEST_ASSERT_TRUE(netCfgWifi(("ssid=" + s32 + "\npassword=" + p63).c_str(), &w) == WifiCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING(s32.c_str(), w.ssid);
+    TEST_ASSERT_EQUAL_STRING(p63.c_str(), w.password);
+    TEST_ASSERT_TRUE(netCfgWifi(("ssid=x\npassword=" + p8).c_str(), &w) == WifiCfg::Ok);
+    TEST_ASSERT_TRUE(netCfgWifi(("ssid=" + s32 + "s\npassword=" + p8).c_str(), &w) == WifiCfg::SsidTooLong);
+    TEST_ASSERT_EQUAL_STRING("", w.ssid);
+    TEST_ASSERT_TRUE(netCfgWifi(("ssid=x\npassword=" + p63 + "p").c_str(), &w) == WifiCfg::BadPassword);
+    TEST_ASSERT_EQUAL_STRING("", w.ssid);
+    TEST_ASSERT_EQUAL_STRING("", w.password);
+    TEST_ASSERT_TRUE(netCfgWifi("ssid=x\npassword=1234567\n", &w) == WifiCfg::BadPassword);
+    // The network= line is still read as before.
+    TEST_ASSERT_TRUE(netCfgParse("ssid=x\nnetwork=on\npassword=network=off\n"));
+}
+
+void test_network_cfg_save_keeps_the_wifi_keys()
+{
+    const char* old = "ssid=My Home Net\r\npassword=a=b c d e\r\nnetwork=off\r\n";
+    char out[kNetCfgMax + kNetCfgSlack];
+    TEST_ASSERT_TRUE(netCfgSerialize(true, old, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("network=on\nssid=My Home Net\npassword=a=b c d e\n", out);
+    TEST_ASSERT_TRUE(netCfgParse(out));
+    NetWifi w;
+    TEST_ASSERT_TRUE(netCfgWifi(out, &w) == WifiCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("My Home Net", w.ssid);
+    TEST_ASSERT_EQUAL_STRING("a=b c d e", w.password);
+    // A file with the longest values has room to spare under kNetCfgMax.
+    const std::string big = "network=on\nssid=" + std::string(kWifiSsidMax, 's') + "\npassword=" +
+                            std::string(kWifiPassMax, 'p') + "\n";
+    TEST_ASSERT_TRUE(big.size() < kNetCfgMax / 4);
+}
+
+// --- DriveWire (Task 44) ----------------------------------------------------------------
+
+void test_network_cfg_drivewire_keys()
+{
+    NetDw d;
+    TEST_ASSERT_TRUE(netCfgDw(nullptr, &d) == DwCfg::Off);
+    TEST_ASSERT_EQUAL_UINT(65504, d.port);
+    TEST_ASSERT_FALSE(d.romTimeout);
+    TEST_ASSERT_TRUE(netCfgDw("network=on\ndw_host=10.0.0.2\n", &d) == DwCfg::Off);    // drivewire= missing
+    TEST_ASSERT_EQUAL_STRING("", d.host);
+    TEST_ASSERT_TRUE(netCfgDw("drivewire=on\n", &d) == DwCfg::NoHost);
+    TEST_ASSERT_TRUE(netCfgDw("drivewire=on\ndw_host=\n", &d) == DwCfg::NoHost);
+    // Keys in any case, blanks, CRLF; the defaults.
+    TEST_ASSERT_TRUE(netCfgDw("network=on\r\n DriveWire = ON \r\nDW_HOST=\t192.168.1.20 \r\n", &d) == DwCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("192.168.1.20", d.host);
+    TEST_ASSERT_EQUAL_UINT(65504, d.port);
+    TEST_ASSERT_TRUE(netCfgDw("drivewire=on\ndw_host=pc-1.local\ndw_port=6800\n", &d) == DwCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("pc-1.local", d.host);
+    TEST_ASSERT_EQUAL_UINT(6800, d.port);
+    TEST_ASSERT_TRUE(netCfgDw("drivewire=on\ndw_host=h\ndw_port=1\n", &d) == DwCfg::Ok);
+    TEST_ASSERT_EQUAL_UINT(1, d.port);
+    TEST_ASSERT_TRUE(netCfgDw("drivewire=on\ndw_host=h\ndw_port=65535\n", &d) == DwCfg::Ok);
+    TEST_ASSERT_EQUAL_UINT(65535, d.port);
+    TEST_ASSERT_TRUE(netCfgDw("drivewire=on\ndw_host=h\ndw_port=\n", &d) == DwCfg::Ok);      // empty: default
+    TEST_ASSERT_EQUAL_UINT(65504, d.port);
+    for (const char* bad : {"0", "65536", "123456", "65a", "-1", "80 80"}) {
+        const std::string t = std::string("drivewire=on\ndw_host=h\ndw_port=") + bad + "\n";
+        TEST_ASSERT_TRUE_MESSAGE(netCfgDw(t.c_str(), &d) == DwCfg::BadPort, bad);
+        TEST_ASSERT_EQUAL_UINT(65504, d.port);
+        TEST_ASSERT_EQUAL_STRING("", d.host);
+    }
+    // The host: 63 bytes at most, letters, digits, '.' and '-' only.
+    const std::string h63(63, 'h');
+    TEST_ASSERT_TRUE(netCfgDw(("drivewire=on\ndw_host=" + h63).c_str(), &d) == DwCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING(h63.c_str(), d.host);
+    TEST_ASSERT_TRUE(netCfgDw(("drivewire=on\ndw_host=" + h63 + "h").c_str(), &d) == DwCfg::BadHost);
+    for (const char* bad : {"my pc", "a/b", "h:65504", "x_y", "\xC3\xA9"}) {
+        const std::string t = std::string("drivewire=on\ndw_host=") + bad + "\n";
+        TEST_ASSERT_TRUE_MESSAGE(netCfgDw(t.c_str(), &d) == DwCfg::BadHost, bad);
+    }
+    // Last line counts; drivewire= and dw_rom= skip values they don't know.
+    TEST_ASSERT_TRUE(netCfgDw("drivewire=on\ndw_host=a\ndw_host=b\ndrivewire=maybe\n", &d) == DwCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("b", d.host);
+    TEST_ASSERT_TRUE(netCfgDw("drivewire=on\ndw_host=a\ndrivewire=off\n", &d) == DwCfg::Off);
+    TEST_ASSERT_TRUE(netCfgDw("dw_hosts=a\ndrivewire=on\n", &d) == DwCfg::NoHost);
+}
+
+void test_network_cfg_dw_rom_variant()
+{
+    NetDw d;
+    netCfgDw("drivewire=on\ndw_host=h\n", &d);
+    TEST_ASSERT_FALSE(d.romTimeout);
+    netCfgDw("dw_rom=timeout\n", &d);
+    TEST_ASSERT_TRUE(d.romTimeout);
+    netCfgDw("dw_rom = TimeOut \r\n", &d);
+    TEST_ASSERT_TRUE(d.romTimeout);
+    netCfgDw("dw_rom=timeout\ndw_rom=standard\n", &d);
+    TEST_ASSERT_FALSE(d.romTimeout);
+    // No file names, paths or anything else: skipped, so the last known value counts.
+    for (const char* bad : {"hdbdw3bc3t.rom", "../timeout", "/coco/roms/x.rom", "timeouts", "", "t"}) {
+        const std::string t = std::string("dw_rom=timeout\ndw_rom=") + bad + "\n";
+        netCfgDw(t.c_str(), &d);
+        TEST_ASSERT_TRUE_MESSAGE(d.romTimeout, bad);
+    }
+    TEST_ASSERT_EQUAL_STRING("hdbdw3bc3.rom", dwRomFile(false));
+    TEST_ASSERT_EQUAL_STRING("hdbdw3bc3t.rom", dwRomFile(true));
+    // The WiFi and network= readers don't see the DriveWire lines, and the reverse.
+    NetWifi w;
+    TEST_ASSERT_TRUE(netCfgWifi("drivewire=on\ndw_host=ssid\n", &w) == WifiCfg::None);
+    TEST_ASSERT_FALSE(netCfgParse("drivewire=on\n"));
+    TEST_ASSERT_TRUE(netCfgDw("network=on\nssid=x\n", &d) == DwCfg::Off);
+}
+
+void test_network_cfg_saves_keep_the_drivewire_keys()
+{
+    const char* old = "network=off\r\ndrivewire=on\r\ndw_host=10.0.0.9\r\ndw_port=65500\r\ndw_rom=timeout\r\nssid=Home\r\n";
+    char out[kNetCfgMax + kNetCfgWifiSlack];
+    NetDw d;
+    TEST_ASSERT_TRUE(netCfgSerialize(true, old, out, sizeof out));
+    TEST_ASSERT_TRUE(netCfgParse(out));
+    TEST_ASSERT_TRUE(netCfgDw(out, &d) == DwCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("10.0.0.9", d.host);
+    TEST_ASSERT_EQUAL_UINT(65500, d.port);
+    TEST_ASSERT_TRUE(d.romTimeout);
+    TEST_ASSERT_TRUE(netCfgSerializeWifi("Other", "password1", old, out, sizeof out));
+    TEST_ASSERT_TRUE(netCfgDw(out, &d) == DwCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("10.0.0.9", d.host);
+    TEST_ASSERT_TRUE(d.romTimeout);
+    // The longest file still has room under kNetCfgMax.
+    const std::string big = "network=on\nssid=" + std::string(kWifiSsidMax, 's') + "\npassword=" +
+                            std::string(kWifiPassMax, 'p') + "\ndrivewire=off\ndw_host=" + std::string(kDwHostMax, 'h') +
+                            "\ndw_port=65504\ndw_rom=standard\n";
+    TEST_ASSERT_TRUE(big.size() < kNetCfgMax / 2);
+}
+
+static std::string dwText(const DwLink& l)
+{
+    char t[80];
+    l.text(t, sizeof t);
+    return t;
+}
+
+void test_dw_link_states_and_texts()
+{
+    DwLink l;
+    TEST_ASSERT_EQUAL_STRING("Off", dwText(l).c_str());
+    l.configure(false, DwCfg::Ok, "10.0.0.2", 65504);
+    TEST_ASSERT_TRUE(l.state() == DwState::Off);
+    TEST_ASSERT_FALSE(l.enabled());
+    l.configure(true, DwCfg::Off, "", 65504);
+    TEST_ASSERT_EQUAL_STRING("Off", dwText(l).c_str());
+    l.configure(true, DwCfg::NoHost, "", 65504);
+    TEST_ASSERT_EQUAL_STRING("No host", dwText(l).c_str());
+    TEST_ASSERT_FALSE(l.enabled());
+    l.configure(true, DwCfg::BadPort, "", 65504);
+    TEST_ASSERT_EQUAL_STRING("Bad network.cfg", dwText(l).c_str());
+    l.configure(true, DwCfg::BadHost, "", 65504);
+    TEST_ASSERT_EQUAL_STRING("Bad network.cfg", dwText(l).c_str());
+    l.configure(true, DwCfg::Ok, "10.0.0.2", 65504);
+    TEST_ASSERT_TRUE(l.enabled());
+    TEST_ASSERT_EQUAL_STRING("Waiting for WiFi", dwText(l).c_str());
+    l.connecting();
+    TEST_ASSERT_EQUAL_STRING("Connecting 10.0.0.2:65504", dwText(l).c_str());
+    l.connected();
+    TEST_ASSERT_EQUAL_STRING("Connected 10.0.0.2:65504", dwText(l).c_str());
+    TEST_ASSERT_EQUAL_UINT(1, l.connects());
+    l.failed(113, 0);
+    TEST_ASSERT_EQUAL_STRING("Failed (113)", dwText(l).c_str());
+    l.failed(0, 0);
+    TEST_ASSERT_EQUAL_STRING("Failed (DNS)", dwText(l).c_str());
+    l.shutDown();
+    TEST_ASSERT_EQUAL_STRING("Off", dwText(l).c_str());
+    l.configure(true, DwCfg::Ok, "10.0.0.2", 65504);
+    l.connected();
+    l.waitWifi();
+    TEST_ASSERT_TRUE(l.state() == DwState::WaitWifi);
+    const uint32_t c = l.changes();
+    l.waitWifi();                           // no change, nothing to log
+    TEST_ASSERT_EQUAL_UINT(c, l.changes());
+    // A long host is cut to the panel's 63 characters, never past the buffer.
+    l.configure(true, DwCfg::Ok, std::string(63, 'h').c_str(), 65504);
+    l.connected();
+    WifiPanel p{};
+    l.text(p.dw, sizeof p.dw);
+    TEST_ASSERT_EQUAL_UINT(63, strlen(p.dw));
+}
+
+// /api/becker's "link": the state's name.
+void test_dw_state_names()
+{
+    TEST_ASSERT_EQUAL_STRING("Off", dwStateName(DwState::Off));
+    TEST_ASSERT_EQUAL_STRING("NoHost", dwStateName(DwState::NoHost));
+    TEST_ASSERT_EQUAL_STRING("BadConfig", dwStateName(DwState::BadConfig));
+    TEST_ASSERT_EQUAL_STRING("WaitWifi", dwStateName(DwState::WaitWifi));
+    TEST_ASSERT_EQUAL_STRING("Connecting", dwStateName(DwState::Connecting));
+    TEST_ASSERT_EQUAL_STRING("Connected", dwStateName(DwState::Connected));
+    TEST_ASSERT_EQUAL_STRING("Failed", dwStateName(DwState::Failed));
+    TEST_ASSERT_EQUAL_STRING("?", dwStateName(DwState(99)));
+}
+
+void test_dw_link_backoff()
+{
+    DwLink l;
+    l.configure(true, DwCfg::Ok, "h", 1);
+    const uint32_t t0 = 0xFFFFF000u;        // wraps on the way
+    uint32_t t = t0;
+    for (uint32_t want : {1000u, 2000u, 4000u, 8000u, 16000u, 30000u, 30000u}) {
+        l.connecting();
+        l.failed(104, t);
+        TEST_ASSERT_EQUAL_UINT(want, l.lastRetryDelayMs());
+        TEST_ASSERT_FALSE(l.retryDue(t + want - 1));
+        TEST_ASSERT_TRUE(l.retryDue(t + want));
+        t += want;
+    }
+    l.connecting();
+    l.connected();
+    l.failed(104, t);
+    TEST_ASSERT_EQUAL_UINT(1000, l.lastRetryDelayMs());
+    TEST_ASSERT_FALSE(DwLink().retryDue(t));    // not Failed: nothing due
+}
+
+static const uint8_t kIp[4] = {192, 168, 1, 50};
+
+static std::string wifiText(const WifiLink& l)
+{
+    char t[40];
+    l.text(t, sizeof t);
+    return t;
+}
+
+void test_wifi_link_states_and_texts()
+{
+    WifiLink l;
+    TEST_ASSERT_TRUE(l.state() == WifiState::Off);
+    TEST_ASSERT_EQUAL_STRING("Off", wifiText(l).c_str());
+    l.noConfig(false);
+    TEST_ASSERT_EQUAL_STRING("No SSID", wifiText(l).c_str());
+    l.noConfig(true);
+    TEST_ASSERT_EQUAL_STRING("Bad network.cfg", wifiText(l).c_str());
+    // Off and NoConfig ignore the events.
+    l.disconnected(201, 0);
+    l.gotIp(kIp, 0);
+    TEST_ASSERT_TRUE(l.state() == WifiState::NoConfig);
+    TEST_ASSERT_FALSE(l.retryDue(100000));
+
+    WifiLink c;
+    c.connecting();
+    TEST_ASSERT_EQUAL_STRING("Connecting", wifiText(c).c_str());
+    char ip[16];
+    TEST_ASSERT_FALSE(c.ip(ip, sizeof ip));
+    TEST_ASSERT_EQUAL_STRING("", ip);
+    const uint32_t n0 = c.changes();
+    c.gotIp(kIp, 5000);
+    TEST_ASSERT_TRUE(c.changes() != n0);
+    TEST_ASSERT_TRUE(c.state() == WifiState::Connected);
+    TEST_ASSERT_EQUAL_STRING("192.168.1.50", wifiText(c).c_str());
+    TEST_ASSERT_TRUE(c.ip(ip, sizeof ip));
+    TEST_ASSERT_EQUAL_STRING("192.168.1.50", ip);
+    c.disconnected(201, 6000);
+    TEST_ASSERT_TRUE(c.state() == WifiState::Failed);
+    TEST_ASSERT_EQUAL_INT(201, c.reason());
+    TEST_ASSERT_EQUAL_STRING("Failed (201)", wifiText(c).c_str());
+    TEST_ASSERT_FALSE(c.ip(ip, sizeof ip));
+
+    WifiLink f;
+    f.startFailed();
+    TEST_ASSERT_EQUAL_STRING("Not started", wifiText(f).c_str());
+    TEST_ASSERT_FALSE(f.retrying());
+    f.disconnected(2, 0);                       // no retry for a driver that never started
+    TEST_ASSERT_FALSE(f.retryDue(100000));
+    TEST_ASSERT_EQUAL_STRING("Not started", wifiText(f).c_str());
+
+    // esp_wifi_connect itself failing (reason 0) is retried, and says so.
+    WifiLink r;
+    r.connecting();
+    r.disconnected(0, 0);
+    TEST_ASSERT_TRUE(r.retrying());
+    TEST_ASSERT_EQUAL_STRING("Failed (retry)", wifiText(r).c_str());
+    // Every text fits the row's value (kMenuNameCols), the longest IP included.
+    const uint8_t wide[4] = {255, 255, 255, 255};
+    r.gotIp(wide, 1);
+    TEST_ASSERT_TRUE(wifiText(r).size() <= size_t(kMenuNameCols));
+    TEST_ASSERT_TRUE(strlen("Bad network.cfg") <= size_t(kMenuNameCols));
+}
+
+// Every failure waits twice as long as the one before, up to 30 s; an IP starts over at 1 s.
+void test_wifi_link_backoff()
+{
+    WifiLink l;
+    l.connecting();
+    uint32_t now = 0xFFFFF000u;                 // the millisecond count wraps on the way
+    const uint32_t expect[] = {1000, 2000, 4000, 8000, 16000, 30000, 30000};
+    for (uint32_t d : expect) {
+        l.disconnected(15, now);
+        TEST_ASSERT_TRUE(l.retrying());
+        TEST_ASSERT_EQUAL_UINT32(d, l.lastRetryDelayMs());
+        TEST_ASSERT_FALSE(l.retryDue(now));
+        TEST_ASSERT_FALSE(l.retryDue(now + d - 1));
+        // A second event while it waits changes the reason, not the time.
+        l.disconnected(205, now + 1);
+        TEST_ASSERT_EQUAL_INT(205, l.reason());
+        TEST_ASSERT_EQUAL_UINT32(d, l.lastRetryDelayMs());
+        TEST_ASSERT_TRUE(l.retryDue(now + d));
+        TEST_ASSERT_FALSE(l.retryDue(now + d));     // once
+        l.connecting();
+        now += d;
+    }
+    l.gotIp(kIp, now);
+    l.disconnected(8, now);
+    TEST_ASSERT_EQUAL_UINT32(1000, l.lastRetryDelayMs());
+}
+
+void test_wifi_link_heap_report_once_10_s_after_the_first_ip()
+{
+    WifiLink l;
+    l.connecting();
+    TEST_ASSERT_FALSE(l.heapReportDue(50000));      // never connected
+    l.gotIp(kIp, 1000);
+    TEST_ASSERT_FALSE(l.heapReportDue(10999));
+    TEST_ASSERT_TRUE(l.heapReportDue(11000));
+    TEST_ASSERT_FALSE(l.heapReportDue(20000));
+    // A reconnect later doesn't bring it back.
+    l.disconnected(1, 30000);
+    l.retryDue(31000);
+    l.connecting();
+    l.gotIp(kIp, 32000);
+    TEST_ASSERT_FALSE(l.heapReportDue(50000));
+}
+
+// --- the WiFi screen (Task 43b) ---------------------------------------------------------
+
+static WifiNet g_nets[kWifiNetsMax];
+
+static void openWifiScreen(MenuModel& m, bool running = true)
+{
+    m.setNetwork(running, running);
+    openNetworkRow(m, NetworkRow::Wifi);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Wifi);
+}
+static void addNet(int& n, const char* ssid, int rssi, bool secure)
+{
+    wifiNetAdd(g_nets, n, kWifiNetsMax, reinterpret_cast<const uint8_t*>(ssid), strlen(ssid), rssi, secure);
+}
+// Config WiFi, and a scan that found these: "Home" (secured), "Cafe" (open), "Lab" (secured).
+static void scanTo(MenuModel& m, int count = 3)
+{
+    for (int i = 0; i < 4; i++) m.key(MenuKey::Up, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::WifiScan);
+    TEST_ASSERT_TRUE(m.wifiScanning());
+    int n = 0;
+    if (count >= 1) addNet(n, "Home", -50, true);
+    if (count >= 2) addNet(n, "Cafe", -60, false);
+    if (count >= 3) addNet(n, "Lab", -80, true);
+    for (int i = 3; i < count; i++) addNet(n, ("Net" + std::to_string(i)).c_str(), -81 - i, true);
+    TEST_ASSERT_TRUE(m.wifiScanResult(g_nets, n));
+    TEST_ASSERT_TRUE(m.wifiView() == WifiView::Nets);
+}
+static void type(MenuModel& m, const char* text)
+{
+    for (const char* p = text; *p; p++) m.textKey(TextKey::Char, uint8_t(*p), true);
+}
+
+void test_wifi_screen_with_network_off_has_one_line()
+{
+    MenuModel m;
+    openWifiScreen(m, false);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Set Network On and restart"));
+    TEST_ASSERT_FALSE(shown("Config WiFi"));
+    TEST_ASSERT_FALSE(shown("State"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Down, true) == MenuAct::None);
+    TEST_ASSERT_FALSE(m.wantsText());
+    renderChanges(m);
+    TEST_ASSERT_TRUE(g_canvas.texts.empty());
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Network);
+    TEST_ASSERT_EQUAL_INT(int(NetworkRow::Wifi), m.row());
+}
+
+void test_wifi_screen_actions_in_ttgo_order()
+{
+    MenuModel m;
+    openWifiScreen(m);
+    WifiPanel p = {"Connected", "Home", "192.168.1.50"};
+    m.setWifiPanel(p);
+    render(m);
+    for (const char* t : {"State", "SSID", "IP", "Connected", "Home", "192.168.1.50", "Config WiFi", "Connect (saved)",
+                          "Stop / Disconnect", "Forget Credentials", "none"})
+        TEST_ASSERT_TRUE_MESSAGE(shown(t), t);
+    TEST_ASSERT_TRUE(highlighted("Config WiFi"));
+    TEST_ASSERT_EQUAL_INT(WIFI_LIST_Y + 1, find("Config WiFi")->y);
+    m.setWifiSaved("MyNet");
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("MyNet"));
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::WifiConnectSaved);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::WifiDisconnect);
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Down, true);     // the last row stays
+    TEST_ASSERT_EQUAL_INT(int(WifiRow::Forget), m.wifiRow());
+    renderChanges(m);
+    TEST_ASSERT_TRUE(highlighted("Forget Credentials"));
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Network);
+    TEST_ASSERT_EQUAL_INT(int(NetworkRow::Wifi), m.row());
+}
+
+void test_wifi_forget_asks_with_no_first()
+{
+    MenuModel m;
+    openWifiScreen(m);
+    for (int i = 0; i < 3; i++) m.key(MenuKey::Down, true);
+    render(m);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.wifiForgetAsked());
+    TEST_ASSERT_EQUAL_INT(0, m.wifiPopupCursor());
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("Forget credentials?"));
+    TEST_ASSERT_TRUE(highlighted("No"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);     // No
+    TEST_ASSERT_FALSE(m.wifiForgetAsked());
+    m.key(MenuKey::Enter, true);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);       // Esc: nothing
+    TEST_ASSERT_FALSE(m.wifiForgetAsked());
+    m.key(MenuKey::Enter, true);
+    m.key(MenuKey::Down, true);
+    renderChanges(m);
+    TEST_ASSERT_TRUE(highlighted("Yes"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::WifiForget);
+    TEST_ASSERT_FALSE(m.wifiForgetAsked());
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("Forget Credentials"));                      // the screen again
+}
+
+void test_wifi_config_scans_and_lists_the_networks()
+{
+    MenuModel m;
+    openWifiScreen(m);
+    TEST_ASSERT_FALSE(m.wifiScanResult(g_nets, 0));                     // not waiting for one
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::WifiScan);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Scanning for WiFi networks..."));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::WifiScanCancel);
+    TEST_ASSERT_TRUE(m.wifiView() == WifiView::Main);
+    scanTo(m);
+    render(m);
+    for (const char* t : {"Home", "Cafe", "Lab", "Other network...", "open"}) TEST_ASSERT_TRUE_MESSAGE(shown(t), t);
+    TEST_ASSERT_TRUE(highlighted("Home"));
+    TEST_ASSERT_EQUAL_INT(SVW_LIST_Y + 1, find("Home")->y);
+    TEST_ASSERT_EQUAL_INT(SVW_LIST_Y + 3 * SVW_ROW_H + 1, find("Other network...")->y);
+    // The lock on the secured rows only: its body at the value's place.
+    const int lx = SVW_LIST_X + SVW_LIST_W - 28 + 2, ly = 9;
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_WHITE), px(lx, SVW_LIST_Y + ly));                    // Home, selected
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_GREEN), px(lx, SVW_LIST_Y + SVW_ROW_H + ly));        // Cafe, open
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_BLACK), px(lx, SVW_LIST_Y + 2 * SVW_ROW_H + ly));    // Lab
+    for (int i = 0; i < 6; i++) m.key(MenuKey::Down, false);           // held: stops on the last
+    TEST_ASSERT_EQUAL_INT(3, m.netCursor());
+    renderChanges(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.key(MenuKey::Up, true);
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, SVW_LIST_Y + 2 * SVW_ROW_H, SVW_LIST_W, 2 * SVW_ROW_H}}, "net move");
+    TEST_ASSERT_TRUE(m.key(MenuKey::KeyR, true) == MenuAct::WifiScan);  // rescan
+    TEST_ASSERT_TRUE(m.wifiScanning());
+    TEST_ASSERT_TRUE(m.wifiScanResult(g_nets, 0));
+    render(m);
+    TEST_ASSERT_TRUE(shown("no networks found"));
+    TEST_ASSERT_TRUE(highlighted("Other network..."));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::WifiCloseNets);
+    TEST_ASSERT_TRUE(m.wifiView() == WifiView::Main);
+    TEST_ASSERT_TRUE(m.takeNets() == g_nets);
+    TEST_ASSERT_NULL(m.takeNets());
+    TEST_ASSERT_EQUAL_INT(0, m.netCount());
+    // A scan that fails: back on the actions, and why.
+    m.key(MenuKey::Enter, true);
+    m.wifiScanFailed("Scan failed");
+    TEST_ASSERT_TRUE(m.wifiView() == WifiView::Main);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Scan failed"));
+}
+
+void test_wifi_long_list_scrolls()
+{
+    MenuModel m;
+    openWifiScreen(m);
+    scanTo(m, kWifiNetsMax);
+    TEST_ASSERT_EQUAL_INT(kWifiNetsMax, m.netCount());
+    render(m);
+    for (int i = 0; i < 40; i++) m.key(MenuKey::Down, false);
+    TEST_ASSERT_EQUAL_INT(kWifiNetsMax, m.netCursor());               // Other network..., last
+    TEST_ASSERT_EQUAL_INT(kWifiNetsMax + 1 - SVW_LIST_ROWS, m.netTop());
+    renderChanges(m);
+    TEST_ASSERT_TRUE(drawnAt("Other network...", SVW_LIST_Y + (SVW_LIST_ROWS - 1) * SVW_ROW_H + 1));
+    // The scrollbar's thumb at the bottom.
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_LIST_X + SVW_LIST_W - 3, SVW_LIST_Y + SVW_LIST_ROWS * SVW_ROW_H - 1));
+}
+
+void test_wifi_secured_network_asks_for_the_password()
+{
+    MenuModel m;
+    openWifiScreen(m);
+    scanTo(m);
+    TEST_ASSERT_FALSE(m.wantsText());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.wifiView() == WifiView::Password);
+    TEST_ASSERT_TRUE(m.wantsText());
+    TEST_ASSERT_FALSE(m.wantsRawKey());
+    render(m);
+    TEST_ASSERT_TRUE(shown("WiFi password"));
+    TEST_ASSERT_TRUE(shown("Network: Home"));
+    TEST_ASSERT_TRUE(shown("Other network..."));        // the list underneath
+    type(m, "secrex");
+    m.textKey(TextKey::Backspace, 0, true);
+    TEST_ASSERT_EQUAL_STRING("secre", m.wifiText());
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::None);    // 5: too short
+    render(m);
+    TEST_ASSERT_TRUE(shown("A password needs at least 8 characters."));
+    type(m, "t pw");
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::WifiConnectNew);
+    TEST_ASSERT_TRUE(m.wifiView() == WifiView::Main);
+    NetWifi w;
+    m.takePick(&w);
+    TEST_ASSERT_EQUAL_STRING("Home", w.ssid);
+    TEST_ASSERT_EQUAL_STRING("secret pw", w.password);
+    TEST_ASSERT_EQUAL_STRING("", m.wifiText());         // wiped
+    // An empty password is too short for a secured network; Esc goes back to the list.
+    scanTo(m);
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::None);
+    type(m, "abc");
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Esc, 27, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.wifiView() == WifiView::Nets);
+    TEST_ASSERT_EQUAL_STRING("", m.wifiText());
+}
+
+void test_wifi_open_network_connects_at_once()
+{
+    MenuModel m;
+    openWifiScreen(m);
+    scanTo(m);
+    m.key(MenuKey::Down, true);                         // Cafe
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::WifiConnectNew);
+    TEST_ASSERT_TRUE(m.wifiView() == WifiView::Main);
+    NetWifi w;
+    m.takePick(&w);
+    TEST_ASSERT_EQUAL_STRING("Cafe", w.ssid);
+    TEST_ASSERT_EQUAL_STRING("", w.password);
+}
+
+void test_wifi_other_network_asks_the_name_first()
+{
+    MenuModel m;
+    openWifiScreen(m);
+    scanTo(m);
+    for (int i = 0; i < 3; i++) m.key(MenuKey::Down, true);
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.wifiView() == WifiView::Ssid);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Network name"));
+    TEST_ASSERT_TRUE(shown("Type the network name (SSID)."));
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::None);    // empty: stays
+    TEST_ASSERT_TRUE(m.wifiView() == WifiView::Ssid);
+    type(m, "My Net");
+    m.textKey(TextKey::Enter, 13, true);
+    TEST_ASSERT_TRUE(m.wifiView() == WifiView::Password);
+    TEST_ASSERT_EQUAL_STRING("My Net", m.wifiPickSsid());
+    TEST_ASSERT_EQUAL_STRING("", m.wifiText());
+    render(m);
+    TEST_ASSERT_TRUE(shown("ENTER connects (empty = open network)."));
+    // Esc: back to the name, as typed; again: the list.
+    type(m, "pw");
+    m.textKey(TextKey::Esc, 27, true);
+    TEST_ASSERT_TRUE(m.wifiView() == WifiView::Ssid);
+    TEST_ASSERT_EQUAL_STRING("My Net", m.wifiText());
+    m.textKey(TextKey::Enter, 13, true);
+    type(m, "1234567");                                  // 7: too short
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::None);
+    for (int i = 0; i < 7; i++) m.textKey(TextKey::Backspace, 8, i == 0);   // held: repeats
+    TEST_ASSERT_EQUAL_STRING("", m.wifiText());
+    m.textKey(TextKey::Backspace, 8, false);            // nothing left: fine
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::WifiConnectNew);   // open
+    NetWifi w;
+    m.takePick(&w);
+    TEST_ASSERT_EQUAL_STRING("My Net", w.ssid);
+    TEST_ASSERT_EQUAL_STRING("", w.password);
+    // Esc from the name goes to the list.
+    scanTo(m);
+    for (int i = 0; i < 3; i++) m.key(MenuKey::Down, true);
+    m.key(MenuKey::Enter, true);
+    m.textKey(TextKey::Esc, 27, true);
+    TEST_ASSERT_TRUE(m.wifiView() == WifiView::Nets);
+}
+
+void test_wifi_text_entry_limits_repeats_and_blanks()
+{
+    MenuModel m;
+    openWifiScreen(m);
+    scanTo(m);
+    for (int i = 0; i < 3; i++) m.key(MenuKey::Down, true);
+    m.key(MenuKey::Enter, true);
+    type(m, std::string(40, 'n').c_str());
+    TEST_ASSERT_EQUAL_size_t(kWifiSsidMax, strlen(m.wifiText()));
+    // Only printable ASCII; a control code or 127 or a key with none (0) types nothing.
+    for (uint8_t a : {uint8_t(0), uint8_t(9), uint8_t(31), uint8_t(127), uint8_t(200)}) m.textKey(TextKey::Char, a, true);
+    TEST_ASSERT_EQUAL_size_t(kWifiSsidMax, strlen(m.wifiText()));
+    for (int i = 0; i < 40; i++) m.textKey(TextKey::Backspace, 8, false);
+    // Repeats of a character type it again; of Enter and Esc do nothing.
+    for (int i = 0; i < 3; i++) m.textKey(TextKey::Char, 'x', i == 0);
+    TEST_ASSERT_EQUAL_STRING("xxx", m.wifiText());
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, false) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Esc, 27, false) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.wifiView() == WifiView::Ssid);
+    // A blank at either end could not be kept in network.cfg.
+    m.textKey(TextKey::Char, ' ', true);
+    m.textKey(TextKey::Enter, 13, true);
+    TEST_ASSERT_TRUE(m.wifiView() == WifiView::Ssid);
+    render(m);
+    TEST_ASSERT_TRUE(shown("No spaces at the start or the end."));
+    m.textKey(TextKey::Backspace, 8, true);
+    m.textKey(TextKey::Enter, 13, true);
+    TEST_ASSERT_TRUE(m.wifiView() == WifiView::Password);
+    type(m, std::string(70, 'p').c_str());
+    TEST_ASSERT_EQUAL_size_t(kWifiPassMax, strlen(m.wifiText()));
+    m.textKey(TextKey::Backspace, 8, true);
+    m.textKey(TextKey::Char, ' ', true);
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_TRUE(shown("No spaces at the start or the end."));
+    // F3 closes from the entry, and the half-typed password goes with it.
+    TEST_ASSERT_TRUE(m.key(MenuKey::F3, true) == MenuAct::Close);
+    TEST_ASSERT_EQUAL_STRING("", m.wifiText());
+    m.reopen();
+    TEST_ASSERT_FALSE(m.wantsText());
+    // Text keys elsewhere do nothing.
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Char, 'a', true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::None);
+}
+
+void test_wifi_entry_shows_the_last_39_characters_and_a_cursor()
+{
+    MenuModel m;
+    openWifiScreen(m);
+    scanTo(m);
+    m.key(MenuKey::Enter, true);
+    render(m);
+    TEST_ASSERT_TRUE(shown("_"));
+    std::string pw;
+    for (int i = 0; i < 50; i++) pw += char('A' + i % 26);
+    type(m, pw.c_str());
+    // A key repaints the field only.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.textKey(TextKey::Char, 'z', true);
+    renderChanges(m);
+    pw += 'z';
+    const std::string field = pw.substr(pw.size() - 39) + "_";
+    TEST_ASSERT_TRUE(shown(field.c_str()));
+    TEST_ASSERT_EQUAL_size_t(1, g_canvas.texts.size());
+    const int ry = sv_render_popup(g_canvas, "", "a", "b", 1, false);
+    assertChangesOnlyIn({{(W - SVP_W) / 2 + 4, ry, SVP_W - 8, SVP_ROW_H}}, "field");
+    // Nothing new: nothing painted.
+    renderChanges(m);
+    TEST_ASSERT_TRUE(g_canvas.texts.empty());
+}
+
+void test_wifi_panel_repaints_alone_and_shows_a_note()
+{
+    MenuModel m;
+    openWifiScreen(m);
+    WifiPanel p = {"Connecting", "Home", ""};
+    m.setWifiPanel(p);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Connecting"));
+    memcpy(g_before, g_fb, sizeof g_fb);
+    WifiPanel q = {"Connected", "Home", "10.0.0.7"};
+    TEST_ASSERT_TRUE(m.setWifiPanel(q));
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, WIFI_PANEL_Y, SVW_LIST_W, WIFI_PANEL_H}}, "panel");
+    TEST_ASSERT_TRUE(shown("10.0.0.7"));
+    TEST_ASSERT_FALSE(m.setWifiPanel(q));
+    memcpy(g_before, g_fb, sizeof g_fb);
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    m.setWifiNote("Not saved: cannot write the card");
+    renderChanges(m);
+    const Text* t = find("Not saved: cannot write the card");
+    TEST_ASSERT_NOT_NULL(t);
+    TEST_ASSERT_TRUE(t->y + 8 <= WIFI_PANEL_Y + WIFI_PANEL_H);
+    // The status line under the rows.
+    m.setStatus("No saved network");
+    renderChanges(m);
+    TEST_ASSERT_TRUE(drawnAt("No saved network", STATUS_Y));
+    TEST_ASSERT_TRUE(WIFI_LIST_Y + int(WifiRow::Count) * SVW_ROW_H <= STATUS_Y - 1);
+}
+
+// Board finding on 0d46156: a select() every ms while idle cost core 0 ~50 points. Idle is
+// no lwIP but a liveness recv every 500 ms; active from a send until the reply, then 20 ms.
+void test_dw_pacer_idle_and_active()
+{
+    DwPacer p;
+    const uint32_t t0 = 0xFFFFFF00u;        // wraps on the way
+    p.start(t0);
+    TEST_ASSERT_FALSE(p.active(t0));
+    TEST_ASSERT_FALSE(p.awaiting(t0));
+    TEST_ASSERT_FALSE(p.livenessDue(t0 + 499));
+    TEST_ASSERT_TRUE(p.livenessDue(t0 + 500));
+    TEST_ASSERT_FALSE(p.livenessDue(t0 + 501));
+    TEST_ASSERT_TRUE(p.livenessDue(t0 + 1000));
+    // A request: active and awaiting until the reply's first byte, however slow (to 1 s).
+    uint32_t t = t0 + 2000;
+    p.sent(t);
+    TEST_ASSERT_TRUE(p.awaiting(t + 300));
+    TEST_ASSERT_TRUE(p.active(t + DwPacer::kAwaitMaxMs - 1));
+    p.received(t + 300);
+    TEST_ASSERT_FALSE(p.awaiting(t + 300));
+    TEST_ASSERT_TRUE(p.active(t + 300 + DwPacer::kQuietMs - 1));
+    // More of the reply keeps it going; quiet for 20 ms ends it.
+    p.received(t + 310);
+    TEST_ASSERT_TRUE(p.active(t + 329));
+    TEST_ASSERT_FALSE(p.active(t + 330));
+    // A received byte also restarts the liveness wait.
+    TEST_ASSERT_FALSE(p.livenessDue(t + 310 + 499));
+    // A request with no reply (OP_RESET, say): active for kAwaitMaxMs, then idle.
+    t += 5000;
+    p.sent(t);
+    TEST_ASSERT_TRUE(p.active(t + DwPacer::kAwaitMaxMs - 1));
+    TEST_ASSERT_FALSE(p.active(t + DwPacer::kAwaitMaxMs));
+    TEST_ASSERT_FALSE(p.awaiting(t + DwPacer::kAwaitMaxMs));
+    // start() is idle again.
+    p.sent(t);
+    p.start(t + 1);
+    TEST_ASSERT_FALSE(p.active(t + 1));
+}
+
+// A CoCo reset keeps the connection: the old reply is drained until 50 ms of quiet, 500 ms at most.
+void test_dw_resync_quiet_period()
+{
+    DwResync r;
+    const uint32_t t0 = 0xFFFFFFF0u;
+    r.start(t0);
+    TEST_ASSERT_FALSE(r.done(t0 + 49));
+    TEST_ASSERT_TRUE(r.done(t0 + 50));
+    r.start(t0);
+    for (uint32_t t = t0; t != t0 + 400; t += 10) {
+        r.got(100, t);
+        TEST_ASSERT_FALSE(r.done(t + 49));
+    }
+    TEST_ASSERT_EQUAL_UINT(4000, r.discarded());
+    TEST_ASSERT_TRUE(r.done(t0 + 390 + 50));
+    // A server that never stops: given up at 500 ms.
+    r.start(t0);
+    for (uint32_t t = t0; t != t0 + 499; t++) {
+        r.got(1, t);
+        TEST_ASSERT_FALSE(r.done(t));
+    }
+    r.got(1, t0 + 499);
+    TEST_ASSERT_TRUE(r.done(t0 + 500));
+}
+
+void test_wifi_panel_shows_the_drivewire_line()
+{
+    MenuModel m;
+    openWifiScreen(m);
+    render(m);
+    TEST_ASSERT_TRUE(shown("DriveWire"));
+    const Text* off = find("Off");
+    TEST_ASSERT_NOT_NULL(off);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    WifiPanel p = {"Connected", "Home", "10.0.0.7", "Connected 192.168.1.20:65504"};
+    TEST_ASSERT_TRUE(m.setWifiPanel(p));
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, WIFI_PANEL_Y, SVW_LIST_W, WIFI_PANEL_H}}, "panel");
+    const Text* dw = find("Connected 192.168.1.20:65504");
+    TEST_ASSERT_NOT_NULL(dw);
+    TEST_ASSERT_EQUAL_INT(find("DriveWire")->y, dw->y);
+    TEST_ASSERT_TRUE(dw->y > find("10.0.0.7")->y);
+    // Only the DriveWire text changing repaints the panel too.
+    WifiPanel q = p;
+    snprintf(q.dw, sizeof q.dw, "Failed (113)");
+    TEST_ASSERT_TRUE(m.setWifiPanel(q));
+    // A 63-character line ends inside the panel; the note goes under it.
+    memset(q.dw, 'x', 63);
+    q.dw[63] = 0;
+    m.setWifiPanel(q);
+    m.setWifiNote("Not saved: cannot write the card");
+    renderChanges(m);
+    const Text* longest = find(q.dw);
+    TEST_ASSERT_NOT_NULL(longest);
+    TEST_ASSERT_TRUE(longest->x + 63 * 6 <= SVW_LIST_X + SVW_LIST_W - 1);
+    const Text* note = find("Not saved: cannot write the card");
+    TEST_ASSERT_TRUE(note->y >= longest->y + 9);
+    TEST_ASSERT_TRUE(note->y + 8 <= WIFI_PANEL_Y + WIFI_PANEL_H);
+}
+
+void test_every_wifi_view_paints_inside_the_box()
+{
+    g_offPalette = 0;
+    for (int s = 0; s < 8; s++) {
+        memset(g_fb, kUntouched, sizeof g_fb);
+        MenuModel m;
+        openWifiScreen(m, s != 7);
+        WifiPanel p = {"Failed (201)", "0123456789012345678901234567890X", "255.255.255.255"};
+        m.setWifiPanel(p);
+        m.setWifiNote(std::string(60, 'N').c_str());
+        m.setWifiSaved(std::string(32, 'S').c_str());
+        switch (s) {
+        case 1: for (int i = 0; i < 3; i++) m.key(MenuKey::Down, true); m.key(MenuKey::Enter, true); break;
+        case 2: m.key(MenuKey::Enter, true); break;                         // scanning
+        case 3: scanTo(m, kWifiNetsMax); break;
+        case 4: scanTo(m); m.key(MenuKey::Enter, true); type(m, std::string(63, 'W').c_str()); break;
+        case 5: scanTo(m); for (int i = 0; i < 3; i++) m.key(MenuKey::Down, true); m.key(MenuKey::Enter, true);
+                type(m, std::string(32, 'W').c_str()); break;
+        case 6: scanTo(m, 0); break;
+        default: break;
+        }
+        m.setStatus(std::string(60, 'S').c_str());
+        render(m);
+        m.key(MenuKey::Down, true);
+        renderChanges(m);
+        assertOnlyInsideTheBox(("wifi " + std::to_string(s)).c_str());
+        TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + 1, SVW_BOX_Y));
+    }
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour outside the menu palette");
+}
+
+void test_wifi_scan_list_merges_sorts_and_limits()
+{
+    WifiNet l[4];
+    int n = 0;
+    auto add = [&](const char* s, int r, bool sec = true) {
+        wifiNetAdd(l, n, 4, reinterpret_cast<const uint8_t*>(s), strlen(s), r, sec);
+    };
+    add("B", -70);
+    add("A", -40);
+    add("C", -90);
+    TEST_ASSERT_EQUAL_INT(3, n);
+    TEST_ASSERT_EQUAL_STRING("A", l[0].ssid);
+    TEST_ASSERT_EQUAL_STRING("B", l[1].ssid);
+    TEST_ASSERT_EQUAL_STRING("C", l[2].ssid);
+    add("C", -95);                  // weaker duplicate: ignored
+    TEST_ASSERT_EQUAL_INT(-90, l[2].rssi);
+    add("C", -30, false);           // stronger duplicate: replaces, moves up, keeps its flags
+    TEST_ASSERT_EQUAL_INT(3, n);
+    TEST_ASSERT_EQUAL_STRING("C", l[0].ssid);
+    TEST_ASSERT_EQUAL_INT(-30, l[0].rssi);
+    TEST_ASSERT_FALSE(l[0].secure);
+    add("", -10);                   // hidden
+    const uint8_t rec[33] = {0};
+    wifiNetAdd(l, n, 4, rec, sizeof rec, -10, true);
+    add(std::string(33, 'x').c_str(), -10);     // too long
+    TEST_ASSERT_EQUAL_INT(3, n);
+    add("D", -70);                  // as strong as B: after it
+    TEST_ASSERT_EQUAL_STRING("B", l[2].ssid);
+    TEST_ASSERT_EQUAL_STRING("D", l[3].ssid);
+    add("E", -99);                  // full, weakest: dropped
+    TEST_ASSERT_EQUAL_INT(4, n);
+    for (int i = 0; i < n; i++) TEST_ASSERT_TRUE(strcmp(l[i].ssid, "E") != 0);
+    add("F", -20);                  // full, strongest: in first, the weakest goes
+    TEST_ASSERT_EQUAL_INT(4, n);
+    TEST_ASSERT_EQUAL_STRING("F", l[0].ssid);
+    TEST_ASSERT_EQUAL_STRING("B", l[3].ssid);
+    // A record's field: NUL-padded 33 bytes, 32 of them used.
+    uint8_t full[33] = {};
+    memset(full, 'z', 32);
+    WifiNet one[1];
+    int k = 0;
+    wifiNetAdd(one, k, 1, full, sizeof full, -200, true);
+    TEST_ASSERT_EQUAL_INT(1, k);
+    TEST_ASSERT_EQUAL_size_t(32, strlen(one[0].ssid));
+    TEST_ASSERT_EQUAL_INT(-128, one[0].rssi);
+    // "AB" and "A" are different networks.
+    n = 0;
+    add("AB", -50);
+    add("A", -60);
+    TEST_ASSERT_EQUAL_INT(2, n);
+}
+
+void test_network_cfg_serialize_wifi_keeps_other_lines()
+{
+    char out[kNetCfgMax + kNetCfgWifiSlack];
+    const char* old = "# mine\r\nnetwork=on\r\nSSID = Old\r\npassword=oldpassword\r\nother=1";
+    TEST_ASSERT_TRUE(netCfgSerializeWifi("New Net", "pass=word 1", old, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("# mine\nnetwork=on\nother=1\nssid=New Net\npassword=pass=word 1\n", out);
+    TEST_ASSERT_TRUE(netCfgParse(out));
+    NetWifi w;
+    TEST_ASSERT_TRUE(netCfgWifi(out, &w) == WifiCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("New Net", w.ssid);
+    TEST_ASSERT_EQUAL_STRING("pass=word 1", w.password);
+    // Open network: no password line. Forget: neither.
+    TEST_ASSERT_TRUE(netCfgSerializeWifi("Cafe", "", old, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("# mine\nnetwork=on\nother=1\nssid=Cafe\n", out);
+    TEST_ASSERT_TRUE(netCfgSerializeWifi(nullptr, nullptr, old, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("# mine\nnetwork=on\nother=1\n", out);
+    TEST_ASSERT_TRUE(netCfgWifi(out, &w) == WifiCfg::None);
+    TEST_ASSERT_TRUE(netCfgSerializeWifi("", "x", nullptr, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("", out);
+    TEST_ASSERT_TRUE(netCfgSerializeWifi("A", "12345678", nullptr, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("ssid=A\npassword=12345678\n", out);
+    // What could not be read back as it is.
+    TEST_ASSERT_FALSE(netCfgSerializeWifi(std::string(33, 's').c_str(), "", old, out, sizeof out));
+    TEST_ASSERT_FALSE(netCfgSerializeWifi("A", "1234567", old, out, sizeof out));
+    TEST_ASSERT_FALSE(netCfgSerializeWifi("A", std::string(64, 'p').c_str(), old, out, sizeof out));
+    TEST_ASSERT_FALSE(netCfgSerializeWifi(" A", "", old, out, sizeof out));
+    TEST_ASSERT_FALSE(netCfgSerializeWifi("A", "12345678 ", old, out, sizeof out));
+    TEST_ASSERT_FALSE(netCfgSerializeWifi("A\nnetwork=off", "", old, out, sizeof out));
+    // The longest values fit with the largest old file.
+    TEST_ASSERT_TRUE(netCfgSerializeWifi(std::string(32, 's').c_str(), std::string(63, 'p').c_str(), nullptr, out, sizeof out));
+    const std::string big(kNetCfgMax, 'x');
+    TEST_ASSERT_TRUE(netCfgSerializeWifi(std::string(32, 's').c_str(), std::string(63, 'p').c_str(), big.c_str(), out, sizeof out));
+    TEST_ASSERT_FALSE(netCfgSerializeWifi("A", "", big.c_str(), out, kNetCfgMax + 4));      // too small
+    // The Network row's save keeps what this wrote.
+    TEST_ASSERT_TRUE(netCfgSerializeWifi("Home", "12345678", "network=on\n", out, sizeof out));
+    char again[kNetCfgMax + kNetCfgSlack];
+    TEST_ASSERT_TRUE(netCfgSerialize(false, out, again, sizeof again));
+    TEST_ASSERT_EQUAL_STRING("network=off\nssid=Home\npassword=12345678\n", again);
+}
+
+// Save, then Forget, on a file in a temp folder: the other lines stay.
+void test_network_cfg_wifi_file_round_trip()
+{
+    char dir[] = "/tmp/t43b_netcfg_XXXXXX";
+    TEST_ASSERT_NOT_NULL(mkdtemp(dir));
+    const std::string path = std::string(dir) + "/network.cfg";
+    auto write = [&](const char* text) {
+        FILE* f = fopen(path.c_str(), "wb");
+        TEST_ASSERT_NOT_NULL(f);
+        fputs(text, f);
+        fclose(f);
+    };
+    auto read = [&](char* buf) {
+        FILE* f = fopen(path.c_str(), "rb");
+        TEST_ASSERT_NOT_NULL(f);
+        buf[fread(buf, 1, kNetCfgMax, f)] = 0;
+        fclose(f);
+    };
+    write("network=on\r\n# keep me\r\n");
+    char old[kNetCfgMax + 1], out[kNetCfgMax + kNetCfgWifiSlack];
+    read(old);
+    TEST_ASSERT_TRUE(netCfgSerializeWifi("Home", "a secret!", old, out, sizeof out));
+    write(out);
+    read(old);
+    TEST_ASSERT_EQUAL_STRING("network=on\n# keep me\nssid=Home\npassword=a secret!\n", old);
+    NetWifi w;
+    TEST_ASSERT_TRUE(netCfgWifi(old, &w) == WifiCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING("a secret!", w.password);
+    TEST_ASSERT_TRUE(netCfgSerializeWifi(nullptr, nullptr, old, out, sizeof out));
+    write(out);
+    read(old);
+    TEST_ASSERT_EQUAL_STRING("network=on\n# keep me\n", old);
+    TEST_ASSERT_TRUE(netCfgParse(old));
+    unlink(path.c_str());
+    TEST_ASSERT_EQUAL_INT(0, rmdir(dir));
+}
+
+// input_ps2.cpp's handleKey through menuRoute: the text entry takes repeats, the Key
+// Mapper's raw screens still drop them (Task 36), F3 always reaches the menu.
+void test_netcfg_debug()
+{
+    TEST_ASSERT_FALSE(netCfgDebug(nullptr));
+    TEST_ASSERT_FALSE(netCfgDebug(""));
+    TEST_ASSERT_FALSE(netCfgDebug("network=on\nssid=x\n"));
+    TEST_ASSERT_TRUE(netCfgDebug("debug = ON\r\n"));
+    TEST_ASSERT_FALSE(netCfgDebug("debug=off"));
+    TEST_ASSERT_TRUE(netCfgDebug("debug=on\ndebug=maybe\n"));     // an unknown value is skipped
+    TEST_ASSERT_FALSE(netCfgDebug("debug=on\nDEBUG=Off\n"));      // the last one counts
+
+    char out[kNetCfgMax + kNetCfgDebugSlack];
+    const char* old = "ssid=Net\r\nnetwork=on\r\npassword=12345678\ndrivewire=on\ndw_host=h\ndebug=off\nother=1";
+    TEST_ASSERT_TRUE(netCfgSerializeDebug(true, old, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("ssid=Net\nnetwork=on\npassword=12345678\ndrivewire=on\ndw_host=h\nother=1\ndebug=on\n", out);
+    TEST_ASSERT_TRUE(netCfgDebug(out));
+    char again[sizeof out];
+    TEST_ASSERT_TRUE(netCfgSerializeDebug(true, out, again, sizeof again));
+    TEST_ASSERT_EQUAL_STRING(out, again);
+    TEST_ASSERT_TRUE(netCfgSerializeDebug(false, out, again, sizeof again));
+    TEST_ASSERT_FALSE(netCfgDebug(again));
+    TEST_ASSERT_TRUE(strstr(again, "debug=off\n") != nullptr);
+    TEST_ASSERT_TRUE(netCfgSerializeDebug(true, nullptr, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("debug=on\n", out);
+    // The other writers keep a debug= line.
+    TEST_ASSERT_TRUE(netCfgSerialize(true, "debug=on\n", out, sizeof out));
+    TEST_ASSERT_TRUE(netCfgDebug(out));
+    TEST_ASSERT_FALSE(netCfgSerializeDebug(true, old, out, 8));         // too small
+}
+
+void test_netcfg_dw_serialize()
+{
+    char out[kNetCfgMax + kNetCfgDwSlack];
+    const char* old = "network=on\nssid=Net\nDrivewire = off\ndw_host=old\ndw_port=1\ndw_rom=timeout\ndebug=on\n";
+    NetDw dw;
+    memset(&dw, 0, sizeof dw);
+    strcpy(dw.host, "192.168.8.137");
+    dw.port = 6800;
+    dw.romTimeout = true;
+    TEST_ASSERT_TRUE(netCfgSerializeDw(true, dw, old, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("network=on\nssid=Net\ndebug=on\ndrivewire=on\ndw_host=192.168.8.137\ndw_port=6800\ndw_rom=timeout\n", out);
+    NetDw back;
+    TEST_ASSERT_TRUE(netCfgDw(out, &back) == DwCfg::Ok);
+    TEST_ASSERT_EQUAL_STRING(dw.host, back.host);
+    TEST_ASSERT_EQUAL_UINT16(6800, back.port);
+    TEST_ASSERT_TRUE(back.romTimeout);
+    TEST_ASSERT_TRUE(netCfgDebug(out));
+    TEST_ASSERT_TRUE(netCfgParse(out));
+    // Idempotent.
+    char again[sizeof out];
+    TEST_ASSERT_TRUE(netCfgSerializeDw(true, back, out, again, sizeof again));
+    TEST_ASSERT_EQUAL_STRING(out, again);
+    // Off keeps the host (and the rest) for the next time.
+    TEST_ASSERT_TRUE(netCfgSerializeDw(false, back, out, again, sizeof again));
+    TEST_ASSERT_TRUE(strstr(again, "drivewire=off\n") != nullptr);
+    TEST_ASSERT_TRUE(netCfgDw(again, &back) == DwCfg::Off);
+    TEST_ASSERT_TRUE(strstr(again, "dw_host=192.168.8.137\n") != nullptr);
+    TEST_ASSERT_TRUE(strstr(again, "dw_port=6800\n") != nullptr);
+    // No host: no dw_host line; the standard ROM.
+    memset(&dw, 0, sizeof dw);
+    dw.port = kDwDefaultPort;
+    TEST_ASSERT_TRUE(netCfgSerializeDw(true, dw, nullptr, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("drivewire=on\ndw_port=65504\ndw_rom=standard\n", out);
+    TEST_ASSERT_TRUE(netCfgDw(out, &back) == DwCfg::NoHost);
+    // Values that would not read back, and a too small buffer.
+    strcpy(dw.host, "bad host");
+    TEST_ASSERT_FALSE(netCfgSerializeDw(true, dw, nullptr, out, sizeof out));
+    strcpy(dw.host, "h");
+    dw.port = 0;
+    TEST_ASSERT_FALSE(netCfgSerializeDw(true, dw, nullptr, out, sizeof out));
+    dw.port = 1;
+    TEST_ASSERT_FALSE(netCfgSerializeDw(true, dw, nullptr, out, 10));
+}
+
+void test_menu_route_text_entry_and_the_key_mapper()
+{
+    using emu::MenuRoute;
+    using emu::menuRoute;
+    // Text: every press and repeat, Esc and Enter too, but F3.
+    TEST_ASSERT_TRUE(menuRoute(true, false, true, false, false, false) == MenuRoute::Text);
+    TEST_ASSERT_TRUE(menuRoute(false, false, true, false, false, false) == MenuRoute::Text);
+    TEST_ASSERT_TRUE(menuRoute(true, false, true, false, true, false) == MenuRoute::Text);  // Esc
+    TEST_ASSERT_TRUE(menuRoute(true, false, true, false, true, true) == MenuRoute::Menu);   // F3
+    // Raw: first presses only, not the menu's own keys; a held captured key goes nowhere.
+    TEST_ASSERT_TRUE(menuRoute(true, false, false, true, false, false) == MenuRoute::Raw);
+    TEST_ASSERT_TRUE(menuRoute(false, false, false, true, false, false) == MenuRoute::Drop);
+    TEST_ASSERT_TRUE(menuRoute(false, true, false, true, false, false) == MenuRoute::Drop);
+    TEST_ASSERT_TRUE(menuRoute(true, false, false, true, true, false) == MenuRoute::Menu);
+    TEST_ASSERT_TRUE(menuRoute(false, true, false, false, false, false) == MenuRoute::Drop);  // after Capture
+    // Elsewhere: the menu, repeats included (the model drops what it doesn't repeat).
+    TEST_ASSERT_TRUE(menuRoute(true, false, false, false, false, false) == MenuRoute::Menu);
+    TEST_ASSERT_TRUE(menuRoute(false, false, false, false, false, false) == MenuRoute::Menu);
+
+    // The Key Mapper with the routing: a held Down captured raw leaves ConfirmMap on No.
+    MenuModel m;
+    emu::KeyRemap remap;
+    emu::RawHold hold;
+    openKeyMapper(m, remap);
+    goToKey(m, "@");
+    m.key(MenuKey::Enter, true);
+    const uint16_t id = 0x72;
+    auto press = [&](bool first, MenuKey mk) {
+        const bool own = mk == MenuKey::Esc || mk == MenuKey::Del || mk == MenuKey::F3;
+        switch (menuRoute(first, hold.holds(id), m.wantsText(), m.wantsRawKey(), own, mk == MenuKey::F3)) {
+        case MenuRoute::Raw: hold.press(id); m.rawKey(id, 40, true, "DOWN", "DOWN"); break;
+        case MenuRoute::Menu: m.key(mk, first); break;
+        default: break;
+        }
+    };
+    press(true, MenuKey::Down);
+    TEST_ASSERT_TRUE(m.kmPopup() == KmPopup::ConfirmMap);
+    for (int i = 0; i < 5; i++) press(false, MenuKey::Down);
+    TEST_ASSERT_EQUAL_INT(0, m.kmPopupCursor());
+    // And on the WiFi screen a held character types again, never marked in RawHold.
+    MenuModel w;
+    openWifiScreen(w);
+    scanTo(w);
+    w.key(MenuKey::Enter, true);
+    emu::RawHold none;
+    for (int i = 0; i < 4; i++) {
+        const MenuRoute r = menuRoute(i == 0, none.holds(0x1C), w.wantsText(), w.wantsRawKey(), false, false);
+        TEST_ASSERT_TRUE(r == MenuRoute::Text);
+        w.textKey(TextKey::Char, 'a', i == 0);
+    }
+    TEST_ASSERT_EQUAL_STRING("aaaa", w.wifiText());
+    TEST_ASSERT_FALSE(none.holds(0x1C));
+}
+
+void test_wifi_link_stop_and_its_leave_event()
+{
+    WifiLink l;
+    l.connecting();
+    l.gotIp(kIp, 100);
+    l.stop(150);
+    TEST_ASSERT_TRUE(l.state() == WifiState::Stopped);
+    TEST_ASSERT_EQUAL_STRING("Disconnected", wifiText(l).c_str());
+    TEST_ASSERT_TRUE(l.leavePending());
+    // Disconnect, then Connect at once: the leave event lands on the new try and is not a failure.
+    l.stop(150);
+    TEST_ASSERT_TRUE(l.leavePending());
+    l.userConnect();
+    l.disconnected(WifiLink::kReasonLeave, 200);
+    TEST_ASSERT_TRUE(l.state() == WifiState::Connecting);
+    TEST_ASSERT_FALSE(l.leavePending());
+    // A real failure after it still retries, from 1 s.
+    l.disconnected(201, 300);
+    TEST_ASSERT_TRUE(l.state() == WifiState::Failed);
+    TEST_ASSERT_TRUE(l.retrying());
+    TEST_ASSERT_EQUAL_UINT32(1000, l.lastRetryDelayMs());
+    // Stopped: no retries, events and IPs ignored.
+    l.stop(350);
+    TEST_ASSERT_FALSE(l.leavePending());        // it was not associated
+    TEST_ASSERT_FALSE(l.retryDue(100000));
+    l.disconnected(2, 400);
+    l.gotIp(kIp, 500);
+    TEST_ASSERT_TRUE(l.state() == WifiState::Stopped);
+    // A connect from the menu from NoConfig; an IP clears a leave never seen.
+    WifiLink n;
+    n.noConfig(false);
+    n.stop(5);
+    TEST_ASSERT_FALSE(n.leavePending());
+    n.userConnect();
+    n.stop(5);
+    TEST_ASSERT_TRUE(n.leavePending());
+    n.userConnect();
+    n.gotIp(kIp, 10);
+    TEST_ASSERT_TRUE(n.state() == WifiState::Connected);
+    TEST_ASSERT_FALSE(n.leavePending());
+    char st[24];
+    n.stateText(st, sizeof st);
+    TEST_ASSERT_EQUAL_STRING("Connected", st);
+    TEST_ASSERT_EQUAL_STRING("192.168.1.50", wifiText(n).c_str());
+}
+
+// The ignore-once of the leave event lasts kLeaveWaitMs: past it a reason 8 is a failure.
+void test_wifi_link_leave_event_expires()
+{
+    WifiLink l;
+    l.connecting();
+    l.stop(1000);                                   // was trying: a leave may come
+    TEST_ASSERT_TRUE(l.leavePending());
+    l.userConnect();
+    l.disconnected(WifiLink::kReasonLeave, 1000 + WifiLink::kLeaveWaitMs - 1);     // just in time
+    TEST_ASSERT_TRUE(l.state() == WifiState::Connecting);
+    // A leave that never came: the next reason 8, later, fails and retries.
+    l.stop(5000);
+    l.userConnect();
+    l.disconnected(WifiLink::kReasonLeave, 5000 + WifiLink::kLeaveWaitMs);
+    TEST_ASSERT_TRUE(l.state() == WifiState::Failed);
+    TEST_ASSERT_TRUE(l.retrying());
+    TEST_ASSERT_EQUAL_UINT8(WifiLink::kReasonLeave, l.reason());
+    TEST_ASSERT_FALSE(l.leavePending());
+    // Across the millisecond wrap.
+    WifiLink w;
+    w.connecting();
+    w.stop(0xFFFFFF00u);
+    w.userConnect();
+    w.disconnected(WifiLink::kReasonLeave, 0x100u);  // 512 ms later
+    TEST_ASSERT_TRUE(w.state() == WifiState::Connecting);
+}
+
+// A canvas whose font 2 is 12 pixels a glyph: the field drops characters to stay in its row.
+struct WideCanvas : RecCanvas {
+    int16_t textWidth(const char* s) const { return int16_t(strlen(s) * 12); }
+};
+void test_wifi_entry_field_stays_in_the_popup_with_wide_glyphs()
+{
+    MenuModel m;
+    openWifiScreen(m);
+    scanTo(m);
+    m.key(MenuKey::Enter, true);
+    type(m, std::string(50, 'W').c_str());
+    WideCanvas wide;
+    m.invalidate();
+    m.render(wide);
+    const Text* field = nullptr;
+    for (const Text& t : wide.texts)
+        if (!t.s.empty() && t.s.back() == '_') field = &t;
+    TEST_ASSERT_NOT_NULL(field);
+    TEST_ASSERT_TRUE(int(field->s.size()) * 12 <= SVP_W - 24);
+    TEST_ASSERT_TRUE(field->x + int(field->s.size()) * 12 <= (W + SVP_W) / 2 - 12);
+    TEST_ASSERT_EQUAL_size_t(size_t((SVP_W - 24) / 12), field->s.size());   // as many as fit
+    // With the board's 8-pixel font all 39 and the cursor fit.
+    render(m);
+    TEST_ASSERT_TRUE(shown((std::string(39, 'W') + "_").c_str()));
+}
+
+// --- the DriveWire screen (Task 46) -------------------------------------------------------
+
+static NetDw dwOf(const char* host, uint16_t port, bool romTimeout = false)
+{
+    NetDw d;
+    memset(&d, 0, sizeof d);
+    snprintf(d.host, sizeof d.host, "%s", host);
+    d.port = port;
+    d.romTimeout = romTimeout;
+    return d;
+}
+// Setup -> DriveWire, with the file and this boot both at on, 10.0.0.9:65504.
+static void openDwScreen(MenuModel& m)
+{
+    m.setNetwork(true, true);
+    m.setDwSaved(true, dwOf("10.0.0.9", 65504));
+    m.setDwRunning(true, dwOf("10.0.0.9", 65504));
+    openNetworkRow(m, NetworkRow::DriveWire);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::DriveWire);
+}
+static void toDwRow(MenuModel& m, DwRow r)
+{
+    for (int i = 0; i < 4; i++) m.key(MenuKey::Up, true);
+    for (int i = 0; i < int(r); i++) m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(int(r), m.dwRow());
+}
+
+void test_netcfg_dw_saved_keeps_the_host_when_off()
+{
+    NetDw d;
+    TEST_ASSERT_FALSE(netCfgDwSaved(nullptr, &d));
+    TEST_ASSERT_EQUAL_STRING("", d.host);
+    TEST_ASSERT_EQUAL_UINT(65504, d.port);
+    TEST_ASSERT_FALSE(netCfgDwSaved("drivewire=off\ndw_host=pc.lan\ndw_port=6800\ndw_rom=timeout\n", &d));
+    TEST_ASSERT_EQUAL_STRING("pc.lan", d.host);
+    TEST_ASSERT_EQUAL_UINT(6800, d.port);
+    TEST_ASSERT_TRUE(d.romTimeout);
+    TEST_ASSERT_TRUE(netCfgDwSaved("drivewire=on\n", &d));
+    TEST_ASSERT_EQUAL_STRING("", d.host);
+    // A bad host is not shown as saved.
+    TEST_ASSERT_TRUE(netCfgDwSaved("drivewire=on\ndw_host=my pc\n", &d));
+    TEST_ASSERT_EQUAL_STRING("", d.host);
+    // The screen's checks are the file's.
+    TEST_ASSERT_TRUE(netCfgDwHostOk(""));
+    TEST_ASSERT_TRUE(netCfgDwHostOk("192.168.8.137"));
+    TEST_ASSERT_TRUE(netCfgDwHostOk(std::string(63, 'h').c_str()));
+    TEST_ASSERT_FALSE(netCfgDwHostOk(std::string(64, 'h').c_str()));
+    TEST_ASSERT_FALSE(netCfgDwHostOk("my pc"));
+    TEST_ASSERT_FALSE(netCfgDwHostOk("a:1"));
+    uint16_t p = 0;
+    TEST_ASSERT_TRUE(netCfgDwPortParse("65504", &p));
+    TEST_ASSERT_EQUAL_UINT(65504, p);
+    TEST_ASSERT_TRUE(netCfgDwPortParse("1", &p));
+    TEST_ASSERT_TRUE(netCfgDwPortParse("65535", &p));
+    for (const char* bad : {"", "0", "65536", "70000", "123456", "6a"}) TEST_ASSERT_FALSE_MESSAGE(netCfgDwPortParse(bad, &p), bad);
+}
+
+void test_setup_reaches_the_drivewire_row_and_its_values()
+{
+    MenuModel m;
+    m.setNetwork(true, true);
+    m.setDwSaved(false, dwOf("10.0.0.9", 65504));
+    openNetworkRow(m, NetworkRow::DriveWire);
+    TEST_ASSERT_EQUAL_INT(int(NetworkRow::Wifi) + 1, int(NetworkRow::DriveWire));
+    render(m);
+    TEST_ASSERT_TRUE(highlighted("DriveWire"));
+    const Text* label = find("DriveWire");
+    const int labelY = label->y;
+    auto valueOnRow = [&](const char* v) { return drawnAt(v, labelY); };     // the WiFi and Debug rows show Off too
+    TEST_ASSERT_TRUE(valueOnRow("Off"));
+    // Left and Right do nothing on it; a new saved value repaints the row alone.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Network);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setDwSaved(true, dwOf("10.0.0.9", 65504));
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(NetworkRow::DriveWire)), SVW_LIST_W, SVW_ROW_H}}, "dw row");
+    TEST_ASSERT_TRUE(valueOnRow("On"));
+    m.setDwSaved(true, dwOf("", 65504));
+    renderChanges(m);
+    TEST_ASSERT_TRUE(valueOnRow("On (no host)"));
+    // Network Off saved for the next boot: DriveWire won't run, whatever the host.
+    m.setNetwork(false, true);
+    renderChanges(m);
+    TEST_ASSERT_TRUE(valueOnRow("On (Network Off)"));
+    m.setDwSaved(true, dwOf("pc", 65504));
+    renderChanges(m);
+    TEST_ASSERT_TRUE(valueOnRow("On (Network Off)"));
+    // Enter opens the screen; Esc comes back to the row.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::DriveWire);
+    TEST_ASSERT_EQUAL_INT(0, m.dwRow());
+    render(m);
+    TEST_ASSERT_TRUE(shown("Restart now"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Network);
+    TEST_ASSERT_EQUAL_INT(int(NetworkRow::DriveWire), m.row());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Setup);
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Network), m.row());
+}
+
+void test_dw_screen_rows_and_toggle()
+{
+    MenuModel m;
+    openDwScreen(m);
+    render(m);
+    TEST_ASSERT_TRUE(highlighted("DriveWire"));
+    TEST_ASSERT_TRUE(shown("10.0.0.9"));
+    TEST_ASSERT_TRUE(shown("65504"));
+    // The arrows don't wrap.
+    m.key(MenuKey::Up, true);
+    TEST_ASSERT_EQUAL_INT(0, m.dwRow());
+    for (int i = 0; i < 6; i++) m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(int(DwRow::Restart), m.dwRow());
+    toDwRow(m, DwRow::Enable);
+    // Enter, Left and Right toggle: the act, the value to save, the row as the file has it.
+    bool on = true;
+    NetDw d;
+    for (MenuKey k : {MenuKey::Enter, MenuKey::Left, MenuKey::Right}) {
+        TEST_ASSERT_TRUE(m.key(k, true) == MenuAct::DwToggle);
+        m.dwPending(&on, &d);
+        TEST_ASSERT_FALSE(on);
+        TEST_ASSERT_EQUAL_STRING("10.0.0.9", d.host);
+        TEST_ASSERT_EQUAL_UINT(65504, d.port);
+        TEST_ASSERT_TRUE(m.dwSavedOn());            // not yet: the file is as it was
+    }
+    m.dwSaveResult(true);
+    TEST_ASSERT_FALSE(m.dwSavedOn());
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("Off"));
+    // A failed save keeps the old value and says so.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::DwToggle);
+    m.dwSaveResult(false);
+    TEST_ASSERT_FALSE(m.dwSavedOn());
+    renderChanges(m);
+    TEST_ASSERT_TRUE(drawnAt("cannot write the card", STATUS_Y));
+    // The ROM variant goes back as the file had it (dw_rom stays file-only).
+    m.setDwSaved(false, dwOf("10.0.0.9", 65504, true));
+    m.key(MenuKey::Enter, true);
+    m.dwPending(&on, &d);
+    TEST_ASSERT_TRUE(on);
+    TEST_ASSERT_TRUE(d.romTimeout);
+}
+
+void test_dw_server_entry_accept_cancel_reject()
+{
+    MenuModel m;
+    openDwScreen(m);
+    toDwRow(m, DwRow::Server);
+    TEST_ASSERT_FALSE(m.wantsText());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);    // Enter only
+    TEST_ASSERT_FALSE(m.wantsText());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.wantsText());
+    TEST_ASSERT_TRUE(m.dwEditing() == DwEdit::Host);
+    TEST_ASSERT_EQUAL_STRING("10.0.0.9", m.wifiText());               // prefilled
+    render(m);
+    TEST_ASSERT_TRUE(shown("10.0.0.9_"));
+    // Esc cancels: nothing saved, the screen repainted.
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Esc, 27, true) == MenuAct::None);
+    TEST_ASSERT_FALSE(m.wantsText());
+    TEST_ASSERT_EQUAL_STRING("", m.wifiText());
+    // A bad host: the reason on the status line, the entry stays, nothing saved.
+    m.key(MenuKey::Enter, true);
+    for (int i = 0; i < 8; i++) m.textKey(TextKey::Backspace, 8, true);
+    TEST_ASSERT_EQUAL_STRING("", m.wifiText());
+    type(m, "my pc");
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.wantsText());
+    render(m);
+    TEST_ASSERT_TRUE(drawnAt("Host: letters, digits, . and - only", STATUS_Y));
+    // At most 63 characters go in.
+    for (int i = 0; i < 5; i++) m.textKey(TextKey::Backspace, 8, true);
+    type(m, std::string(70, 'h').c_str());
+    TEST_ASSERT_EQUAL_size_t(kDwHostMax, strlen(m.wifiText()));
+    for (int i = 0; i < 70; i++) m.textKey(TextKey::Backspace, 8, false);   // repeats too
+    // A good one: DwSave with the new host, and the old port.
+    type(m, "pc-1.lan");
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, false) == MenuAct::None);  // a repeat: no
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::DwSave);
+    TEST_ASSERT_FALSE(m.wantsText());
+    bool on = false;
+    NetDw d;
+    m.dwPending(&on, &d);
+    TEST_ASSERT_TRUE(on);
+    TEST_ASSERT_EQUAL_STRING("pc-1.lan", d.host);
+    TEST_ASSERT_EQUAL_UINT(65504, d.port);
+    m.dwSaveResult(true);
+    render(m);
+    TEST_ASSERT_TRUE(shown("pc-1.lan"));
+    TEST_ASSERT_FALSE(drawnAt("Host: letters, digits, . and - only", STATUS_Y));
+    // An empty host is allowed: the row says none.
+    m.key(MenuKey::Enter, true);
+    for (int i = 0; i < 8; i++) m.textKey(TextKey::Backspace, 8, true);
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::DwSave);
+    m.dwPending(&on, &d);
+    TEST_ASSERT_EQUAL_STRING("", d.host);
+    m.dwSaveResult(true);
+    render(m);
+    TEST_ASSERT_TRUE(shown("none"));
+    // A failed save: the old host stays.
+    m.key(MenuKey::Enter, true);
+    type(m, "x");
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::DwSave);
+    m.dwSaveResult(false);
+    render(m);
+    TEST_ASSERT_TRUE(shown("none"));
+    TEST_ASSERT_TRUE(drawnAt("cannot write the card", STATUS_Y));
+}
+
+void test_dw_port_entry_digits_only_and_range()
+{
+    MenuModel m;
+    openDwScreen(m);
+    toDwRow(m, DwRow::Port);
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.dwEditing() == DwEdit::Port);
+    TEST_ASSERT_EQUAL_STRING("65504", m.wifiText());
+    for (int i = 0; i < 5; i++) m.textKey(TextKey::Backspace, 8, true);
+    type(m, "7a0 .000");                    // digits only, 5 at most
+    TEST_ASSERT_EQUAL_STRING("70000", m.wifiText());
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::None);
+    render(m);
+    TEST_ASSERT_TRUE(drawnAt("Port: a number from 1 to 65535", STATUS_Y));
+    for (int i = 0; i < 5; i++) m.textKey(TextKey::Backspace, 8, true);
+    type(m, "0");
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::None);
+    m.textKey(TextKey::Backspace, 8, true);
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::None);     // empty
+    TEST_ASSERT_TRUE(m.wantsText());
+    type(m, "6800");
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::DwSave);
+    bool on = false;
+    NetDw d;
+    m.dwPending(&on, &d);
+    TEST_ASSERT_TRUE(on);
+    TEST_ASSERT_EQUAL_STRING("10.0.0.9", d.host);
+    TEST_ASSERT_EQUAL_UINT(6800, d.port);
+    m.dwSaveResult(true);
+    render(m);
+    TEST_ASSERT_TRUE(shown("6800"));
+    // Esc cancels.
+    m.key(MenuKey::Enter, true);
+    type(m, "1");
+    TEST_ASSERT_TRUE(m.textKey(TextKey::Esc, 27, true) == MenuAct::None);
+    TEST_ASSERT_FALSE(m.wantsText());
+    render(m);
+    TEST_ASSERT_TRUE(shown("6800"));
+    // F3 closes from the entry; the next open has no entry.
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::F3, true) == MenuAct::Close);
+    m.reopen();
+    TEST_ASSERT_FALSE(m.wantsText());
+    TEST_ASSERT_TRUE(m.dwEditing() == DwEdit::None);
+}
+
+void test_dw_restart_to_apply_only_when_saved_differs()
+{
+    MenuModel m;
+    openDwScreen(m);
+    m.setDwPanel("Connected 10.0.0.9:65504", 1234, 5678);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Connected 10.0.0.9:65504"));
+    TEST_ASSERT_TRUE(shown("1234 to the server, 5678 from it"));
+    TEST_ASSERT_FALSE(shown("Restart to apply"));
+    TEST_ASSERT_FALSE(m.dwNeedsRestart());
+    const Text* t = find("1234 to the server, 5678 from it");
+    TEST_ASSERT_TRUE(t->y + 8 <= WIFI_PANEL_Y + WIFI_PANEL_H);
+    // Another port saved: the panel alone repaints.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setDwSaved(true, dwOf("10.0.0.9", 6800));
+    TEST_ASSERT_TRUE(m.dwNeedsRestart());
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("Restart to apply"));
+    const Text* r = find("Restart to apply");
+    TEST_ASSERT_TRUE(r->y + 8 <= WIFI_PANEL_Y + WIFI_PANEL_H);
+    // Back as it runs: gone.
+    m.setDwSaved(true, dwOf("10.0.0.9", 65504));
+    TEST_ASSERT_FALSE(m.dwNeedsRestart());
+    m.setDwSaved(true, dwOf("pc", 65504));
+    TEST_ASSERT_TRUE(m.dwNeedsRestart());
+    m.setDwSaved(false, dwOf("10.0.0.9", 65504));
+    TEST_ASSERT_TRUE(m.dwNeedsRestart());
+    // Off both ways: the host and port don't matter.
+    m.setDwRunning(false, dwOf("", 65504));
+    TEST_ASSERT_FALSE(m.dwNeedsRestart());
+    m.setDwSaved(false, dwOf("other", 1));
+    TEST_ASSERT_FALSE(m.dwNeedsRestart());
+    // The panel's text unchanged: nothing paints.
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_FALSE(m.setDwPanel("Connected 10.0.0.9:65504", 1234, 5678));
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_TRUE(m.setDwPanel("Off", 1234, 5679));
+    renderChanges(m);
+    assertChangesOnlyIn({{SVW_LIST_X, WIFI_PANEL_Y, SVW_LIST_W, WIFI_PANEL_H}}, "panel");
+    // The rows fit above the status line.
+    TEST_ASSERT_TRUE(WIFI_LIST_Y + int(DwRow::Count) * SVW_ROW_H <= STATUS_Y - 1);
+    render(m);
+    const Text* last = find("Restart now");
+    TEST_ASSERT_NOT_NULL(last);
+    TEST_ASSERT_EQUAL_INT(WIFI_LIST_Y + 3 * SVW_ROW_H + 1, last->y);
+}
+
+void test_dw_restart_now_asks_first()
+{
+    MenuModel m;
+    openDwScreen(m);
+    toDwRow(m, DwRow::Restart);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
+    TEST_ASSERT_FALSE(m.dwConfirming());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.dwConfirming());
+    TEST_ASSERT_EQUAL_INT(0, m.dwPopupCursor());        // No first
+    render(m);
+    TEST_ASSERT_TRUE(shown("Restart the board?"));
+    TEST_ASSERT_TRUE(highlighted("No"));
+    // No goes back.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_FALSE(m.dwConfirming());
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::DriveWire);
+    render(m);
+    TEST_ASSERT_FALSE(shown("Restart the board?"));
+    // Esc too, from Yes.
+    m.key(MenuKey::Enter, true);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
+    TEST_ASSERT_FALSE(m.dwConfirming());
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::DriveWire);
+    // Yes: the restart act.
+    m.key(MenuKey::Enter, true);
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(1, m.dwPopupCursor());
+    render(m);
+    TEST_ASSERT_TRUE(highlighted("Yes"));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::DwRestart);
+}
+
+void test_every_dw_view_paints_inside_the_box()
+{
+    g_offPalette = 0;
+    for (int s = 0; s < 4; s++) {
+        memset(g_fb, kUntouched, sizeof g_fb);
+        MenuModel m;
+        openDwScreen(m);
+        m.setDwSaved(true, dwOf(std::string(63, 'h').c_str(), 65535));
+        m.setDwPanel(std::string(63, 'x').c_str(), 4294967295u, 4294967295u);
+        m.setStatus(std::string(60, 'S').c_str());
+        switch (s) {
+        case 1: toDwRow(m, DwRow::Server); m.key(MenuKey::Enter, true); break;
+        case 2: toDwRow(m, DwRow::Port); m.key(MenuKey::Enter, true); break;
+        case 3: toDwRow(m, DwRow::Restart); m.key(MenuKey::Enter, true); break;
+        default: break;
+        }
+        render(m);
+        assertOnlyInsideTheBox(("dw " + std::to_string(s)).c_str());
+        if (s == 0) {
+            const Text* bytes = find("4294967295 to the server, 4294967295 from it");
+            TEST_ASSERT_NOT_NULL(bytes);
+            TEST_ASSERT_TRUE(bytes->x + g_canvas.textWidth(bytes->s.c_str()) <= SVW_LIST_X + SVW_LIST_W - 1);
+            // The longest link line is cut to the panel, with a ~.
+            const Text* link = find("xxxxxxxxxx~");
+            TEST_ASSERT_NOT_NULL(link);
+            TEST_ASSERT_TRUE(link->x + g_canvas.textWidth(link->s.c_str()) <= SVW_LIST_X + SVW_LIST_W - 1);
+        }
+    }
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour outside the menu palette");
 }
 
 int main(int, char**)
@@ -1328,49 +4333,127 @@ int main(int, char**)
     RUN_TEST(test_a_disk_path_too_long_is_refused_and_the_list_stays);
     RUN_TEST(test_a_folder_at_the_limit_shows_shortened_from_the_left);
     RUN_TEST(test_blank_name_skips_what_exists);
-    RUN_TEST(test_main_screen_lists_every_item_within_the_overlay);
-    RUN_TEST(test_cursor_moves_inverts_and_wraps);
-    RUN_TEST(test_esc_and_f3_close_from_main);
+    RUN_TEST(test_main_menu_shows_six_tiles_on_disks);
+    RUN_TEST(test_grid_moves_stop_at_the_edges);
+    RUN_TEST(test_enter_on_each_tile);
+    RUN_TEST(test_esc_goes_back_to_the_tile_that_opened_the_screen);
+    RUN_TEST(test_enter_on_about_goes_back_too);
+    RUN_TEST(test_f3_closes_from_every_state);
     RUN_TEST(test_held_keys_only_move_the_cursor);
-    RUN_TEST(test_drive_items_ask_for_the_list);
+    RUN_TEST(test_function_keys_work_from_any_screen);
+    RUN_TEST(test_reopen_starts_on_main_on_the_last_tile);
+    RUN_TEST(test_reset_requests_hard_wins_over_soft);
+    RUN_TEST(test_reset_popup_soft_hard_cancel);
+    RUN_TEST(test_memory_picker_marks_the_current_size);
+    RUN_TEST(test_memory_picker_confirms_with_no_first);
+    RUN_TEST(test_memory_picker_yes_gives_the_memory_act);
+    RUN_TEST(test_cpu_picker_yes_gives_the_cpu_act);
+    RUN_TEST(test_picker_esc_steps_back_one);
+    RUN_TEST(test_machine_rows_show_the_machine);
+    RUN_TEST(test_monitor_brings_the_artifact_mode_it_implies);
+    RUN_TEST(test_artifact_cycles_both_ways);
+    RUN_TEST(test_machine_artifact_label);
+    RUN_TEST(test_setup_rows_toggle_live);
+    RUN_TEST(test_setup_has_four_rows_in_order);
+    RUN_TEST(test_keyboard_and_network_screens_open_and_esc_back);
+    RUN_TEST(test_keyboard_and_network_rows_show_a_summary);
+    RUN_TEST(test_setup_debug_row);
+    RUN_TEST(test_language_cycles_both_ways_and_wraps);
+    RUN_TEST(test_language_in_positional_mode_says_so);
+    RUN_TEST(test_key_mapper_row_value_and_opening);
+    RUN_TEST(test_disks_rows_and_their_values);
+    RUN_TEST(test_drive_rows_ask_for_the_list);
+    RUN_TEST(test_eject_steps_through_all_four_drives);
     RUN_TEST(test_eject_only_with_something_in_the_drive);
     RUN_TEST(test_new_blank_targets_either_drive);
-    RUN_TEST(test_toggles_report_and_show_their_state);
-    RUN_TEST(test_artifact_cycles_both_ways);
-    RUN_TEST(test_monitor_brings_the_artifact_mode_it_implies);
-    RUN_TEST(test_memory_starts_at_512k);
-    RUN_TEST(test_memory_steps_without_resetting);
-    RUN_TEST(test_memory_enter_applies_a_change_once);
-    RUN_TEST(test_memory_enter_without_a_change_does_not_reset);
-    RUN_TEST(test_memory_reopened_shows_what_the_machine_has);
-    RUN_TEST(test_cpu_row_sits_under_memory_and_starts_at_6809);
-    RUN_TEST(test_cpu_steps_without_resetting);
-    RUN_TEST(test_cpu_enter_applies_a_change_once);
-    RUN_TEST(test_enter_without_a_change_gives_the_how_to);
-    RUN_TEST(test_cpu_reopened_shows_what_the_machine_has);
-    RUN_TEST(test_memory_and_cpu_pending_together_apply_together);
-    RUN_TEST(test_reset_requests_hard_wins_over_soft);
-    RUN_TEST(test_resets_ask_for_themselves);
-    RUN_TEST(test_function_keys_work_from_any_screen);
     RUN_TEST(test_status_line_shows_one_line_and_clears_on_a_key);
     RUN_TEST(test_scrolling_reaches_the_last_of_150_files);
     RUN_TEST(test_paging_and_ends);
     RUN_TEST(test_enter_mounts_the_entry_under_the_cursor);
-    RUN_TEST(test_esc_leaves_the_list_and_keeps_the_place_on_main);
+    RUN_TEST(test_esc_leaves_the_list_for_the_drive_row);
     RUN_TEST(test_truncated_names_show_with_a_tilde_and_stay_apart_by_cursor);
-    RUN_TEST(test_same_name_in_two_folders_is_told_apart_by_the_folder_row);
-    RUN_TEST(test_folder_rows_end_in_a_slash_and_disk_rows_do_not);
-    RUN_TEST(test_a_long_folder_name_keeps_its_slash);
-    RUN_TEST(test_mounted_drive_shows_the_name_and_no_folder_note);
+    RUN_TEST(test_same_name_in_two_folders_is_told_apart_by_the_folder_line);
+    RUN_TEST(test_folder_rows_say_dir_and_disk_rows_do_not);
     RUN_TEST(test_full_list_says_so);
     RUN_TEST(test_empty_root_says_so_and_enter_does_nothing);
     RUN_TEST(test_empty_folder_says_so_and_up_still_works);
-    RUN_TEST(test_odd_characters_cannot_reach_the_overlay_as_codes);
     RUN_TEST(test_vhd_names);
-    RUN_TEST(test_main_screen_fits_with_the_hard_disk_rows);
-    RUN_TEST(test_hard_disk_rows_ask_for_the_list);
-    RUN_TEST(test_eject_steps_through_all_four_drives);
     RUN_TEST(test_hard_disk_list_shows_only_vhd_files);
     RUN_TEST(test_empty_hard_disk_list_says_no_vhd);
+    RUN_TEST(test_every_screen_and_popup_paints_inside_the_box);
+    RUN_TEST(test_a_tile_move_repaints_only_the_two_tiles);
+    RUN_TEST(test_a_row_move_repaints_only_the_two_rows);
+    RUN_TEST(test_a_value_change_repaints_only_its_row);
+    RUN_TEST(test_perf_row_has_the_speedometer_icon);
+    RUN_TEST(test_the_status_line_repaints_on_its_own);
+    RUN_TEST(test_a_file_list_move_repaints_two_rows_and_the_position);
+    RUN_TEST(test_a_popup_paints_over_and_closing_repaints_underneath);
+    RUN_TEST(test_about_shows_the_credits_and_the_version_badge);
+    RUN_TEST(test_build_date_reads_as_dd_mm_yyyy);
+    RUN_TEST(test_the_coco3_keyboard_has_57_keys);
+    RUN_TEST(test_key_mapper_opens_on_the_first_key_and_esc_goes_back_to_keyboard);
+    RUN_TEST(test_the_arrows_move_across_the_rows);
+    RUN_TEST(test_enter_on_a_key_chooses_captures_or_does_nothing);
+    RUN_TEST(test_capture_then_yes_sets_the_slot);
+    RUN_TEST(test_capture_delete_escape_and_unbindable_keys);
+    RUN_TEST(test_c_asks_and_yes_clears_all);
+    RUN_TEST(test_the_test_screen_keeps_the_last_two_lines);
+    RUN_TEST(test_the_info_lines_under_the_keyboard);
+    RUN_TEST(test_the_keyboard_is_painted_with_its_colours);
+    RUN_TEST(test_a_key_mapper_move_repaints_two_keys_and_the_info);
+    RUN_TEST(test_every_key_mapper_screen_paints_inside_the_box);
+    RUN_TEST(test_the_capture_window_names_the_key_and_what_it_has);
+    RUN_TEST(test_a_failed_save_shows_on_the_key_mapper_until_the_next_key);
+    RUN_TEST(test_network_row_toggles_saved_value_and_marks_a_restart);
+    RUN_TEST(test_network_row_running_on);
+    RUN_TEST(test_network_failed_save_puts_back_the_saved_value);
+    RUN_TEST(test_network_cfg_parse);
+    RUN_TEST(test_network_cfg_serialize_keeps_other_lines);
+    RUN_TEST(test_network_cfg_file_round_trip);
+    RUN_TEST(test_repeats_of_the_captured_key_do_not_move_the_popup);
+    RUN_TEST(test_wifi_row_shows_the_state_and_repaints_alone);
+    RUN_TEST(test_network_cfg_wifi_keys);
+    RUN_TEST(test_network_cfg_save_keeps_the_wifi_keys);
+    RUN_TEST(test_network_cfg_drivewire_keys);
+    RUN_TEST(test_network_cfg_dw_rom_variant);
+    RUN_TEST(test_network_cfg_saves_keep_the_drivewire_keys);
+    RUN_TEST(test_dw_link_states_and_texts);
+    RUN_TEST(test_dw_link_backoff);
+    RUN_TEST(test_dw_state_names);
+    RUN_TEST(test_dw_pacer_idle_and_active);
+    RUN_TEST(test_dw_resync_quiet_period);
+    RUN_TEST(test_wifi_link_states_and_texts);
+    RUN_TEST(test_wifi_link_backoff);
+    RUN_TEST(test_wifi_link_heap_report_once_10_s_after_the_first_ip);
+    RUN_TEST(test_wifi_screen_with_network_off_has_one_line);
+    RUN_TEST(test_wifi_screen_actions_in_ttgo_order);
+    RUN_TEST(test_wifi_forget_asks_with_no_first);
+    RUN_TEST(test_wifi_config_scans_and_lists_the_networks);
+    RUN_TEST(test_wifi_long_list_scrolls);
+    RUN_TEST(test_wifi_secured_network_asks_for_the_password);
+    RUN_TEST(test_wifi_open_network_connects_at_once);
+    RUN_TEST(test_wifi_other_network_asks_the_name_first);
+    RUN_TEST(test_wifi_text_entry_limits_repeats_and_blanks);
+    RUN_TEST(test_wifi_entry_shows_the_last_39_characters_and_a_cursor);
+    RUN_TEST(test_wifi_panel_repaints_alone_and_shows_a_note);
+    RUN_TEST(test_wifi_panel_shows_the_drivewire_line);
+    RUN_TEST(test_every_wifi_view_paints_inside_the_box);
+    RUN_TEST(test_wifi_scan_list_merges_sorts_and_limits);
+    RUN_TEST(test_network_cfg_serialize_wifi_keeps_other_lines);
+    RUN_TEST(test_network_cfg_wifi_file_round_trip);
+    RUN_TEST(test_netcfg_debug);
+    RUN_TEST(test_netcfg_dw_serialize);
+    RUN_TEST(test_menu_route_text_entry_and_the_key_mapper);
+    RUN_TEST(test_wifi_link_stop_and_its_leave_event);
+    RUN_TEST(test_wifi_link_leave_event_expires);
+    RUN_TEST(test_wifi_entry_field_stays_in_the_popup_with_wide_glyphs);
+    RUN_TEST(test_netcfg_dw_saved_keeps_the_host_when_off);
+    RUN_TEST(test_setup_reaches_the_drivewire_row_and_its_values);
+    RUN_TEST(test_dw_screen_rows_and_toggle);
+    RUN_TEST(test_dw_server_entry_accept_cancel_reject);
+    RUN_TEST(test_dw_port_entry_digits_only_and_range);
+    RUN_TEST(test_dw_restart_to_apply_only_when_saved_differs);
+    RUN_TEST(test_dw_restart_now_asks_first);
+    RUN_TEST(test_every_dw_view_paints_inside_the_box);
     return UNITY_END();
 }

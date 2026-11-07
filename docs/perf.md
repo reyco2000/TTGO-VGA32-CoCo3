@@ -328,9 +328,30 @@ closing was 9611 us (WIDTH 80) and 9590 us (HSCREEN 2), so **closing makes no ca
 burst**: `emuTask` restarts its schedule on resume and nothing is owed. HSCREEN 2's 14456.9 in the 8 s
 window is one printed window's edge over 7.3 s (one window read 15562), not a rate.
 
-The F3 menu covers every cell, so while it is open `drawLine` skips `renderLine` (the PSRAM reads
-and the render) on the 240 lines it covers and draws only the overlay; the perf overlay has empty
-cells, so it still renders the picture. The figures below were taken before that skip. The whole-screen overlay adds about 4000 cycles to the callback and 12 points of core 0,
+Since Task 31 the F3 menu is the pixel overlay (640x240 pixels in PSRAM, painted by
+`MenuCanvas`): while it is open `drawLine` writes those lines out and does no render, no
+cell overlay and no video RAM reads. Before that (Task 29) the menu covered every cell and
+`drawLine` skipped `renderLine` under it; the pixel overlay replaced that skip, which was
+removed in Task 33 along with the `opaque` parameter of `vgaSetOverlay`. The perf overlay has
+empty cells, so it still renders the picture.
+
+On the board (VGA_STATS c00c3d2, 171 one-second windows with the menu open) the Task 31
+copy, 640 device bytes a line, cost about 10.9k cycles by the end of a callback's first line and 18-20k by
+the end of its second; maxCallback was mostly 18-28k, 12 windows went over 28000 with a peak of
+30408, and there were 6 late lines and 14 overruns in all, none of them visible. The cost was
+PSRAM cache misses: 1280 bytes, 40 cache lines, per callback, from a buffer far bigger than
+the cache. Since Task 32 the buffer holds 4 bits a pixel, indices of a 16-entry menu palette
+(the menu uses 15 colours), 320 bytes a line and 76.8 KB in all: half the reads. `drawLine`
+reads a 32-bit word of 8 pixels and writes two output words through a 256-entry table of
+half-words in internal RAM, one per byte (two pixels, already in the FIFO's order): 80
+iterations of 24 instructions a line, with no calls. The estimate is 6-7k cycles a line: 10
+cache misses at 400-490 cycles each (the old figures less their copy loop, over 20 misses a
+line) and about 2.2k for the loop, so about 12.5-14.5k a callback against the old 18-20k.
+On the board (VGA_STATS 07c823d, 23 one-second windows with the menu open) a line cost
+6.2-8.0k cycles and maxCallback was 10-16k, peak 15970 against the old 30408, with no late
+lines, no overruns and no audio underruns. The input task's stack low point was 3052 bytes free.
+
+The figures below were taken before either skip, with the old 40x20 cell menu. The whole-screen overlay adds about 4000 cycles to the callback and 12 points of core 0,
 because every line now also draws 40 cells over the picture it has rendered. 25360 is
 inside the last clean point of 28000. The core 0 load falls back on closing.
 
@@ -433,6 +454,226 @@ FATFS takes about 512 more for a long name as it is built with `CONFIG_FATFS_LFN
 | 60 s after closing | 14385.6 | 0 | 0 | 24949 (the closing edge) | 0 |
 
 IRAM: `.iram0.text` 122071, margin 9001; it was 9081.
+
+## All RAM in PSRAM (Task 39)
+
+Blocks `$38-$3F` (64K) moved from internal RAM to PSRAM, so all CoCo RAM was in PSRAM and 64K
+of internal RAM free for WiFi. Since Task 42 that is only so with Network On; Off, the default,
+keeps those blocks internal again (next section). Measured on the board with a scratch build
+identical to this change, before the commit:
+
+- BASIC prompt, 0.89 MHz, 25 s: emu 5160 us/frame (5164 after), idle 69% both, VGA maxCallback about 9.55k both, late/overrun 0. DMA-capable free RAM after input-up 8660 before, 74324 after (+65.7 KB).
+- BASIC fast loop (`10 POKE65497,0` / `20 A=A+1:GOTO20`): emu mean 9630 us/frame before, 9600 after; idle 41-44% both; underruns 0.
+- NitrOS-9 text/gshell desktop: VGA maxCallback 14.9k before, 15-16k after, late 1 each. gshell graphics (after only): 28-29.9k with overruns, the known, accepted figure.
+
+No measurable cost in these runs. gshell's graphics screen, measured later, was the exception:
+next section.
+
+## Network boot layout (Task 42)
+
+Board measurements (VGA_STATS, gshell desktop with a window open, same screen each time):
+
+| Build | Blocks `$38-$3F` | Overruns per second (gfx) | Median callback | Flicker the person saw |
+|---|---|---|---|---|
+| 860463d, before Task 39 | internal | 3 | 27976 | bottom sixth only, very little |
+| e7a2603 (Task 39 + 40) | PSRAM | 450 | 29036 | lower two thirds |
+| 255ac42 (+ Task 41) | PSRAM | 417 | 29313 | lower two thirds |
+| probe, `$3C-$3F` internal | half | 374 | 29202 | bottom 20-30 lines |
+| probe, `$38-$3B` internal | half | 427 | 28218 | bottom third |
+
+The VGA interrupt reads the displayed screen, and a 160-byte line from PSRAM costs about 500
+cycles of cache misses; the gshell screen at 512K spans all of `$38-$3F`, so half of them
+internal is not enough. Task 41 was not the cause (its A/B against e7a2603 matched).
+
+WiFi with lean settings (static rx 4, dynamic rx 16, static tx 4, AMPDU off, NVS off, started
+before emuTask and VGA) took about 67.5 KB of internal RAM: netif 9.4 KB, `esp_wifi_init`
+56.1 KB, start 2.1 KB. With all RAM in PSRAM but the ROM buffers internal, 184 bytes were left
+after VGA, audio and input. WiFi and 64K of internal CoCo RAM cannot both fit.
+
+So the Network row (Setup > Network), saved in `/coco/network.cfg` and read at boot before any allocation,
+picks one of two layouts (`ram_alloc.cpp`, docs/gime.md "Memory placement"):
+
+- Off (default; also with no card, no file or a bad one): blocks `$38-$3F` and the ROM buffers
+  (56 KB) internal, as at 860463d. Since the Task 43a fix the ROM buffers are in PSRAM in both
+  layouts (next section).
+- On: all 256 blocks and the ROM buffers in PSRAM, about 120 KB more internal RAM than Off,
+  for WiFi; gshell's graphics then flicker as measured above.
+
+Serial says which at boot: `memory layout: network off, internal free=... largest=... dma
+free=... psram free=...`. A change from the menu is saved at once and applies at the next
+boot; a hard reset keeps the layout. WiFi: next section.
+
+## WiFi (Task 43a)
+
+With Network On and an `ssid=` in `network.cfg`, `wifi_sta.cpp` starts the station in sysTask
+after the memory and the ROMs and before emuTask and `vgaBegin` (docs/gime.md, "No flash
+writes while VGA runs"). Plain ESP-IDF, not Arduino's `WiFi` class (built with our core-1 flag
+and the default buffers): `esp_netif_init`, the default event loop, the default STA netif,
+`esp_wifi_init` with the lean settings above (static rx 4, dynamic rx 16, static tx 4, AMPDU
+rx/tx off, NVS off, task on core 0), RAM storage, STA mode, WPA2 threshold (open with no
+password), `esp_wifi_start`, power save off (latency for DriveWire), `esp_wifi_connect`.
+Any step failing leaves WiFi off with a line on Serial; the boot never halts for it. A
+disconnect retries after 1, 2, 4, 8, 16, then every 30 s (sysTask's once-a-second loop); an
+IP starts the delay over. The state machine is `wifi_logic.h`, host-tested.
+
+Costs measured by the probes (progress.md, 2026-11-05): internal heap, netif 9.4 KB,
+`esp_wifi_init` 56.1 KB, start 2.1 KB (about 67.5 KB). Linking WiFi also costs static DRAM,
+in both layouts: about 20.6 KB (`.dram0.data` +6.9 KB, `.dram0.bss` +13.7 KB: libnet80211
+7.5 KB, libpp 3.8 KB, lwIP 3.1 KB, libphy 2.2 KB, coexist 1.8 KB, wpa_supplicant 1.4 KB).
+Network Off had about 8.6 KB of internal heap left at "input up" (Task 42, VGA_STATS), less
+than that static growth, so the ROM buffers moved to PSRAM (below).
+
+| Build (Task 43a) | `.iram0.text` | IRAM free | `.dram0.data` | `.dram0.bss` | static DRAM left |
+|---|---|---|---|---|---|
+| plain | 127511 | 2532 | 26276 | 51560 | 46736 |
+| VGA_STATS | 128027 | 2016 | 26388 | 53704 | 44480 |
+
+Serial at boot: `wifi: heap before / after esp_wifi_init / after esp_wifi_start` (internal
+8-bit free, low-water, largest), the cores of the `wifi`, `tiT` and `sys_evt` tasks, then
+`wifi: connected to "...", ip ...`, and once, 10 s after the first IP, `wifi: heap 10 s after
+connecting`. The SSID is printed, the password never.
+
+### The WiFi screen (Task 43b)
+
+With Network On the driver is now started even with no `ssid=` (state `No SSID`, no connect),
+so the menu can scan; the cost is the same ~67.5 KB as with one. `esp_wifi_start` is followed
+by a wait for `WIFI_EVENT_STA_START` (at most 5 s, else stop, deinit, WiFi off), so the PHY
+calibration a first boot writes to flash is done before the VGA starts (`wifi: STA_START after
+N ms`). After that only `esp_wifi_set_config` (RAM), `esp_wifi_connect`, `esp_wifi_disconnect`
+and the scan calls are used (docs/gime.md). The scan is `esp_wifi_scan_start` non-blocking,
+polled every 250 ms by the menu (`WIFI_EVENT_SCAN_DONE`); its records (at most 32 of 80 bytes,
+2.5 KB) and the menu's list (24 x 35 bytes) are in PSRAM and freed after. The driver's own
+list of found APs is internal heap until it is taken: `wifi: heap before scan` and `wifi: heap
+scan done` (free, low-water, largest) give that peak on the board.
+
+| Build (Task 43b) | `.iram0.text` | IRAM free | `.dram0.data` | `.dram0.bss` | static DRAM left |
+|---|---|---|---|---|---|
+| plain | 127511 | 2532 | 26628 | 51624 | 46320 |
+| VGA_STATS | 128027 | 2016 | 26724 | 53760 | 44088 |
+
+The VGA callback's cache-off guard (Task 43b fix round 2, docs/gime.md) costs 36 bytes of IRAM plain
+(`.iram0.text` 127511 -> 127547, free 2496) and 60 with VGA_STATS (128027 -> 128087, free 1956), and one IRAM call (`spi_flash_cache_enabled`, a register
+read) per callback.
+
+### ROM in PSRAM (Task 43a fix)
+
+The ROM, cartridge and ROM-write scratch (56 KB, `RomBuffers`) are in PSRAM in both layouts;
+Network Off keeps only blocks `$38-$3F` internal. Measured on the board (controller's probe,
+exactly this change on 6610c77, VGA_STATS, Network Off):
+
+| | ROM internal (earlier builds) | ROM in PSRAM |
+|---|---|---|
+| internal 8-bit free at "input up" | 8652 (440177f, no WiFi linked) | 45480 (WiFi linked) |
+| BASIC fast loop, emu us/frame | 9481-9630 | mean 9426 (9005-9478) |
+| HSCREEN 2 maxCallback / overruns | | 21169 / 0 |
+| NitrOS-9 text overruns | | 0 |
+| gshell graphics secondDone median | 28330 (440177f) | 28292 |
+| audio underruns | 0 | 0 |
+
+No measurable cost: the ROM's hot bytes stay in the PSRAM cache. Network Off is measured.
+
+## DriveWire (Task 44)
+
+The Becker port (`src/emu/becker.h`, MAME `coco_dwsock.cpp`) is two SPSC rings in the machine
+(internal RAM): rx 2 KB server -> CoCo, tx 512 B CoCo -> server. With no server the port
+reads as nothing waiting and keeps the CoCo's writes for when one connects (fix round 3, not
+MAME's no-socket `$5A`). A `$FF41`/`$FF42` access with
+the port on costs core 1 one flash call and two atomic loads (link state, the other side's
+index); nothing runs per instruction or per line. `dw_client.cpp` is a task on core 0
+(priority 1, 3 KB stack): DNS/connect (3 s timeout, `TCP_NODELAY`), then a loop that sends what
+the CoCo wrote and reads only what the rx ring can take (the rest waits in lwIP: TCP flow
+control). Core 1 sends no notification, so no FreeRTOS call and no new IRAM code is on it.
+
+**Pacing (fix round 2).** The first build waited in `select()` with a 1 ms timeout for as long
+as the link was up: on the board (0d46156, VGA_STATS, pyDriveWire, idle at the BASIC prompt)
+that put core 0 at 87.5 % load against 33.7 % with WiFi alone, as each lwIP call takes its
+locks. Now (`DwPacer`, dw_logic.h, host-tested):
+- *Active*, from a send until the reply's first byte (1 s at most), and then until 20 ms pass
+  with no byte either way: `select()` on the socket with a 1 ms timeout, so a reply goes into
+  the ring as it lands and the reply latency is as before.
+- *Idle*, the rest of the time: `vTaskDelay(1)` and a look at the tx ring (two atomic loads, no
+  lwIP), and one `recv(MSG_DONTWAIT)` every 500 ms to see the socket is still there (a close
+  or an error, or bytes the server sent on its own). The first byte the CoCo writes is picked
+  up within one tick.
+Software that polls the server all the time (NitrOS-9's virtual channels) keeps it active, as
+it should. The controller measures the idle and active core-0 load on the board.
+
+**CoCo reset (fix round 2).** The connection is kept. The first build closed and reconnected,
+and pyDriveWire (listening with backlog 0, one connection at a time, as FujiNet-PC) stayed on
+the old connection and ignored the new SYNs: every reconnect failed with 116 (ETIMEDOUT) until
+the server was restarted. Now the port shows nothing waiting from the reset until core 0 has
+flushed rx, dropped the old request (the ring's pre-reset bytes and the unsent rest) and drained the old reply
+until 50 ms pass with no byte (500 ms at most, `DwResync`). DriveWire has its own opcodes to
+resync a server (OP_RESET, OP_INIT); whether HDB-DOS sends one when it starts is for the board
+to show. A reset in the middle of a request leaves the server waiting for the rest of it, so
+the next command's first bytes may complete it: expect one failed command after such a
+reset (HDB-DOS retries). What the CoCo writes after the reset is kept and sent after the drain. A deliberate close
+(WiFi lost, `dwShutdown` for a restart) sends a FIN and waits up to 200 ms for the server's.
+
+**Latency.** Core 1 runs a frame of CoCo time in a burst (about 9.4 ms of the 16.7 ms period at
+0.89 MHz, above) and then sleeps. The CoCo sees a reply only while it runs, so a request and
+its reply that do not fit in what is left of the burst wait for the next frame: a round trip
+is about one frame at worst, a few ms (the LAN and the 1 ms poll) at best. HDB-DOS reads a
+sector in two exchanges (`OP_READEX` + 256 bytes, then the checksum + 1 byte), so expect one to
+two frames a sector: about **7.5 to 15 KB/s** (expected, not yet measured on the board).
+`dw: ... maxReplyMs=` is the longest time from server bytes into the ring to the CoCo having
+read them all (TTGO's `dw_client_max_reply_ms`); more than one frame means a stall on the
+emulator's side, not the network's.
+
+Serial: `ROMs loaded: coco3.rom, cartridge hdbdw3bc3.rom, Becker port on`, the presence of both
+HDB-DOS files, then `dw: Waiting for WiFi`, `dw: Connecting host:port`, `dw: Connected
+host:port`, `dw: Failed (errno), retry in N s`, each with a counters line (`to server`, `from
+server`, `coco read/wrote`, `txDropped`, `underruns`, `connects`, `maxReplyMs`, `slow` for
+replies over 400 ms, `resets` and `discarded` for CoCo resets on the connection and the
+old-reply bytes thrown away); with VGA_STATS the counters line comes every second, with the task's
+`stackFree`.
+
+| Build (Task 44) | `.iram0.text` | IRAM free | `.dram0.data` | `.dram0.bss` | static DRAM left |
+|---|---|---|---|---|---|
+| plain | 127691 | 2352 | 26772 | 55608 | 42192 |
+| VGA_STATS | 128231 | 1812 | 26884 | 57752 | 39936 |
+
+IRAM +144: `readScs`/`writeScs` +43 and +33 (the enabled check and the call) and `strstr`
+(lwIP's DNS; str* stay in IRAM). `atoi`, linked by lwIP sockets' `netif_find`, is moved to
+flash by extra_script_iram.py (fix round: nothing in IRAM calls it). Static DRAM about
+-4.1 KB in both layouts: the rings (2.5 KB) and lwIP's socket and DNS state; the client's two
+512-byte socket buffers come from the heap only when DriveWire is on.
+
+## IRAM for WiFi (Task 41)
+
+Linking WiFi (`esp_wifi_init`/`esp_wifi_start`) adds about 16.1 KB to `.iram0.text`, almost
+all of it prebuilt (libphy, coexist, rtc, freertos, pp). At e7a2603 IRAM had 2448 bytes free,
+so `extra_script_iram.py` moves code that never runs from an interrupt or with the flash
+cache off to flash, without patching FabGL or the framework:
+
+- FabGL's `BitmappedDisplayController` drawing code, its `Rect` helpers and `SoundGenerator`
+  (about 7.3 KB): their `.iram1.*` sections are renamed to `.text.*` after compiling and before
+  archiving. Nothing here draws through that class or starts that generator.
+- libc time, stdio, `strtol`/`strtoul`/`sccl` and `getenv_r` objects (about 8.7 KB, code and
+  rodata): a filtered copy of the framework's `sections.ld` in the build dir, found first by
+  `-T sections.ld`. `mem*`, `str*`, ctype, `itoa` and `utoa` stay in IRAM (the VGA interrupt,
+  core 1, `abort()` and `__assert_func` use them).
+
+IRAM free is `0x400A0000 - _iram_end`. Static DRAM left is the top of `dram0_0_seg`
+(0x3FFDC200) minus `_heap_start`.
+
+| Build | `.iram0.text` | IRAM free | `.dram0.data` | `.dram0.bss` | static DRAM left |
+|---|---|---|---|---|---|
+| plain, before | 127595 | 2448 | 19532 | 37880 | 67160 |
+| plain, after | 111031 | 19012 | 19360 | 37880 | 67336 |
+| VGA_STATS, before | 128111 | 1932 | 19644 | 40024 | 64904 |
+| VGA_STATS, after | 111547 | 18496 | 19472 | 40024 | 65080 |
+| WiFi probe, plain | 127271 | **2772** | 26196 | 51512 | 46864 |
+| WiFi probe, VGA_STATS | 127787 | **2256** | 26308 | 53656 | 44608 |
+
+The WiFi probe is a scratch build, not in the tree. It adds this to sysTask after "input up":
+`esp_netif_init(); esp_event_loop_create_default(); esp_netif_create_default_wifi_sta();
+wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT(); cfg.wifi_task_core_id = 0;
+esp_wifi_init(&cfg); esp_wifi_set_mode(WIFI_MODE_STA); esp_wifi_start();`
+(with `esp_wifi.h`, `esp_netif.h` and `esp_event.h`).
+Both link. A scan of the final images finds no direct call and no literal from IRAM code into
+the moved code. The one IRAM reference is `esp_reent_init` storing the address of `_cleanup_r`,
+which is not a call.
 
 ## Host throughput (Task 11)
 

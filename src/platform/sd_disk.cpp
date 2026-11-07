@@ -524,6 +524,52 @@ void diskFlushAll()
     xSemaphoreGive(s_callers);
 }
 
+namespace {
+
+// s_callers held: no mount, unmount or flush is under way. diskTask may be serving a sector
+// meanwhile; size and dirty are then a moment stale at worst.
+bool info(const char* full, const SdDiskBackend& b, char* path, size_t pathLen, uint32_t* bytes, bool* readOnly,
+          bool* dirty)
+{
+    if (!full[0] || !b.isOpen()) return false;
+    const size_t root = strlen(kSdMountPath);
+    snprintf(path, pathLen, "%s", strncmp(full, kSdMountPath, root) == 0 ? full + root : full);
+    *bytes = b.size();
+    *readOnly = b.readOnly();
+    *dirty = b.dirty();
+    return true;
+}
+
+} // namespace
+
+namespace {
+
+bool takeCallers(uint32_t waitMs)
+{
+    const TickType_t t = waitMs == kDiskWaitForever ? portMAX_DELAY : pdMS_TO_TICKS(waitMs);
+    return xSemaphoreTake(s_callers, t) == pdTRUE;
+}
+
+} // namespace
+
+DiskQuery diskInfo(int drive, char* path, size_t pathLen, uint32_t* bytes, bool* readOnly, bool* dirty, uint32_t waitMs)
+{
+    if (drive < 0 || drive >= kDrives) return DiskQuery::Empty;
+    if (!takeCallers(waitMs)) return DiskQuery::Busy;
+    const bool on = info(s_paths[drive], s_backends[drive], path, pathLen, bytes, readOnly, dirty);
+    xSemaphoreGive(s_callers);
+    return on ? DiskQuery::Mounted : DiskQuery::Empty;
+}
+
+DiskQuery vhdInfo(int unit, char* path, size_t pathLen, uint32_t* bytes, bool* readOnly, bool* dirty, uint32_t waitMs)
+{
+    if (unit < 0 || unit >= kVhdUnits) return DiskQuery::Empty;
+    if (!takeCallers(waitMs)) return DiskQuery::Busy;
+    const bool on = info(s_vhdPaths[unit], s_vhdBackends[unit], path, pathLen, bytes, readOnly, dirty);
+    xSemaphoreGive(s_callers);
+    return on ? DiskQuery::Mounted : DiskQuery::Empty;
+}
+
 #ifdef VGA_STATS
 static void printRange(const char* name, Range& r)
 {

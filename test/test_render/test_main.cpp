@@ -15,7 +15,9 @@ using namespace emu;
 
 static uint8_t g_blocks[256][0x2000];   // 2 MB: every block the 2M mode has
 alignas(4) static uint8_t g_out[640];
+static RenderScratch g_scratch;
 static Memory  g_mem;
+static RomBuffers g_romBuf;
 static Gime    g_gime(g_mem);
 
 static const uint32_t kText = 0x10000;  // physical address of test text
@@ -34,7 +36,7 @@ static LineState baseLine()
     return ls;
 }
 
-static void render(const LineState& ls) { renderLine(ls, g_mem, g_out, rgbPaletteLut()); }
+static void render(const LineState& ls) { renderLine(ls, g_mem, g_out, rgbPaletteLut(), g_scratch); }
 
 // `cell` output pixels per font pixel, starting at x.
 static void assertGlyphByte(int x, uint8_t bits, uint8_t fg, uint8_t bg, int cell)
@@ -54,6 +56,7 @@ static uint8_t hiresRow(uint8_t c, int row) { return row < 11 ? font_gime[c * 12
 
 void setUp()
 {
+    g_mem.attachRomBuffers(&g_romBuf);
     g_mem.setBlockCount(64);
     for (int i = 0; i < 256; i++) g_mem.attachBlock(i, g_blocks[i]);
     memset(g_blocks, 0x20, sizeof g_blocks);
@@ -321,6 +324,61 @@ void test_line_across_blocks()
     assertRun(15 * 4 + 2, 16 * 4, 0x12);
     assertRun(16 * 4, 16 * 4 + 2, 0x13);
     assertRun(16 * 4 + 2, 17 * 4, 0x14);
+}
+
+// Two callers, each with its own scratch (the VGA interrupt and a screenshot task):
+// one's render must not disturb what the other has cached, the cross-block copy or
+// the artifact colours.
+static LineState pmodeLine(uint8_t vdgMode);
+
+void test_two_scratches_interleaved()
+{
+    static RenderScratch a, b;
+    memset(&a, 0, sizeof a);
+    memset(&b, 0, sizeof b);
+    alignas(4) static uint8_t ref[640], got[640];
+    const uint8_t* lut = rgbPaletteLut();
+
+    // Two different lines, each across a block end.
+    for (uint32_t i = 0; i < 0x200; i++) {
+        g_blocks[(kText >> 13)][0x2000 - 0x100 + i % 0x100] = pattern(i);
+        g_blocks[(kText >> 13) + 1][i] = pattern(i + 77);
+        g_blocks[(kText >> 13) + 2][0x2000 - 0x100 + i % 0x100] = pattern(i + 31);
+        g_blocks[(kText >> 13) + 3][i] = pattern(i + 5);
+    }
+    LineState one = baseLine();
+    one.ff98 = 0x80;
+    one.ff99 = 0x1E;            // 160 bytes, 4 bits per pixel
+    one.addr = kText + 0x2000 - 40;
+    LineState two = one;
+    two.addr = kText + 0x6000 - 100;
+    renderLine(one, g_mem, ref, lut, a);
+    uint8_t copyA[RenderScratch::kLineWindow];
+    memcpy(copyA, a.lineCopy, sizeof copyA);
+    renderLine(two, g_mem, got, lut, b);
+    TEST_ASSERT_EQUAL_MEMORY(copyA, a.lineCopy, sizeof copyA);     // b's copy went to b
+    renderLine(one, g_mem, got, lut, b);
+    TEST_ASSERT_EQUAL_MEMORY(ref, got, sizeof ref);
+    renderLine(one, g_mem, got, lut, a);
+    TEST_ASSERT_EQUAL_MEMORY(ref, got, sizeof ref);
+
+    // PMODE 4 artifacting with other colours on each scratch, interleaved.
+    setArtifactMode(1);
+    memset(&g_blocks[kText >> 13][0], 0xAA, 32);
+    LineState p1 = pmodeLine(0xF0);
+    p1.addr = kText;
+    LineState p2 = p1;
+    p2.palette[9] = 0x12;
+    renderLine(p1, g_mem, ref, lut, a);
+    uint8_t colorsA[16];
+    memcpy(colorsA, a.artifactColors, sizeof colorsA);
+    renderLine(p2, g_mem, got, lut, b);
+    TEST_ASSERT_EQUAL_MEMORY(colorsA, a.artifactColors, sizeof colorsA);
+    TEST_ASSERT(memcmp(ref, got, sizeof ref) != 0);
+    renderLine(p1, g_mem, got, lut, a);
+    TEST_ASSERT_EQUAL_MEMORY(ref, got, sizeof ref);
+    renderLine(p1, g_mem, got, lut, b);
+    TEST_ASSERT_EQUAL_MEMORY(ref, got, sizeof ref);
 }
 
 void test_line_ending_on_block_edge_stays_in_block()
@@ -687,11 +745,11 @@ void test_artifact_mixes_in_the_monitors_colors()
     setArtifactMode(1);
 
     buildLut(MonitorType::RGB, lut, deviceColor);
-    renderLine(ls, g_mem, g_out, lut);
+    renderLine(ls, g_mem, g_out, lut, g_scratch);
     assertRun(64 + 8, 576 - 8, dev(0, 2, 0));           // half of 0x00FF00
 
     buildLut(MonitorType::Composite, lut, deviceColor);
-    renderLine(ls, g_mem, g_out, lut);
+    renderLine(ls, g_mem, g_out, lut, g_scratch);
     assertRun(64 + 8, 576 - 8, dev(0, 1, 0));           // colour 9 takes all of R, half of G: (0x28, 0x48, 0)
 }
 
@@ -858,6 +916,7 @@ void test_publish_swaps_front_and_back()
 static uint8_t g_rom[0x8000];
 static uint8_t g_cart[0x2000];
 static Coco3   g_m;
+static RomBuffers g_romBuf2;
 
 void test_line_state_recorded_per_line()
 {
@@ -881,6 +940,7 @@ void test_line_state_recorded_per_line()
     };
     memcpy(g_rom, prog, sizeof prog);
     g_rom[0x7FFE] = 0x80; g_rom[0x7FFF] = 0x00;
+    g_m.attachRomBuffers(&g_romBuf2);
     g_m.loadRoms(g_rom, g_cart);
     g_m.reset(true);
     const uint8_t before = g_m.video.front.load();
@@ -910,6 +970,7 @@ void test_boot_renders_text()
     TEST_ASSERT_TRUE(readRom(std::string(dir) + "/coco3.rom", coco3, sizeof coco3));
     TEST_ASSERT_TRUE(readRom(std::string(dir) + "/disk11.rom", disk, sizeof disk));
     for (int i = 0; i < 64; i++) g_m.attachRam(i, g_blocks[i]);
+    g_m.attachRomBuffers(&g_romBuf2);
     g_m.loadRoms(coco3, disk);
     g_m.reset(true);
     for (int f = 0; f < 120; f++) g_m.runFrame();
@@ -927,7 +988,7 @@ void test_boot_renders_text()
     TEST_ASSERT_FALSE(text.border);
     TEST_ASSERT_EQUAL_HEX32(0x70400 + okRow * 32, text.addr);
     TEST_ASSERT_EQUAL_UINT8(3, text.rowInChar);
-    renderLine(text, g_m.mem, g_out, rgbPaletteLut());
+    renderLine(text, g_m.mem, g_out, rgbPaletteLut(), g_scratch);
     TEST_ASSERT_EQUAL_HEX8(0x00, g_out[0]);         // border
     bool black = false, green = false;
     for (int x = 64; x < 576; x++) {
@@ -939,7 +1000,7 @@ void test_boot_renders_text()
 
     // Bottom row: spaces only, solid green.
     const LineState& blank = f[25 + 15 * 12 + 3];
-    renderLine(blank, g_m.mem, g_out, rgbPaletteLut());
+    renderLine(blank, g_m.mem, g_out, rgbPaletteLut(), g_scratch);
     for (int x = 64; x < 576; x++) TEST_ASSERT_EQUAL_HEX8(0x12, g_out[x]);
 }
 
@@ -1073,6 +1134,7 @@ int main()
     RUN_TEST(test_vdg_t1_gm0_lowercase_gm1_inverts);
     RUN_TEST(test_vdg_semigraphics4);
     RUN_TEST(test_line_across_blocks);
+    RUN_TEST(test_two_scratches_interleaved);
     RUN_TEST(test_line_ending_on_block_edge_stays_in_block);
     RUN_TEST(test_hscroll_across_blocks);
     RUN_TEST(test_gfx_320x16color);

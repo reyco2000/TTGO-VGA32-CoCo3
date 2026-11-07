@@ -10,6 +10,7 @@
 #include <vector>
 #include <algorithm>
 #include "emu/clear_pacer.h"
+#include "emu/trace_ring.h"
 #include "emu/coco3.h"
 #include "emu/jvc.h"
 #include "emu/wd1793.h"
@@ -20,6 +21,7 @@ static uint8_t g_blocks[256][0x2000];   // 2 MB: every block the 2M mode has
 static uint8_t g_rom[0x8000];
 static uint8_t g_cart[0x2000];
 static Coco3   g_m;
+static RomBuffers g_romBuf;
 
 static void put(uint16_t off, std::initializer_list<uint8_t> bytes)
 {
@@ -42,6 +44,7 @@ static void bootTiny()
 
 void setUp()
 {
+    g_m.attachRomBuffers(&g_romBuf);
     for (int i = 0; i < 256; i++) g_m.attachRam(i, g_blocks[i]);
     g_m.setRamBlocks(64);
     g_m.setCpuModel(CpuModel::MC6809);
@@ -50,6 +53,9 @@ void setUp()
     put(0x0000, {0x20, 0xFE});                  // BRA *
     put(0x7FFE, {0x80, 0x00});
     g_m.fdc = nullptr;
+    g_m.setBeckerEnabled(false);
+    g_m.becker.setLinkUp(false);
+    g_m.becker.clearReset();
     g_m.keys.clear();
     g_m.joy.buttons = 0;
     for (int i = 0; i < 4; i++) g_m.joy.axis[i] = 0;
@@ -596,6 +602,189 @@ void test_scs_decode()
         TEST_ASSERT_EQUAL_HEX8(0, g_m.read(a));
     }
     TEST_ASSERT_EQUAL_HEX8(0x12, r.wd.read(1));
+}
+
+// MAME coco.cpp ff40_read/ff40_write: with the Becker port on, $FF41/$FF42 are its own
+// (before the cartridge), the rest of $FF40-$FF5F is the FDC's as before; FF90 bit 2 gates
+// all of it (coco3_m.cpp). Off, $FF41/$FF42 are the DSKREG mirror they were.
+void test_becker_decode_on_and_off()
+{
+    FdcRig r;
+    g_m.write(0xFF90, 0x04);
+    // Off: the latch mirror.
+    g_m.write(0xFF41, 0x09);
+    TEST_ASSERT_EQUAL_HEX8(0x09, r.wd.latch());
+    g_m.write(0xFF42, 0x0A);
+    TEST_ASSERT_EQUAL_HEX8(0x0A, r.wd.latch());
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF41));
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF42));
+
+    g_m.setBeckerEnabled(true);
+    // On, no server: nothing waiting (not MAME's $5A), the write kept for the server, and the
+    // latch no longer sees those two.
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF41));
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF42));
+    g_m.write(0xFF41, 0x01);
+    g_m.write(0xFF42, 0x02);
+    TEST_ASSERT_EQUAL_HEX8(0x0A, r.wd.latch());
+    TEST_ASSERT_TRUE(g_m.becker.txPending());
+
+    g_m.becker.setLinkUp(true);
+    uint8_t queued;
+    TEST_ASSERT_EQUAL_UINT(1, g_m.becker.txPop(&queued, 1));
+    TEST_ASSERT_EQUAL_HEX8(0x02, queued);
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF41));
+    const uint8_t reply[] = {0xC3, 0x00, 0x7F};
+    TEST_ASSERT_EQUAL_UINT(3, g_m.becker.rxPush(reply, 3));
+    TEST_ASSERT_EQUAL_HEX8(0x02, g_m.read(0xFF41));
+    TEST_ASSERT_EQUAL_HEX8(0xC3, g_m.read(0xFF42));
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF42));
+    TEST_ASSERT_EQUAL_HEX8(0x02, g_m.read(0xFF41));
+    TEST_ASSERT_EQUAL_HEX8(0x7F, g_m.read(0xFF42));
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF41));
+    g_m.write(0xFF42, 0xD2);
+    g_m.write(0xFF41, 0x55);                    // the status register takes no writes
+    uint8_t got[4];
+    TEST_ASSERT_EQUAL_UINT(1, g_m.becker.txPop(got, sizeof got));
+    TEST_ASSERT_EQUAL_HEX8(0xD2, got[0]);
+    TEST_ASSERT_EQUAL_HEX8(0x0A, r.wd.latch());
+
+    // $FF40 and $FF43 still the latch, $FF48-$FF4B still the chip.
+    g_m.write(0xFF40, 0x08);
+    TEST_ASSERT_EQUAL_HEX8(0x08, r.wd.latch());
+    g_m.write(0xFF43, 0x0B);
+    TEST_ASSERT_EQUAL_HEX8(0x0B, r.wd.latch());
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF40));
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF43));
+    g_m.write(0xFF4B, 0x34);
+    TEST_ASSERT_EQUAL_HEX8(0x34, g_m.read(0xFF4B));
+    // No mirrors: $FF61/$FF62 and $FF51/$FF52 are not the port.
+    g_m.becker.rxPush(reply, 1);
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF51));
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF52));
+    TEST_ASSERT_EQUAL_HEX8(0x02, g_m.read(0xFF41));
+
+    // FF90 bit 2 off: nothing at all, the byte stays.
+    g_m.write(0xFF90, 0x00);
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF41));
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF42));
+    g_m.write(0xFF42, 0x99);
+    TEST_ASSERT_FALSE(g_m.becker.txPending());
+    g_m.write(0xFF90, 0x04);
+    TEST_ASSERT_EQUAL_HEX8(0xC3, g_m.read(0xFF42));
+}
+
+// The port needs no cartridge: an empty slot (fdc null) still has it.
+void test_becker_without_a_disk_controller()
+{
+    g_m.setBeckerEnabled(true);
+    g_m.becker.setLinkUp(true);
+    g_m.write(0xFF90, 0x04);
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF41));
+    g_m.write(0xFF42, 0x41);
+    TEST_ASSERT_TRUE(g_m.becker.txPending());
+    TEST_ASSERT_EQUAL_HEX8(0, g_m.read(0xFF48));
+}
+
+// A CoCo reset drops what the CoCo had not read and asks core 0 to start a new session.
+void test_becker_reset_drops_a_half_done_exchange()
+{
+    g_m.setBeckerEnabled(true);
+    g_m.becker.setLinkUp(true);
+    g_m.becker.clearReset();
+    g_m.write(0xFF90, 0x04);
+    const uint8_t reply[] = {1, 2, 3};
+    g_m.becker.rxPush(reply, 3);
+    TEST_ASSERT_EQUAL_HEX8(1, g_m.read(0xFF42));
+    g_m.reset(false);
+    TEST_ASSERT_TRUE(g_m.becker.resetRequested());
+    g_m.write(0xFF90, 0x04);
+    TEST_ASSERT_EQUAL_UINT(0, g_m.becker.rxPending());
+    // Nothing waiting until core 0 has acted on it.
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF41));
+    g_m.becker.clearReset();
+    TEST_ASSERT_EQUAL_HEX8(0x00, g_m.read(0xFF41));
+    g_m.reset(true);
+    TEST_ASSERT_TRUE(g_m.becker.resetRequested());
+    // Off, a reset leaves the port alone.
+    g_m.becker.clearReset();
+    g_m.setBeckerEnabled(false);
+    g_m.reset(false);
+    TEST_ASSERT_FALSE(g_m.becker.resetRequested());
+}
+
+// Task 45e: the Becker trace's stamp is (frame << 16) | scanline, set as each line starts.
+void test_becker_trace_stamp_is_frame_and_line()
+{
+    put(0x0000, {
+        0x86, 0x04, 0xB7, 0xFF, 0x90,   // LDA #4, STA $FF90
+        0xB6, 0xFF, 0x42,               // loop: LDA $FF42 (nothing waiting)
+        0x20, 0xFB,                     // BRA loop
+    });
+    g_m.setBeckerEnabled(true);
+    g_m.becker.setLinkUp(true);
+    bootTiny();
+    g_m.becker.clearReset();
+    g_m.runFrame();
+    static BeckerEvent buf[4096];
+    TraceRing<BeckerEvent> ring;
+    ring.attach(buf, 4096);
+    g_m.becker.setTrace(&ring, g_m.traceStamp());
+    const uint32_t frame = uint32_t(g_m.frameCount);
+    g_m.runFrame();
+    g_m.becker.setTrace(nullptr, nullptr);
+    static BeckerEvent out[4096];
+    uint32_t lost;
+    const size_t n = ring.copy(out, 4096, &lost);
+    TEST_ASSERT_EQUAL_UINT(0, lost);
+    TEST_ASSERT_TRUE(n > 1000);
+    TEST_ASSERT_EQUAL_HEX32(frame << 16, out[0].stamp);
+    TEST_ASSERT_EQUAL_HEX32((frame << 16) | uint32_t(kLinesPerFrame - 1), out[n - 1].stamp);
+    for (size_t i = 0; i < n; i++) {
+        TEST_ASSERT_EQUAL(int(BeckerEv::ReadEmpty), int(out[i].kind));
+        if (i) TEST_ASSERT_TRUE(out[i].stamp - out[i - 1].stamp <= 1);
+    }
+    // Between frames: the last line's stamp stays.
+    TEST_ASSERT_EQUAL_HEX32((frame << 16) | uint32_t(kLinesPerFrame - 1), *g_m.traceStamp());
+}
+
+// A CoCo program in the HDB-DOS DWRead/DWWrite style: send three bytes, wait on the status
+// for each byte of the reply.
+void test_becker_from_a_6809_program()
+{
+    put(0x0000, {
+        0x86, 0x04, 0xB7, 0xFF, 0x90,   // LDA #4, STA $FF90 (SCS on; also the ROM map)
+        0x8E, 0x01, 0x00,               // LDX #$0100
+        0x86, 0xD2, 0xB7, 0xFF, 0x42,   // LDA #$D2, STA $FF42
+        0x86, 0x00, 0xB7, 0xFF, 0x42,   // LDA #0, STA $FF42
+        0x86, 0x05, 0xB7, 0xFF, 0x42,   // LDA #5, STA $FF42
+        0xC6, 0x02,                     // LDB #2
+        0xB6, 0xFF, 0x41,               // loop: LDA $FF41
+        0x85, 0x02,                     // BITA #2
+        0x27, 0xF9,                     // BEQ loop
+        0xB6, 0xFF, 0x42,               // LDA $FF42
+        0xA7, 0x80,                     // STA ,X+
+        0x5A,                           // DECB
+        0x26, 0xF1,                     // BNE loop
+        0x20, 0xFE,                     // BRA *
+    });
+    g_m.setBeckerEnabled(true);
+    g_m.becker.setLinkUp(true);
+    bootTiny();
+    g_m.becker.clearReset();        // core 0's part of the reset (dw_client)
+    const uint32_t underruns = g_m.becker.underruns();     // the machine outlives each test
+    g_m.runFrame();
+    uint8_t got[8];
+    TEST_ASSERT_EQUAL_UINT(3, g_m.becker.txPop(got, sizeof got));
+    TEST_ASSERT_EQUAL_HEX8(0xD2, got[0]);
+    TEST_ASSERT_EQUAL_HEX8(0x00, got[1]);
+    TEST_ASSERT_EQUAL_HEX8(0x05, got[2]);
+    const uint8_t reply[] = {0xAB, 0xCD};
+    g_m.becker.rxPush(reply, 2);
+    g_m.runFrame();
+    TEST_ASSERT_EQUAL_HEX8(0xAB, g_m.read(0x0100));
+    TEST_ASSERT_EQUAL_HEX8(0xCD, g_m.read(0x0101));
+    TEST_ASSERT_EQUAL_UINT(underruns, g_m.becker.underruns());
 }
 
 // What disk11.rom $D83x does: command, wait for DRQ, then HALT and NMI do the rest.
@@ -1284,6 +1473,44 @@ static int pacedFrames(uint32_t blocks)
 void test_pacer_clears_512k_in_about_a_sixth_of_a_second() { TEST_ASSERT_INT_WITHIN(2, 10, pacedFrames(64)); }
 void test_pacer_clears_2m_in_about_two_thirds_of_a_second() { TEST_ASSERT_INT_WITHIN(4, 38, pacedFrames(256)); }
 
+// The pause loop's clear (main.cpp, Task 45 I1): no frames, each tick the pacer gets 4 ms
+// (kPauseClearUs) and then the task yields to the next 1 ms tick. Returns the wall time in us.
+// The debug API's hard reset waits up to 2 s for it.
+static int64_t pausedClearUs(uint32_t blocks)
+{
+    spreadReset(blocks);
+    ClearPacer pacer;
+    PacerClock c;
+    c.seen = g_m.clearRemaining();
+    auto now = [&c] { return c(); };
+    int ticks = 0;
+    while (g_m.clearRemaining() && ticks < 10000) {
+        const int64_t t = pacer.run(g_m, c.t + 4000, now);
+        c.t = std::max(c.t, t);
+        c.t = (c.t / 1000 + 1) * 1000;                  // vTaskDelay(1): to the next tick
+        ticks++;
+    }
+    TEST_ASSERT_EQUAL_UINT32(0, g_m.clearRemaining());
+    TEST_ASSERT_EQUAL(size_t(blocks) * 0x2000, countByte(blocks, 0x00));
+    // Each chunk still small and gapped, as when running.
+    for (size_t i = 1; i < c.chunks.size(); i++) {
+        TEST_ASSERT_TRUE(c.chunks[i].bytes <= ClearPacer::kChunkBytes);
+        TEST_ASSERT_TRUE(c.chunks[i].start - c.chunks[i - 1].end >= ClearPacer::kGapUs);
+    }
+    g_m.runFrame();                                     // the resume: the CPU runs only now
+    TEST_ASSERT_EQUAL_HEX8(1, g_blocks[0x38][0x400]);
+    return c.t;
+}
+
+void test_paused_clear_of_2m_ends_well_inside_the_api_wait()
+{
+    const int64_t us = pausedClearUs(256);
+    TEST_ASSERT_TRUE(us > 400000);                      // paced, not one burst
+    TEST_ASSERT_TRUE(us < 1200000);                     // requestReset waits 2 s
+}
+
+void test_paused_clear_of_512k() { TEST_ASSERT_TRUE(pausedClearUs(64) < 300000); }
+
 // The CPU through FF90/FFA1: 0x41 is 0x01 at 512K, its own block at 2 MB.
 void test_cpu_high_mmu_bits_by_ram_size()
 {
@@ -1479,6 +1706,11 @@ int main(int, char**)
     RUN_TEST(test_boot_to_ok);
     RUN_TEST(test_boot_type_print);
     RUN_TEST(test_scs_decode);
+    RUN_TEST(test_becker_decode_on_and_off);
+    RUN_TEST(test_becker_without_a_disk_controller);
+    RUN_TEST(test_becker_reset_drops_a_half_done_exchange);
+    RUN_TEST(test_becker_trace_stamp_is_frame_and_line);
+    RUN_TEST(test_becker_from_a_6809_program);
     RUN_TEST(test_fdc_read_loop_last_byte_stored_nmi_ends_it);
     RUN_TEST(test_fdc_cpu_held_while_port_pending);
     RUN_TEST(test_fdc_nmi_edge_only_once);
@@ -1497,6 +1729,8 @@ int main(int, char**)
     RUN_TEST(test_pacer_makes_progress_past_the_deadline_and_keeps_the_gap);
     RUN_TEST(test_pacer_clears_512k_in_about_a_sixth_of_a_second);
     RUN_TEST(test_pacer_clears_2m_in_about_two_thirds_of_a_second);
+    RUN_TEST(test_paused_clear_of_2m_ends_well_inside_the_api_wait);
+    RUN_TEST(test_paused_clear_of_512k);
     RUN_TEST(test_cpu_high_mmu_bits_by_ram_size);
     RUN_TEST(test_2m_constant_page_is_block_0x3f);
     RUN_TEST(test_2m_frame_records_the_ff9b_bank);

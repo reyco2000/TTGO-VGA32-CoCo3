@@ -1,7 +1,8 @@
 // license:BSD-3-Clause
 // copyright-holders:reyco
 // The part of the F3 menu that knows nothing of the board, so the native tests can run it:
-// listing a folder, what each key does, what the screen says. menu.cpp does the rest.
+// listing a folder, what each key does, what the screen shows and how it is painted
+// (menu_draw.h, the supervisor of TTGO-VGA32-COCO). menu.cpp does the rest.
 #pragma once
 #include <dirent.h>
 #include <strings.h>
@@ -12,10 +13,14 @@
 #include <cstdio>
 #include <cctype>
 #include <cstring>
+#include "platform/input_logic.h"
+#include "platform/menu_draw.h"
+#include "platform/version.h"
+#include "platform/wifi_logic.h"
 
-constexpr int kMenuCols = 40, kMenuRows = 20;   // the overlay's, checked in menu.cpp
+constexpr int kMenuCols = 40;                   // status line and folder line, in characters
 constexpr int kMenuNameCols = 36;
-constexpr int kMenuListRows = kMenuRows - 4;    // title and folder, then these, then a note and the help
+constexpr int kMenuListRows = menudraw::FB_ROWS;    // the file list's page
 // The most names in one folder's list, folders and disks together. Past this, or past the
 // block menu.cpp gave it, the list stops and the screen says so. See docs/perf.md.
 constexpr size_t kMenuMaxDisks = 256;
@@ -205,27 +210,73 @@ bool menuBlankName(Exists exists, char name[16])
     return false;
 }
 
-enum class MenuKey : uint8_t { None, Up, Down, PageUp, PageDown, Home, End, Left, Right, Enter, Esc, F3, F11, F12, CtrlF12 };
-
-// In the order on the screen.
-// Eject is one row for all four drives, <- -> choosing which: the two hard disk rows fit
-// in the overlay's 20 that way.
-enum class MenuItem : uint8_t { Drive0, Drive1, Hard0, Hard1, Eject, NewBlank, Joystick, Keyboard, Monitor, Artifact,
-                                Memory, Cpu, SoftReset, HardReset, Perf, Count };
+enum class MenuKey : uint8_t { None, Up, Down, PageUp, PageDown, Home, End, Left, Right, Enter, Esc, F3, F11, F12, CtrlF12,
+                           Del, KeyT, KeyC,     // for the Key Mapper
+                           KeyR };              // Rescan, on the WiFi network list
 
 // What a key leaves for the caller to do. settings() already shows the new state.
-// Memory and Cpu, from Enter on either row: give the machine settings().ram2M's size and
-// settings().cpu6309's CPU, both, with one hard reset. Enter on a row with a change applies
-// the other row's waiting change too, as the reset would otherwise drop it unseen.
+// Memory and Cpu, from Yes in their picker's confirmation: give the machine
+// settings().ram2M's size and settings().cpu6309's CPU with one hard reset (the other
+// of the two is what the machine already has).
+// The WiFi screen's: WifiScan (free the old list, start a scan; its end goes to
+// wifiScanResult or wifiScanFailed), WifiScanCancel, WifiCloseNets (free the list: back on
+// the actions), WifiConnectNew (free the list, takePick, save and connect), WifiConnectSaved
+// (network.cfg's), WifiDisconnect, WifiForget (Yes in its popup) and DebugToggle (the Debug
+// Server row in Setup > Network: Enter, Left or Right).
+// The DriveWire screen's: DwToggle (the DriveWire row) and DwSave (a host or port entered):
+// save dwPending() to network.cfg, then dwSaveResult; DwRestart (Yes in Restart now's popup).
 enum class MenuAct : uint8_t { None, Close, ListDisks, ReadFolder, CloseList, Mount, Eject, NewBlank, Joystick, Keyboard, Monitor,
-                               Artifact, Memory, Cpu, Perf, SoftReset, HardReset };
+                               Artifact, Memory, Cpu, Perf, SoftReset, HardReset,
+                               Language, KeymapChanged, Network,
+                               WifiScan, WifiScanCancel, WifiCloseNets, WifiConnectNew, WifiConnectSaved,
+                               WifiDisconnect, WifiForget, DebugToggle,
+                               DwToggle, DwSave, DwRestart };
 
 struct MenuSettings {
     bool joyLeft = false, positional = false, composite = false, perfOn = false;
     uint8_t artifact = 0;       // 0 off, 1 A, 2 B: as setArtifactMode
-    bool ram2M = false;         // the Memory row: 2 MB, or 512K
-    bool cpu6309 = false;       // the CPU row: HD6309, or MC6809
+    bool ram2M = false;         // 2 MB, or 512K
+    bool cpu6309 = false;       // HD6309, or MC6809
+    uint8_t lang = 0;           // a KbdLang
+    bool network = false;       // the Network setting saved for the next boot
 };
+
+// The screens, as the supervisor of TTGO-VGA32-COCO has them: a grid of tiles, icon
+// lists in the wide green frame, the file list, About; and popups over a screen.
+// Keyboard and Network (Task 47) are list screens under Setup, as Disks is under Main.
+enum class MenuScreen : uint8_t { Main, Disks, Browser, Machine, Setup, About, KeyMapper, Wifi, DriveWire, Keyboard, Network };
+// The WiFi screen (sv_wifi.cpp): the actions under the status panel, the scan, the network
+// list, and the name and password entry over that list.
+enum class WifiView : uint8_t { Main, Scanning, Nets, Ssid, Password };
+enum class WifiRow : uint8_t { Config, Connect, Disconnect, Forget, Count };
+// The DriveWire screen (Task 46): the WiFi screen's panel, then these rows; a text box over
+// it for the host or the port, or the Restart now confirmation.
+enum class DwRow : uint8_t { Enable, Server, Port, Restart, Count };
+enum class DwEdit : uint8_t { None, Host, Port };
+// A key of the text entry, as the platform resolves it (sv_wifi_on_text_key): Char comes
+// with its ASCII from the keyboard's layout.
+enum class TextKey : uint8_t { Char, Backspace, Enter, Esc };
+// The Key Mapper's three states, and the popups over its list.
+enum class KmState : uint8_t { List, Capture, Test };
+enum class KmPopup : uint8_t { None, Choose, ConfirmMap, ConfirmClear };
+enum class MenuPopup : uint8_t { None, Memory, Cpu, Reset };
+// The main menu's tiles, 3 a row, and each list screen's rows, in screen order.
+enum class MenuTile : uint8_t { Disks, Machine, Setup, Reset, About, Resume, Count };
+enum class DisksRow : uint8_t { Drive0, Drive1, Hard0, Hard1, Eject, NewBlank, Count };
+enum class MachineRow : uint8_t { Memory, Cpu, Monitor, Artifact, Count };
+// Setup's Keyboard and Network rows open those screens, and show a summary of them.
+enum class SetupRow : uint8_t { Joystick, Keyboard, Perf, Network, Count };
+enum class KeyboardRow : uint8_t { Mode, Language, KeyMapper, Count };
+// Network is the setting saved for the next boot. Wifi shows the station's state
+// (wifi_logic.h); Enter opens the WiFi screen. DriveWire shows network.cfg's drivewire= (On,
+// Off, On (no host), On (Network Off)); Enter opens the DriveWire screen. Debug is the Debug
+// Server row (On / Off, saved as debug= in network.cfg).
+enum class NetworkRow : uint8_t { Network, Wifi, DriveWire, Debug, Count };
+// A list longer than the window scrolls (rowsTop_); none is now, but Disks and Machine must fit.
+static_assert(int(SetupRow::Count) <= 16 && int(KeyboardRow::Count) <= 16 && int(NetworkRow::Count) <= 16 &&
+              int(DisksRow::Count) <= 16 && int(MachineRow::Count) <= 16, "dirtyRows_ is 16 bits");
+static_assert(int(DisksRow::Count) <= menudraw::SVW_LIST_ROWS && int(MachineRow::Count) <= menudraw::SVW_LIST_ROWS,
+              "the Disks and Machine lists must fit");
 
 class MenuModel {
 public:
@@ -235,26 +286,66 @@ public:
         if (k == MenuKey::None || (!first && !nav)) return MenuAct::None;
         status_[0] = 0;
         switch (k) {
-        case MenuKey::F3:      return MenuAct::Close;
+        case MenuKey::F3:
+            wipeText();         // a password half typed does not stay in RAM
+            return MenuAct::Close;
         case MenuKey::F12:     return MenuAct::SoftReset;
         case MenuKey::CtrlF12: return MenuAct::HardReset;
         case MenuKey::F11:
             settings_.perfOn = !settings_.perfOn;
+            markRow(MenuScreen::Setup, int(SetupRow::Perf));
             return MenuAct::Perf;
         default:
-            return inList_ ? listKey(k) : mainKey(k);
+            break;
+        }
+        if (screen_ == MenuScreen::KeyMapper) return keymapKey(k);
+        if (screen_ == MenuScreen::Wifi) return wifiKey(k);
+        if (screen_ == MenuScreen::DriveWire) return dwKey(k);
+        if (popup_ != MenuPopup::None) return popupKey(k);
+        switch (screen_) {
+        case MenuScreen::Main:    return mainKey(k);
+        case MenuScreen::Browser: return listKey(k);
+        case MenuScreen::About:
+            if (k == MenuKey::Esc || k == MenuKey::Enter) goScreen(MenuScreen::Main);
+            return MenuAct::None;
+        default:                  return rowsKey(k);
         }
     }
+
+    // On every open: the main menu, on the tile it was left on, painted whole.
+    void reopen()
+    {
+        screen_ = MenuScreen::Main;
+        popup_ = MenuPopup::None;
+        status_[0] = 0;
+        kmState_ = KmState::List;
+        kmPop_ = KmPopup::None;
+        wfView_ = WifiView::Main;
+        wfForget_ = false;
+        dwEdit_ = DwEdit::None;
+        dwConfirm_ = false;
+        wipeText();
+        full_ = true;
+    }
+    // The next render paints the whole screen.
+    void invalidate() { full_ = true; }
 
     // A list loaded into list() first.
     void showList(int drive)
     {
         drive_ = drive;
-        inList_ = true;
+        screen_ = MenuScreen::Browser;
         listCursor_ = listTop_ = 0;
+        full_ = true;
     }
-    void hideList() { inList_ = false; }
-    bool inList() const { return inList_; }
+    // Back to Disks, on the drive's row.
+    void hideList()
+    {
+        if (screen_ != MenuScreen::Browser) return;
+        screen_ = MenuScreen::Disks;
+        full_ = true;
+    }
+    bool inList() const { return screen_ == MenuScreen::Browser; }
 
     // Lists the current folder of the volume mounted at volume, into block, for ListDisks and
     // ReadFolder. One that can't be read gives the nearest above it that can, said on the
@@ -273,12 +364,13 @@ public:
                 break;
             }
             menuParentFolder(folder_, cameFrom_);
-            if (inList_ && !status_[0]) join(status_, "Cannot read ", cameFrom_);
+            if (inList() && !status_[0]) join(status_, "Cannot read ", cameFrom_);
         }
         listCursor_ = listTop_ = 0;
         const int back = cameFrom_[0] ? list_.find(cameFrom_) : -1;
         if (back > 0) moveCursor(back);
         cameFrom_[0] = 0;
+        listDirty_ = true;
     }
     void setFolder(const char* folder) { menuJoinPath(folder, "", "", folder_, sizeof folder_); }
     const char* folder() const { return folder_; }
@@ -294,19 +386,311 @@ public:
     // Of the last ListDisks, Mount, Eject or NewBlank: 0-1 a floppy, kMenuHardDisk0 + n hard disk n.
     int actDrive() const { return drive_; }
     const MenuSettings& settings() const { return settings_; }
-    void setPerfOn(bool on) { settings_.perfOn = on; }
-    // The RAM size the machine has, or will have from the reset already asked for. The
-    // Memory row shows it until stepped; a step that isn't applied with Enter is
-    // forgotten the next time this is called (menu.cpp: on every open).
+    // The keyboard language the input task has, and how many keys the Key Mapper has bound.
+    void setLanguage(uint8_t lang)
+    {
+        settings_.lang = lang < uint8_t(emu::KbdLang::Count) ? lang : 0;
+        markRow(MenuScreen::Keyboard, int(KeyboardRow::Language));
+        markRow(MenuScreen::Setup, int(SetupRow::Keyboard));
+    }
+    void setMappedCount(int n)
+    {
+        mapped_ = n < 0 ? 0 : n;
+        markRow(MenuScreen::Keyboard, int(KeyboardRow::KeyMapper));
+    }
+    // The bindings the Key Mapper shows and changes (inputRemap() on the board), and the
+    // name of a virtual key for the info lines (FabGL's, so the platform gives it).
+    void setRemap(emu::KeyRemap* remap) { remap_ = remap; }
+    void setKeyNamer(const char* (*namer)(uint16_t vk)) { namer_ = namer; }
+
+    // Capture and Test take every key but Esc, Delete and F3 as it is, whatever the menu
+    // would make of it: the platform gives those through key() (MenuKey::Esc, ::Del, ::F3)
+    // and the rest here, once per press (not for a repeat). id is keyIdentity's, vk the
+    // platform's number, bindable what inputBindable says, name the key's short name and
+    // describe what it types on the CoCo (describeKey), both copied.
+    bool wantsRawKey() const { return screen_ == MenuScreen::KeyMapper && kmState_ != KmState::List; }
+    MenuAct rawKey(uint16_t id, uint16_t vk, bool bindable, const char* name, const char* describe)
+    {
+        if (!wantsRawKey()) return MenuAct::None;
+        if (kmState_ == KmState::Capture) {
+            // SHIFT and the host's own keys can't be bound: ignored.
+            if (!bindable || !remap_) return MenuAct::None;
+            kmPendingId_ = id;
+            kmPendingVk_ = vk;
+            snprintf(kmMsg_, sizeof kmMsg_, "Map  %s  to key  %s ?", emu::remapLabel(kmCapture_), name ? name : "");
+            kmState_ = KmState::List;
+            openKmPopup(KmPopup::ConfirmMap, 0);
+            return MenuAct::None;
+        }
+        char desc[24];
+        const int slot = remap_ ? remap_->find(id) : -1;
+        if (slot >= 0) snprintf(desc, sizeof desc, "%s (custom)", emu::remapLabel(slot));
+        else snprintf(desc, sizeof desc, "%s", describe ? describe : "");
+        memcpy(kmTest_[0], kmTest_[1], sizeof kmTest_[0]);
+        snprintf(kmTest_[1], sizeof kmTest_[1], "%s -> %s", name ? name : "", desc);
+        return MenuAct::None;
+    }
+    // Where the user is in the Key Mapper, for the tests.
+    KmState kmState() const { return kmState_; }
+    KmPopup kmPopup() const { return kmPop_; }
+    int kmPopupCursor() const { return kmPopSel_; }
+    const menudraw::KbKey& kmKey() const { return menudraw::kKb.keys[kmSel_]; }
+    int kmSelected() const { return kmSel_; }
+    int kmCapturing() const { return kmCapture_; }
+    // The two lines of the Test screen, the newest second.
+    const char* kmTestLine(int i) const { return kmTest_[i]; }
+
+    // The Network setting: saved, what the card has for the next boot (the row's value), and
+    // running, the memory layout this boot has. The row marks a saved value that differs.
+    void setNetwork(bool saved, bool running)
+    {
+        settings_.network = saved;
+        netRunning_ = running;
+        markNetworkRows();
+    }
+    // After MenuAct::Network: whether the caller saved the new value. If not, the row goes
+    // back to the value still on the card (the one before the toggle) and the status says so.
+    void networkSaveResult(bool ok)
+    {
+        if (ok) return;
+        settings_.network = !settings_.network;
+        markNetworkRows();
+        setStatus("Cannot save network setting");
+    }
+
+    // The WiFi row's value, WifiLink::text's (Off, Connecting, the IP...). It changes on its
+    // own while the menu is open: the caller passes it now and then, and only a new text
+    // marks the row, so the next render repaints that row alone. True if it changed.
+    bool setWifi(const char* text)
+    {
+        if (strncmp(wifi_, text, sizeof wifi_ - 1) == 0) return false;
+        const bool wasIp = wifiIsIp();
+        strncpy(wifi_, text, sizeof wifi_ - 1);
+        wifi_[sizeof wifi_ - 1] = 0;
+        markRow(MenuScreen::Network, int(NetworkRow::Wifi));
+        if (wasIp || wifiIsIp()) markRow(MenuScreen::Setup, int(SetupRow::Network));    // its summary
+        return true;
+    }
+
+    // The Debug Server row's value (debugStatusText: Off, On (...), http://ip). Like setWifi:
+    // only a new text marks the row. True if it changed.
+    bool setDebugText(const char* text)
+    {
+        if (strncmp(debugText_, text, sizeof debugText_ - 1) == 0) return false;
+        strncpy(debugText_, text, sizeof debugText_ - 1);
+        debugText_[sizeof debugText_ - 1] = 0;
+        markRow(MenuScreen::Network, int(NetworkRow::Debug));
+        return true;
+    }
+    int rowsTop() const { return rowsTop_; }       // the list window's first row
+
+    // --- the WiFi screen (sv_wifi.cpp) ---------------------------------------------
+    // Name and password entry: every key but F3 comes through textKey, repeats too (first
+    // false), so a held character types again. Enter and Esc act on a first press only.
+    bool wantsText() const
+    {
+        if (screen_ == MenuScreen::DriveWire) return dwEdit_ != DwEdit::None;
+        return screen_ == MenuScreen::Wifi && netRunning_ && (wfView_ == WifiView::Ssid || wfView_ == WifiView::Password);
+    }
+    MenuAct textKey(TextKey k, uint8_t ascii, bool first)
+    {
+        if (!wantsText()) return MenuAct::None;
+        if (screen_ == MenuScreen::DriveWire) return dwTextKey(k, ascii, first);
+        const bool pass = wfView_ == WifiView::Password;
+        const size_t len = strlen(wfText_);
+        switch (k) {
+        case TextKey::Esc:
+            // Back one step: the password to the typed name, otherwise the list.
+            if (!first) return MenuAct::None;
+            wipeText();
+            if (pass && wfTyped_) {
+                memcpy(wfText_, wfSsid_, sizeof wfSsid_);
+                wfMsg_ = 0;
+                wifiSetView(WifiView::Ssid);
+            } else {
+                wifiSetView(WifiView::Nets);
+            }
+            return MenuAct::None;
+        case TextKey::Enter:
+            if (!first) return MenuAct::None;
+            if (!pass) {
+                if (len == 0) return MenuAct::None;
+                if (!netCfgValueKeeps(wfText_)) return textMsg(kMsgSpaces);
+                memcpy(wfSsid_, wfText_, sizeof wfSsid_);
+                beginText(WifiView::Password);
+                return MenuAct::None;
+            }
+            // A typed-in network may be open (empty password); a secured one needs 8 or more.
+            if ((len == 0 && !wfTyped_) || (len > 0 && len < kWifiPassMin)) return textMsg(kMsgShort);
+            if (!netCfgValueKeeps(wfText_)) return textMsg(kMsgSpaces);
+            wifiSetView(WifiView::Main);
+            return MenuAct::WifiConnectNew;     // the text stays until takePick
+        case TextKey::Backspace:
+            if (len > 0) wfText_[len - 1] = 0;
+            wfFieldDirty_ = true;
+            return MenuAct::None;
+        default:
+            if (ascii >= 0x20 && ascii < 0x7F && len < (pass ? kWifiPassMax : kWifiSsidMax)) {
+                wfText_[len] = char(ascii);
+                wfText_[len + 1] = 0;
+                wfFieldDirty_ = true;
+            }
+            return MenuAct::None;
+        }
+    }
+    // After WifiConnectNew: the network picked and its password ("" for an open one), into
+    // *out; the screen's copy of the password is wiped.
+    void takePick(NetWifi* out)
+    {
+        memset(out, 0, sizeof *out);
+        memcpy(out->ssid, wfSsid_, sizeof out->ssid);
+        memcpy(out->password, wfText_, sizeof out->password);
+        out->ssid[kWifiSsidMax] = out->password[kWifiPassMax] = 0;
+        wipeText();
+    }
+    // The scan asked for by WifiScan is running: the caller polls it.
+    bool wifiScanning() const { return screen_ == MenuScreen::Wifi && wfView_ == WifiView::Scanning; }
+    // Its end: nets (count of them, strongest first, kWifiNetsMax at most) is shown until
+    // the caller takes it back with takeNets. False, and nothing kept, if the screen is no
+    // longer waiting for it.
+    bool wifiScanResult(WifiNet* nets, int count)
+    {
+        if (!wifiScanning()) return false;
+        nets_ = nets;
+        netCount_ = nets ? count : 0;
+        netSel_ = netTop_ = 0;
+        wifiSetView(WifiView::Nets);
+        return true;
+    }
+    // The scan could not start or end: back on the actions, why on the status line.
+    void wifiScanFailed(const char* why)
+    {
+        if (screen_ == MenuScreen::Wifi) wifiSetView(WifiView::Main);
+        setStatus(why);
+    }
+    // The list's block for the caller to free (null if none); the screen forgets it.
+    void* takeNets()
+    {
+        void* p = nets_;
+        nets_ = nullptr;
+        netCount_ = netSel_ = netTop_ = 0;
+        return p;
+    }
+    // The status panel's lines. True if they changed (the panel repaints at the next render).
+    bool setWifiPanel(const WifiPanel& p)
+    {
+        if (panel_ == p) return false;
+        panel_ = p;
+        wfPanelDirty_ = true;
+        return true;
+    }
+    // The SSID network.cfg has (networkSavedSsid), for the Connect row's value.
+    void setWifiSaved(const char* ssid)
+    {
+        if (strncmp(wfSaved_, ssid, kWifiSsidMax) == 0) return;
+        snprintf(wfSaved_, sizeof wfSaved_, "%s", ssid);
+        wfRowsDirty_ = true;
+    }
+    // The panel's fourth line ("Not saved: <reason>"), "" for none.
+    void setWifiNote(const char* note)
+    {
+        if (strncmp(wfNote_, note, sizeof wfNote_ - 1) == 0) return;
+        snprintf(wfNote_, sizeof wfNote_, "%s", note);
+        wfPanelDirty_ = true;
+    }
+    // Where the user is, for the tests.
+    WifiView wifiView() const { return wfView_; }
+    int wifiRow() const { return wfRow_; }
+    bool wifiForgetAsked() const { return wfForget_; }
+    int wifiPopupCursor() const { return wfPopSel_; }
+    int netCursor() const { return netSel_; }
+    int netTop() const { return netTop_; }
+    int netCount() const { return netCount_; }
+    const char* wifiText() const { return wfText_; }
+    const char* wifiPickSsid() const { return wfSsid_; }
+
+    // --- the DriveWire screen (Task 46) -----------------------------------------------
+    // What network.cfg holds now (networkDwSaved: drivewire=, a good host or "", the port, the
+    // ROM variant): the Network screen's DriveWire row and this screen's rows show it, and the saves start from it.
+    void setDwSaved(bool on, const NetDw& dw)
+    {
+        dwSavedOn_ = on;
+        dwSaved_ = dw;
+        dwSaved_.host[kDwHostMax] = 0;
+        markRow(MenuScreen::Network, int(NetworkRow::DriveWire));
+        dwRowsDirty_ = dwPanelDirty_ = true;
+    }
+    // What this boot runs (drivewire= as the boot read it, and dwConfig()'s host and port):
+    // the panel says "Restart to apply" while the saved values differ.
+    void setDwRunning(bool on, const NetDw& dw)
+    {
+        dwRunOn_ = on;
+        dwRun_ = dw;
+        dwRun_.host[kDwHostMax] = 0;
+        dwPanelDirty_ = true;
+    }
+    // The panel's link line (dwStatusText) and the bytes to and from the server (dwStats).
+    // True if the text changed (the panel repaints at the next render), as setWifiPanel.
+    bool setDwPanel(const char* link, uint32_t toServer, uint32_t fromServer)
+    {
+        if (strncmp(dwLink_, link, sizeof dwLink_ - 1) == 0 && dwTo_ == toServer && dwFrom_ == fromServer) return false;
+        snprintf(dwLink_, sizeof dwLink_, "%s", link);
+        dwTo_ = toServer;
+        dwFrom_ = fromServer;
+        dwPanelDirty_ = true;
+        return true;
+    }
+    bool dwNeedsRestart() const
+    {
+        if (dwSavedOn_ != dwRunOn_) return true;
+        return dwSavedOn_ && (strcmp(dwSaved_.host, dwRun_.host) != 0 || dwSaved_.port != dwRun_.port);
+    }
+    // After DwToggle or DwSave: what to write (networkConfigSaveDw).
+    void dwPending(bool* on, NetDw* dw) const
+    {
+        *on = dwPendOn_;
+        *dw = dwPend_;
+    }
+    // The save's end. Saved: the screen shows the new values. Not: the old ones stay, and the
+    // status line says so.
+    void dwSaveResult(bool ok)
+    {
+        if (ok) setDwSaved(dwPendOn_, dwPend_);
+        else setStatus("cannot write the card");
+    }
+    // Where the user is, for the tests.
+    int dwRow() const { return dwRow_; }
+    DwEdit dwEditing() const { return dwEdit_; }
+    bool dwConfirming() const { return dwConfirm_; }
+    int dwPopupCursor() const { return dwPopSel_; }
+    bool dwSavedOn() const { return dwSavedOn_; }
+
+    void setPerfOn(bool on)
+    {
+        settings_.perfOn = on;
+        markRow(MenuScreen::Setup, int(SetupRow::Perf));
+    }
+    // The RAM size the machine has, or will have from the reset already asked for: the
+    // Memory picker marks it "(current)", and picking it changes nothing.
     void setRam2M(bool on) { settings_.ram2M = ram2MApplied_ = on; }
-    // The same for the CPU row: the model the machine has, or will have.
+    // The same for the CPU picker: the model the machine has, or will have.
     void setCpu6309(bool on) { settings_.cpu6309 = cpu6309Applied_ = on; }
+    // For About, in bytes: internal heap free and PSRAM free.
+    void setAboutStats(size_t heap, size_t psram)
+    {
+        heapK_ = unsigned(heap / 1024);
+        psramK_ = unsigned(psram / 1024);
+    }
+    // For About: the firmware's build date in __DATE__'s form (firmwareBuildDateRaw() on
+    // the board). Kept as a pointer, so a string that lasts. Null: "??.??.????".
+    void setBuildDate(const char* date) { buildDate_ = date; }
 
     // name null or empty: nothing in the drive. d as actDrive().
     void setDrive(int d, const char* name)
     {
         if (name) menuDisplayName(name, driveName_[d]);
         else driveName_[d][0] = 0;
+        markRow(MenuScreen::Disks, d);
     }
     bool driveEmpty(int d) const { return driveName_[d][0] == 0; }
 
@@ -316,147 +700,348 @@ public:
         status_[kMenuCols] = 0;
     }
 
-    // Each cell written once, with its final value: no blank frame, and no cell left as 0,
-    // which would let the picture through.
-    void render(uint8_t* cells) const
+    // Where the user is, for the tests and the log.
+    MenuScreen screen() const { return screen_; }
+    MenuPopup popup() const { return popup_; }
+    int tile() const { return tile_; }
+    int row() const { return row_; }                 // on the list screens (Disks, Machine, Setup...)
+    int popupCursor() const { return popSel_; }
+    bool confirming() const { return confirming_; }  // a picker's No / Yes step
+    // Top of row i of the list screen on show, centred as render_icon_list does.
+    int rowY(int i) const
     {
-        if (inList_) renderList(cells);
-        else renderMain(cells);
+        using namespace menudraw;
+        return SVW_LIST_Y + (SVW_LIST_ROWS - visibleRows()) / 2 * SVW_ROW_H + (i - topRow()) * SVW_ROW_H;
+    }
+    // What the status line shows: the last message, or on the file list its note.
+    const char* statusText() const
+    {
+        if (status_[0] || screen_ != MenuScreen::Browser) return status_;
+        const int n = list_.size();
+        const bool empty = n == 0 || (n == 1 && list_.kind(0) == FolderList::Kind::Up);
+        return list_.full() ? "List full: not every disk is shown"
+               : empty ? (drive_ >= kMenuHardDisk0 ? "No .vhd files or folders here" : "No .dsk files or folders here")
+                       : "";
+    }
+
+    // Paints what changed since the last call into c (MenuCanvas, or anything with its
+    // methods): the whole screen after a change of screen, a popup closing or
+    // invalidate(); otherwise only the tiles or rows a key changed and the status line.
+    template<class C>
+    void render(C& c)
+    {
+        if (screen_ == MenuScreen::KeyMapper) {
+            renderKeymap(c);
+            return;
+        }
+        if (screen_ == MenuScreen::Wifi) {
+            renderWifi(c);
+            return;
+        }
+        if (screen_ == MenuScreen::DriveWire) {
+            renderDw(c);
+            return;
+        }
+        if (full_) {
+            paintScreen(c);
+            full_ = false;
+            dirtyRows_ = 0;
+            listDirty_ = false;
+            popFull_ = popup_ != MenuPopup::None;
+            drawnCursor_ = cursorNow();
+            drawnTop_ = listTop_;
+            strcpy(drawnStatus_, statusText());
+        } else if (popup_ == MenuPopup::None) {
+            paintChanges(c);
+        }
+        if (popup_ != MenuPopup::None) paintPopup(c);
     }
 
 private:
-    static constexpr int kItems = int(MenuItem::Count);
-    static constexpr int kFirstItemRow = 2, kStatusRow = 17, kFolderRow = 1, kFirstListRow = 2, kNoteRow = 18, kHelpRow = 19;
-    static_assert(kFirstItemRow + kItems <= kStatusRow, "the items fit above the status line");
+    static constexpr int kTiles = int(MenuTile::Count);
 
+    // --- keys ---------------------------------------------------------------------
+
+    void goScreen(MenuScreen s)
+    {
+        screen_ = s;
+        if (s != MenuScreen::Main) row_ = 0;
+        rowsTop_ = 0;
+        full_ = true;
+    }
+    // Back from a screen to the list row that opened it.
+    void backTo(MenuScreen s, int row)
+    {
+        goScreen(s);
+        row_ = row;
+        keepRowShown();
+    }
+
+    // sv_menu_on_key: the arrows don't wrap; Esc closes.
     MenuAct mainKey(MenuKey k)
     {
-        const MenuItem item = MenuItem(cursor_);
+        constexpr int cols = menudraw::TILE_COLS;
+        int sel = tile_;
         switch (k) {
-        case MenuKey::Up:
-            cursor_ = (cursor_ + kItems - 1) % kItems;
-            return MenuAct::None;
-        case MenuKey::Down:
-            cursor_ = (cursor_ + 1) % kItems;
-            return MenuAct::None;
-        case MenuKey::Home:
-            cursor_ = 0;
-            return MenuAct::None;
-        case MenuKey::End:
-            cursor_ = kItems - 1;
-            return MenuAct::None;
-        case MenuKey::Esc:
-            return MenuAct::Close;
+        case MenuKey::Left:  if (sel % cols > 0) sel--; break;
+        case MenuKey::Right: if (sel % cols < cols - 1 && sel < kTiles - 1) sel++; break;
+        case MenuKey::Up:    if (sel >= cols) sel -= cols; break;
+        case MenuKey::Down:  if (sel + cols < kTiles) sel += cols; break;
+        case MenuKey::Esc:   return MenuAct::Close;
         case MenuKey::Enter:
-            return activate(item, true);
-        case MenuKey::Left:
-        case MenuKey::Right:
-            return step(item, k == MenuKey::Right);
-        default:
+            switch (MenuTile(sel)) {
+            case MenuTile::Disks:   goScreen(MenuScreen::Disks); break;
+            case MenuTile::Machine: goScreen(MenuScreen::Machine); break;
+            case MenuTile::Setup:   goScreen(MenuScreen::Setup); break;
+            case MenuTile::Reset:   openPopup(MenuPopup::Reset); break;
+            case MenuTile::About:   goScreen(MenuScreen::About); break;
+            default:                return MenuAct::Close;   // Resume
+            }
             return MenuAct::None;
+        default: break;
+        }
+        tile_ = sel;
+        return MenuAct::None;
+    }
+
+    // The rows the window shows, and the first of them (a list longer than the window
+    // scrolls; none is now).
+    int visibleRows() const { return std::min(rowCount(), menudraw::SVW_LIST_ROWS); }
+    int topRow() const { return rowsTop_; }
+    bool rowShown(int i) const { return i >= topRow() && i < topRow() + visibleRows(); }
+    // Scroll the window just far enough to show the cursor.
+    void keepRowShown()
+    {
+        if (row_ < rowsTop_) rowsTop_ = row_;
+        if (row_ >= rowsTop_ + menudraw::SVW_LIST_ROWS) rowsTop_ = row_ - menudraw::SVW_LIST_ROWS + 1;
+    }
+
+    int rowCount() const
+    {
+        switch (screen_) {
+        case MenuScreen::Disks:   return int(DisksRow::Count);
+        case MenuScreen::Machine: return int(MachineRow::Count);
+        case MenuScreen::Setup:   return int(SetupRow::Count);
+        case MenuScreen::Keyboard: return int(KeyboardRow::Count);
+        case MenuScreen::Network: return int(NetworkRow::Count);
+        default:                  return 0;
         }
     }
 
-    MenuAct activate(MenuItem item, bool forward)
+    // The list screens: Up/Down within the list (list_move_cursor), Esc back to the tile
+    // or the Setup row that opened it, Enter and Left/Right by row.
+    MenuAct rowsKey(MenuKey k)
     {
-        switch (item) {
-        case MenuItem::Drive0:
-        case MenuItem::Drive1:
-        case MenuItem::Hard0:
-        case MenuItem::Hard1:
-            drive_ = int(item) - int(MenuItem::Drive0);
-            return MenuAct::ListDisks;
-        case MenuItem::Eject: {
+        switch (k) {
+        case MenuKey::Up:
+            if (row_ > 0) row_--;
+            keepRowShown();
+            return MenuAct::None;
+        case MenuKey::Down:
+            if (row_ < rowCount() - 1) row_++;
+            keepRowShown();
+            return MenuAct::None;
+        case MenuKey::Esc:
+            if (screen_ == MenuScreen::Keyboard) backTo(MenuScreen::Setup, int(SetupRow::Keyboard));
+            else if (screen_ == MenuScreen::Network) backTo(MenuScreen::Setup, int(SetupRow::Network));
+            else goScreen(MenuScreen::Main);
+            return MenuAct::None;
+        case MenuKey::Enter:
+        case MenuKey::Left:
+        case MenuKey::Right:
+            break;
+        default:
+            return MenuAct::None;
+        }
+        const bool enter = k == MenuKey::Enter, forward = k != MenuKey::Left;
+        if (screen_ == MenuScreen::Disks) return disksRow(DisksRow(row_), enter, forward);
+        if (screen_ == MenuScreen::Machine) return machineRow(MachineRow(row_), enter, forward);
+        if (screen_ == MenuScreen::Keyboard) return keyboardRow(KeyboardRow(row_), enter, forward);
+        if (screen_ == MenuScreen::Network) return networkRow(NetworkRow(row_), enter);
+        return setupRow(SetupRow(row_), enter);
+    }
+
+    MenuAct disksRow(DisksRow r, bool enter, bool forward)
+    {
+        switch (r) {
+        case DisksRow::Eject:
+            if (!enter) {
+                ejectDrive_ = (ejectDrive_ + (forward ? 1 : kMenuDrives - 1)) % kMenuDrives;
+                markRow(MenuScreen::Disks, row_);
+                return MenuAct::None;
+            }
             drive_ = ejectDrive_;
             if (driveEmpty(drive_)) {
                 char t[kMenuCols + 1];
                 driveLabel(drive_, t, sizeof t);
                 strcat(t, " is empty");
-                t[0] = char(toupper(t[0]));
                 setStatus(t);
                 return MenuAct::None;
             }
             return MenuAct::Eject;
-        }
-        case MenuItem::NewBlank:
+        case DisksRow::NewBlank:
+            if (!enter) {
+                blankDrive_ ^= 1;
+                markRow(MenuScreen::Disks, row_);
+                return MenuAct::None;
+            }
             drive_ = blankDrive_;
             return MenuAct::NewBlank;
-        case MenuItem::SoftReset: return MenuAct::SoftReset;
-        case MenuItem::HardReset: return MenuAct::HardReset;
-        case MenuItem::Memory:
-            // Enter applies; the arrows only choose. Nothing to apply, nothing reset: say how.
-            if (settings_.ram2M == ram2MApplied_) {
-                setStatus(ram2MApplied_ ? "Memory is already 2M: <- -> then Enter" : "Memory is already 512K: <- -> then Enter");
-                return MenuAct::None;
-            }
-            applyMachine();
-            return MenuAct::Memory;
-        case MenuItem::Cpu:
-            if (settings_.cpu6309 == cpu6309Applied_) {
-                setStatus(cpu6309Applied_ ? "CPU is already 6309: <- -> then Enter" : "CPU is already 6809: <- -> then Enter");
-                return MenuAct::None;
-            }
-            applyMachine();
-            return MenuAct::Cpu;
-        default:
-            return step(item, forward);
+        default:    // a drive
+            if (!enter) return MenuAct::None;
+            drive_ = int(r);
+            return MenuAct::ListDisks;
         }
     }
 
-    // Left and Right: only what has values to step through.
-    MenuAct step(MenuItem item, bool forward)
+    MenuAct machineRow(MachineRow r, bool enter, bool forward)
     {
-        switch (item) {
-        case MenuItem::NewBlank:
-            blankDrive_ ^= 1;
+        switch (r) {
+        case MachineRow::Memory:
+            if (enter) openPopup(MenuPopup::Memory);
             return MenuAct::None;
-        case MenuItem::Eject:
-            ejectDrive_ = (ejectDrive_ + (forward ? 1 : kMenuDrives - 1)) % kMenuDrives;
+        case MachineRow::Cpu:
+            if (enter) openPopup(MenuPopup::Cpu);
             return MenuAct::None;
-        case MenuItem::Joystick:
-            settings_.joyLeft = !settings_.joyLeft;
-            return MenuAct::Joystick;
-        case MenuItem::Keyboard:
-            settings_.positional = !settings_.positional;
-            return MenuAct::Keyboard;
-        case MenuItem::Monitor:
+        case MachineRow::Monitor:
             // The artifact mode each monitor would show. Still a free choice afterwards.
             settings_.composite = !settings_.composite;
             settings_.artifact = settings_.composite ? 1 : 0;
+            markRow(MenuScreen::Machine, int(MachineRow::Monitor));
+            markRow(MenuScreen::Machine, int(MachineRow::Artifact));
             return MenuAct::Monitor;
-        case MenuItem::Artifact:
+        default:
             settings_.artifact = uint8_t((settings_.artifact + (forward ? 1 : 2)) % 3);
+            markRow(MenuScreen::Machine, int(MachineRow::Artifact));
             return MenuAct::Artifact;
-        case MenuItem::Memory:
-            settings_.ram2M = !settings_.ram2M;
-            machineStatus();
+        }
+    }
+
+    MenuAct setupRow(SetupRow r, bool enter)
+    {
+        markRow(MenuScreen::Setup, int(r));
+        switch (r) {
+        case SetupRow::Joystick:
+            settings_.joyLeft = !settings_.joyLeft;
+            return MenuAct::Joystick;
+        case SetupRow::Keyboard:
+            if (enter) goScreen(MenuScreen::Keyboard);
             return MenuAct::None;
-        case MenuItem::Cpu:
-            settings_.cpu6309 = !settings_.cpu6309;
-            machineStatus();
+        case SetupRow::Network:
+            if (enter) goScreen(MenuScreen::Network);
             return MenuAct::None;
-        case MenuItem::Perf:
+        default:
             settings_.perfOn = !settings_.perfOn;
             return MenuAct::Perf;
+        }
+    }
+
+    MenuAct keyboardRow(KeyboardRow r, bool enter, bool forward)
+    {
+        markRow(MenuScreen::Keyboard, int(r));
+        switch (r) {
+        case KeyboardRow::Mode:
+            settings_.positional = !settings_.positional;
+            return MenuAct::Keyboard;
+        case KeyboardRow::Language: {
+            const unsigned n = unsigned(emu::KbdLang::Count);
+            settings_.lang = uint8_t((settings_.lang + (forward ? 1 : n - 1)) % n);
+            if (settings_.positional) setStatus("Language applies to Symbol mode");
+            return MenuAct::Language;
+        }
         default:
+            if (enter) openKeymap();
             return MenuAct::None;
         }
     }
 
-    // Memory and CPU: what Enter would give the machine, every change waiting on either row.
-    void machineStatus()
+    MenuAct networkRow(NetworkRow r, bool enter)
     {
-        const bool ram = settings_.ram2M != ram2MApplied_, cpu = settings_.cpu6309 != cpu6309Applied_;
-        if (!ram && !cpu) return;
-        char t[kMenuCols + 1];
-        snprintf(t, sizeof t, "Enter resets the CoCo with %s%s%s", ram ? (settings_.ram2M ? "2M" : "512K") : "",
-                 ram && cpu ? " and " : "", cpu ? (settings_.cpu6309 ? "6309" : "6809") : "");
-        setStatus(t);
+        markRow(MenuScreen::Network, int(r));
+        switch (r) {
+        case NetworkRow::Network:
+            // Saved for the next boot: the memory layout is fixed at boot. The caller saves it,
+            // and on a failure puts back the saved value and says so.
+            settings_.network = !settings_.network;
+            markRow(MenuScreen::Network, int(NetworkRow::DriveWire));      // On (Network Off)
+            if (settings_.network != netRunning_) setStatus("Applies after restart");
+            return MenuAct::Network;
+        case NetworkRow::Wifi:
+            if (enter) openWifi();
+            return MenuAct::None;
+        case NetworkRow::DriveWire:
+            if (enter) openDw();
+            return MenuAct::None;
+        default:
+            return MenuAct::DebugToggle;
+        }
     }
-    void applyMachine()
+
+    // Popups: sv_cpu_popup and sv_ram_select. The current value is preselected and
+    // marked; Enter on it closes, on the other asks No / Yes in the same window, No
+    // first. Esc steps back one. The reset popup: Soft, Hard, Cancel.
+    void openPopup(MenuPopup p)
     {
-        ram2MApplied_ = settings_.ram2M;
-        cpu6309Applied_ = settings_.cpu6309;
+        popup_ = p;
+        confirming_ = false;
+        popSel_ = p == MenuPopup::Memory ? int(ram2MApplied_) : p == MenuPopup::Cpu ? int(cpu6309Applied_) : 0;
+        popFull_ = true;
+    }
+    void closePopup()
+    {
+        popup_ = MenuPopup::None;
+        full_ = true;       // the screen underneath, whole
+    }
+    int popupCount() const { return popup_ == MenuPopup::Reset ? 3 : 2; }
+
+    MenuAct popupKey(MenuKey k)
+    {
+        switch (k) {
+        case MenuKey::Up:
+            if (popSel_ > 0) popSel_--;
+            return MenuAct::None;
+        case MenuKey::Down:
+            if (popSel_ < popupCount() - 1) popSel_++;
+            return MenuAct::None;
+        case MenuKey::Esc:
+            if (confirming_) {
+                // Back to the list, on the value that was picked.
+                confirming_ = false;
+                popSel_ = int(pending_);
+                popFull_ = true;
+            } else {
+                closePopup();
+            }
+            return MenuAct::None;
+        case MenuKey::Enter:
+            break;
+        default:
+            return MenuAct::None;
+        }
+        if (popup_ == MenuPopup::Reset) {
+            const int sel = popSel_;
+            closePopup();
+            return sel == 0 ? MenuAct::SoftReset : sel == 1 ? MenuAct::HardReset : MenuAct::None;
+        }
+        const bool memory = popup_ == MenuPopup::Memory;
+        if (confirming_) {
+            const bool yes = popSel_ == 1;
+            closePopup();
+            if (!yes) return MenuAct::None;
+            if (memory) settings_.ram2M = ram2MApplied_ = pending_;
+            else settings_.cpu6309 = cpu6309Applied_ = pending_;
+            return memory ? MenuAct::Memory : MenuAct::Cpu;
+        }
+        const bool picked = popSel_ == 1;
+        if (picked == (memory ? ram2MApplied_ : cpu6309Applied_)) {
+            closePopup();       // already the machine's
+            return MenuAct::None;
+        }
+        pending_ = picked;
+        confirming_ = true;
+        popSel_ = 0;            // No
+        popFull_ = true;
+        return MenuAct::None;
     }
 
     MenuAct listKey(MenuKey k)
@@ -509,20 +1094,22 @@ private:
         }
     }
 
-    // Up to the width, and bytes the font hasn't got as ?. Spaces the rest.
-    static void putRow(uint8_t* cells, int row, const char* text, bool inverse = false)
+    void markRow(MenuScreen s, int r)
     {
-        uint8_t* p = cells + row * kMenuCols;
-        const uint8_t mask = inverse ? 0x80 : 0;
-        int c = 0;
-        for (; c < kMenuCols && text[c]; c++) {
-            const uint8_t ch = uint8_t(text[c]);
-            p[c] = uint8_t((ch < 0x20 || ch >= 0x7F ? '?' : ch) | mask);
-        }
-        for (; c < kMenuCols; c++) p[c] = uint8_t(' ' | mask);
+        if (screen_ == s && rowShown(r)) dirtyRows_ |= uint16_t(1u << r);
     }
+    // The rows that show the Network setting: its own, DriveWire's (On (Network Off)) and
+    // Setup's summary.
+    void markNetworkRows()
+    {
+        markRow(MenuScreen::Network, int(NetworkRow::Network));
+        markRow(MenuScreen::Network, int(NetworkRow::DriveWire));
+        markRow(MenuScreen::Setup, int(SetupRow::Network));
+    }
+    // The WiFi text is the IP only when connected (WifiLink::text).
+    bool wifiIsIp() const { return wifi_[0] >= '0' && wifi_[0] <= '9'; }
 
-    // Row text: the two strings in one line.
+    // The two strings in one line of the status's width.
     static void join(char* out, const char* a, const char* b)
     {
         size_t n = strlen(a);
@@ -534,107 +1121,1408 @@ private:
         out[n + m] = 0;
     }
 
-    void itemText(MenuItem item, char* t) const
-    {
-        static const char* const kArtifact[3] = {"Off", "A", "B"};
-        switch (item) {
-        case MenuItem::Drive0:
-        case MenuItem::Drive1:
-        case MenuItem::Hard0:
-        case MenuItem::Hard1: {
-            static const char* const kLabel[kMenuDrives] = {"0: ", "1: ", "Hard disk 0: ", "Hard disk 1: "};
-            const int d = int(item) - int(MenuItem::Drive0);
-            join(t, kLabel[d], driveEmpty(d) ? "(empty)" : driveName_[d]);
-            break;
-        }
-        case MenuItem::Eject: {
-            char what[16];
-            driveLabel(ejectDrive_, what, sizeof what);
-            snprintf(t, kMenuCols + 1, "Eject %s  (<- ->)", what);
-            break;
-        }
-        case MenuItem::NewBlank: strcpy(t, blankDrive_ ? "New blank disk in drive 1  (<- ->)" : "New blank disk in drive 0  (<- ->)"); break;
-        case MenuItem::Joystick: join(t, "Joystick: ", settings_.joyLeft ? "Left" : "Right"); break;
-        case MenuItem::Keyboard: join(t, "Keyboard: ", settings_.positional ? "Positional" : "Symbol"); break;
-        case MenuItem::Monitor:  join(t, "Monitor: ", settings_.composite ? "Composite" : "RGB"); break;
-        case MenuItem::Artifact: join(t, "Artifact: ", kArtifact[settings_.artifact]); break;
-        case MenuItem::Memory:
-            join(t, "Memory: ", settings_.ram2M == ram2MApplied_ ? (settings_.ram2M ? "2M" : "512K")
-                                : settings_.ram2M ? "2M  (Enter: hard reset)" : "512K  (Enter: hard reset)");
-            break;
-        case MenuItem::Cpu:
-            join(t, "CPU: ", settings_.cpu6309 == cpu6309Applied_ ? (settings_.cpu6309 ? "6309" : "6809")
-                             : settings_.cpu6309 ? "6309  (Enter: hard reset)" : "6809  (Enter: hard reset)");
-            break;
-        case MenuItem::SoftReset: strcpy(t, "Soft reset"); break;
-        case MenuItem::HardReset: strcpy(t, "Hard reset"); break;
-        case MenuItem::Perf:     join(t, "Perf overlay: ", settings_.perfOn ? "On" : "Off"); break;
-        default:                 t[0] = 0; break;
-        }
-    }
-
-    // "drive 0" or "hard disk 1".
+    // "Drive 0" or "Hard disk 1".
     static void driveLabel(int d, char* out, size_t size)
     {
-        if (d >= kMenuHardDisk0) snprintf(out, size, "hard disk %d", d - kMenuHardDisk0);
-        else snprintf(out, size, "drive %d", d);
+        if (d >= kMenuHardDisk0) snprintf(out, size, "Hard disk %d", d - kMenuHardDisk0);
+        else snprintf(out, size, "Drive %d", d);
     }
 
-    void renderMain(uint8_t* cells) const
+    // --- the Key Mapper: sv_keymap.cpp -----------------------------------------------
+
+    int mappedNow() const { return remap_ ? remap_->count() : mapped_; }
+
+    // Everything on the Key Mapper screen is painted again.
+    void kmInvalidate()
     {
-        char t[kMenuCols + 1];
-        putRow(cells, 0, "CoCo 3 menu");
-        putRow(cells, 1, "");
-        for (int i = 0; i < kItems; i++) {
-            itemText(MenuItem(i), t);
-            putRow(cells, kFirstItemRow + i, t, i == cursor_);
-        }
-        for (int r = kFirstItemRow + kItems; r < kStatusRow; r++) putRow(cells, r, "");
-        putRow(cells, kStatusRow, status_);
-        putRow(cells, kNoteRow, "");
-        putRow(cells, kHelpRow, "Up Down Enter <- ->   Esc or F3 close");
+        kmDrawn_ = -1;
+        kmPopDrawn_ = -1;
+        kmTestFrame_ = false;
+        kmCapDrawn_ = false;
     }
 
-    void renderList(uint8_t* cells) const
+    // sv_keymap_open: on the first remappable key. The Keyboard row stays where it was.
+    void openKeymap()
     {
-        char t[kMenuCols + 1];
-        const int n = list_.size();
-        if (drive_ >= kMenuHardDisk0) snprintf(t, sizeof t, "Hard disk %d: pick a .vhd", drive_ - kMenuHardDisk0);
-        else snprintf(t, sizeof t, "Drive %d: pick a disk", drive_);
-        char pos[16];
-        snprintf(pos, sizeof pos, "%d/%d", n ? listCursor_ + 1 : 0, n);
-        size_t len = strlen(t);
-        while (len < kMenuCols - strlen(pos)) t[len++] = ' ';
-        strcpy(t + len, pos);
-        putRow(cells, 0, t);
-        menuShortFolder(folder_, t);
-        putRow(cells, kFolderRow, t);
-        for (int r = 0; r < kMenuListRows; r++) {
-            const int i = listTop_ + r;
-            if (i < n) {
-                menuDisplayName(list_.name(i), t);
-                if (list_.kind(i) == FolderList::Kind::Folder) strcat(t, "/");
-                putRow(cells, kFirstListRow + r, t, i == listCursor_);
-            } else {
-                putRow(cells, kFirstListRow + r, "");
+        kmSel_ = 0;
+        for (int i = 0; i < menudraw::kKb.count; i++)
+            if (menudraw::kKb.keys[i].km[0] >= 0) {
+                kmSel_ = i;
+                break;
+            }
+        kmState_ = KmState::List;
+        kmPop_ = KmPopup::None;
+        kmInvalidate();
+        screen_ = MenuScreen::KeyMapper;
+        full_ = true;
+    }
+
+    void keymapBack()
+    {
+        backTo(MenuScreen::Keyboard, int(KeyboardRow::KeyMapper));
+    }
+
+    void openKmPopup(KmPopup kind, int sel)
+    {
+        kmPop_ = kind;
+        kmPopSel_ = sel;
+        kmPopDrawn_ = -1;
+    }
+    // Closing a popup repaints the keyboard underneath.
+    void closeKmPopup()
+    {
+        kmPop_ = KmPopup::None;
+        kmInvalidate();
+    }
+    void startCapture(int idx)
+    {
+        kmCapture_ = idx;
+        kmPop_ = KmPopup::None;
+        kmState_ = KmState::Capture;
+        kmInvalidate();
+    }
+
+    // kb_move: to the nearest key (by centre) in the row above or below, or the next one
+    // along the row.
+    void kmMove(int dx, int dy)
+    {
+        const menudraw::KbKey& cur = menudraw::kKb.keys[kmSel_];
+        const int centre = cur.x + cur.w / 2;
+        int best = -1, bestDist = 0;
+        for (int i = 0; i < menudraw::kKb.count; i++) {
+            const menudraw::KbKey& k = menudraw::kKb.keys[i];
+            const int kc = k.x + k.w / 2;
+            if (dy != 0) {
+                if (int(k.row) != int(cur.row) + dy) continue;
+            } else if (k.row != cur.row || (kc - centre) * dx <= 0) {
+                continue;
+            }
+            const int dist = abs(kc - centre);
+            if (best < 0 || dist < bestDist) {
+                best = i;
+                bestDist = dist;
             }
         }
-        const bool empty = n == 0 || (n == 1 && list_.kind(0) == FolderList::Kind::Up);
-        putRow(cells, kNoteRow, status_[0] ? status_ : list_.full() ? "List full: not every disk is shown"
-                                         : empty ? (drive_ >= kMenuHardDisk0 ? "No .vhd files or folders here"
-                                                                             : "No .dsk files or folders here") : "");
-        putRow(cells, kHelpRow, "Up Down PgUp PgDn Enter   Esc back");
+        if (best >= 0) kmSel_ = best;
+    }
+
+    MenuAct keymapKey(MenuKey k)
+    {
+        if (kmState_ == KmState::Capture) {
+            // The other keys come through rawKey.
+            if (k == MenuKey::Esc) {
+                kmState_ = KmState::List;
+                kmInvalidate();
+            } else if (k == MenuKey::Del) {
+                if (remap_) remap_->clear(kmCapture_);
+                kmState_ = KmState::List;
+                kmInvalidate();
+                return MenuAct::KeymapChanged;
+            }
+            return MenuAct::None;
+        }
+        if (kmState_ == KmState::Test) {
+            if (k == MenuKey::Esc) {
+                kmState_ = KmState::List;
+                kmInvalidate();
+            }
+            return MenuAct::None;
+        }
+        if (kmPop_ != KmPopup::None) return kmPopupKey(k);
+        switch (k) {
+        case MenuKey::Up:    kmMove(0, -1); break;
+        case MenuKey::Down:  kmMove(0, 1); break;
+        case MenuKey::Left:  kmMove(-1, 0); break;
+        case MenuKey::Right: kmMove(1, 0); break;
+        case MenuKey::Enter: {
+            const menudraw::KbKey& key = menudraw::kKb.keys[kmSel_];
+            if (key.km[0] < 0) break;                   // not remappable
+            if (key.km[1] < 0) startCapture(key.km[0]);
+            else openKmPopup(KmPopup::Choose, 0);
+            break;
+        }
+        case MenuKey::KeyT:
+            kmTest_[0][0] = kmTest_[1][0] = 0;
+            kmState_ = KmState::Test;
+            kmInvalidate();
+            break;
+        case MenuKey::KeyC:
+            snprintf(kmMsg_, sizeof kmMsg_, "Clear all custom key mappings?");
+            openKmPopup(KmPopup::ConfirmClear, 0);
+            break;
+        case MenuKey::Esc:
+            keymapBack();
+            break;
+        default:
+            break;
+        }
+        return MenuAct::None;
+    }
+
+    // km_popup_on_key: Up/Down choose, Esc closes, Enter on Choose starts the capture and
+    // on No / Yes does the thing (No first).
+    MenuAct kmPopupKey(MenuKey k)
+    {
+        switch (k) {
+        case MenuKey::Up:
+            if (kmPopSel_ > 0) kmPopSel_--;
+            return MenuAct::None;
+        case MenuKey::Down:
+            if (kmPopSel_ < 1) kmPopSel_++;
+            return MenuAct::None;
+        case MenuKey::Esc:
+            closeKmPopup();
+            return MenuAct::None;
+        case MenuKey::Enter:
+            break;
+        default:
+            return MenuAct::None;
+        }
+        if (kmPop_ == KmPopup::Choose) {
+            startCapture(menudraw::kKb.keys[kmSel_].km[kmPopSel_]);
+            return MenuAct::None;
+        }
+        const bool yes = kmPopSel_ == 1 && remap_;
+        const bool map = kmPop_ == KmPopup::ConfirmMap;
+        closeKmPopup();
+        if (!yes) return MenuAct::None;
+        // Applied live: no machine reset needed.
+        if (map) remap_->set(kmCapture_, kmPendingId_, kmPendingVk_);
+        else remap_->clearAll();
+        return MenuAct::KeymapChanged;
+    }
+
+    // The name of the physical key bound to a remap-table entry, or "default".
+    void bindingName(int idx, char* out, size_t n) const
+    {
+        const uint16_t vk = remap_ ? remap_->vk(idx) : 0;
+        if (vk == 0 || remap_->id(idx) == 0) snprintf(out, n, "default");
+        else if (namer_) snprintf(out, n, "%s", namer_(vk));
+        else snprintf(out, n, "KEY %u", unsigned(vk));
+    }
+
+    // Has the key a binding on any of its characters (an orange cap).
+    bool kmCustom(const menudraw::KbKey& k) const
+    {
+        for (int i = 0; i < 2; i++)
+            if (k.km[i] >= 0 && remap_ && remap_->id(k.km[i]) != 0) return true;
+        return false;
+    }
+
+    // kb_draw_info: what the selected key can be remapped to.
+    template<class C>
+    void paintKmInfo(C& c) const
+    {
+        const menudraw::KbKey& k = menudraw::kKb.keys[kmSel_];
+        char line[2][52];
+        line[1][0] = 0;
+        if (k.km[0] < 0) {
+            snprintf(line[0], sizeof line[0], "%s  cannot be remapped", k.label);
+        } else {
+            for (int i = 0; i < 2 && k.km[i] >= 0; i++) {
+                char name[24];
+                bindingName(k.km[i], name, sizeof name);
+                snprintf(line[i], sizeof line[i], "%-11s -> %s", emu::remapLabel(k.km[i]), name);
+            }
+        }
+        const char* const lines[2] = {line[0], line[1]};
+        menudraw::kb_draw_info(c, lines, k.km[0] < 0);
+    }
+
+    template<class C>
+    void paintKmKey(C& c, int i, bool selected) const
+    {
+        menudraw::kb_draw_key(c, i, selected, kmCustom(menudraw::kKb.keys[i]));
+    }
+
+    // sv_keymap_render: the whole screen, or only the two keys that changed and the info.
+    template<class C>
+    void paintKmList(C& c)
+    {
+        using namespace menudraw;
+        if (kmDrawn_ < 0) {
+            sv_render_wide_frame(c, "Key Mapper", kKeymapHint);
+            kmHintDirty_ = true;
+            kb_draw_case(c);
+            for (int i = 0; i < kKb.count; i++) paintKmKey(c, i, i == kmSel_);
+            paintKmInfo(c);
+        } else if (kmPop_ == KmPopup::None && kmDrawn_ != kmSel_) {
+            paintKmKey(c, kmDrawn_, false);
+            paintKmKey(c, kmSel_, true);
+            paintKmInfo(c);
+        }
+        kmDrawn_ = kmSel_;
+    }
+
+    // km_draw_popup: Choose (each entry's label and binding) or the No / Yes questions.
+    template<class C>
+    void paintKmPopup(C& c)
+    {
+        using namespace menudraw;
+        const bool choose = kmPop_ == KmPopup::Choose;
+        const char* title = choose ? "Remap which character?" : kmPop_ == KmPopup::ConfirmMap ? "Remap key?" : "Clear mappings?";
+        const char* labels[2] = {"No", "Yes"};
+        char values[2][24] = {{0}, {0}};
+        if (choose) {
+            const KbKey& k = kKb.keys[kmSel_];
+            for (int i = 0; i < 2; i++) {
+                labels[i] = emu::remapLabel(k.km[i]);
+                bindingName(k.km[i], values[i], sizeof values[i]);
+            }
+        }
+        const bool all = kmPopDrawn_ < 0;
+        if (!all && kmPopDrawn_ == kmPopSel_) return;
+        const int ry = sv_render_popup(c, title, choose ? "" : kmMsg_, nullptr, 2, all);
+        for (int i = 0; i < 2; i++) {
+            if (!all && i != kmPopSel_ && i != kmPopDrawn_) continue;
+            sv_render_popup_row(c, ry + i * SVP_ROW_H, labels[i], values[i], i == kmPopSel_);
+        }
+        kmPopDrawn_ = kmPopSel_;
+    }
+
+    template<class C>
+    void renderKeymap(C& c)
+    {
+        using namespace menudraw;
+        if (full_) {
+            full_ = false;
+            kmInvalidate();
+        }
+        if (kmState_ == KmState::Test) {
+            const char* const lines[2] = {kmTest_[0], kmTest_[1]};
+            if (!kmTestFrame_) kmHintDirty_ = true;
+            km_draw_test(c, !kmTestFrame_, lines);
+            kmTestFrame_ = true;
+        } else if (kmState_ == KmState::Capture) {
+            // The keyboard first: this window is smaller than the "which character" popup.
+            if (!kmCapDrawn_) {
+                kmDrawn_ = -1;
+                paintKmList(c);
+                char name[24], msg[SVP_MSG_COLS + 1];
+                bindingName(kmCapture_, name, sizeof name);
+                snprintf(msg, sizeof msg, "CoCo key  %s   (now: %s)", emu::remapLabel(kmCapture_), name);
+                sv_render_popup(c, "Press the new key", msg, "DEL clears the mapping, ESC cancels.", 0, true);
+                kmCapDrawn_ = true;
+            }
+        } else {
+            paintKmList(c);
+            if (kmPop_ != KmPopup::None) paintKmPopup(c);
+        }
+        paintKmStatus(c);
+    }
+
+    // The status (a failed save, say) takes the place of the hint line until the next key,
+    // which clears it; the hint comes back then. Repainted only when it changes.
+    template<class C>
+    void paintKmStatus(C& c)
+    {
+        using namespace menudraw;
+        const char* want = status_;
+        if (!kmHintDirty_ && strcmp(kmHint_, want) == 0) return;
+        if (!want[0] && kmHintDirty_) {          // the frame's own hint is on show
+            kmHint_[0] = 0;
+            kmHintDirty_ = false;
+            return;
+        }
+        kmHintDirty_ = false;
+        strcpy(kmHint_, want);
+        c.fillRect(SVW_BOX_X + 4, SVW_HINT_Y - 1, SVW_BOX_W - 8, 10, SVW_GREEN);
+        c.setTextFont(0);
+        c.setTextDatum(TC_DATUM);
+        c.setTextColor(SVW_BLACK, SVW_GREEN);
+        c.drawString(want[0] ? want : (kmState_ == KmState::Test ? "Press keys   ESC Back" : kKeymapHint),
+                     SVW_BOX_X + SVW_BOX_W / 2, SVW_HINT_Y);
+        c.setTextDatum(TL_DATUM);
+    }
+
+    // --- the WiFi screen: sv_wifi.cpp -------------------------------------------------
+
+    static constexpr uint8_t kMsgShort = 1, kMsgSpaces = 2;
+    // The entry field's text, at most: the row's from its label at x + 12 to 12 short of
+    // the window's right edge.
+    static constexpr int kFieldMaxW = menudraw::SVP_W - 24;
+
+    void wipeText()
+    {
+        for (volatile char* p = wfText_; p < wfText_ + sizeof wfText_; p++) *p = 0;
+    }
+    // Everything on the WiFi screen is painted again.
+    void wfInvalidate()
+    {
+        wfDrawn_ = -1;
+        wfPopDrawn_ = -1;
+        netDrawn_ = -1;
+        wfTextDrawn_ = false;
+    }
+    void wifiSetView(WifiView v)
+    {
+        wfView_ = v;
+        wfInvalidate();
+    }
+    void openWifi()
+    {
+        screen_ = MenuScreen::Wifi;
+        wfView_ = WifiView::Main;
+        wfRow_ = 0;
+        wfForget_ = false;
+        wfInvalidate();
+        full_ = true;
+    }
+    void wifiBack()
+    {
+        backTo(MenuScreen::Network, int(NetworkRow::Wifi));
+    }
+    void beginText(WifiView v)
+    {
+        wipeText();
+        wfMsg_ = 0;
+        wifiSetView(v);
+    }
+    // The entry's message line changes: the popup is painted again.
+    MenuAct textMsg(uint8_t m)
+    {
+        if (wfMsg_ != m) {
+            wfMsg_ = m;
+            wfTextDrawn_ = false;
+        }
+        return MenuAct::None;
+    }
+
+    MenuAct wifiKey(MenuKey k)
+    {
+        if (!netRunning_) {             // no WiFi this boot: one line, and Esc
+            if (k == MenuKey::Esc) wifiBack();
+            return MenuAct::None;
+        }
+        switch (wfView_) {
+        case WifiView::Main:
+            return wifiMainKey(k);
+        case WifiView::Scanning:
+            if (k != MenuKey::Esc) return MenuAct::None;
+            wifiSetView(WifiView::Main);
+            return MenuAct::WifiScanCancel;
+        case WifiView::Nets:
+            return wifiNetsKey(k);
+        default:
+            return MenuAct::None;       // the entry takes its keys through textKey
+        }
+    }
+
+    MenuAct wifiMainKey(MenuKey k)
+    {
+        if (wfForget_) {
+            // Forget confirmation: No / Yes, No first.
+            switch (k) {
+            case MenuKey::Up:   wfPopSel_ = 0; return MenuAct::None;
+            case MenuKey::Down: wfPopSel_ = 1; return MenuAct::None;
+            case MenuKey::Esc:
+            case MenuKey::Enter: {
+                const bool yes = k == MenuKey::Enter && wfPopSel_ == 1;
+                wfForget_ = false;
+                wfInvalidate();         // the screen underneath, whole
+                return yes ? MenuAct::WifiForget : MenuAct::None;
+            }
+            default: return MenuAct::None;
+            }
+        }
+        switch (k) {
+        case MenuKey::Up:
+            if (wfRow_ > 0) wfRow_--;
+            return MenuAct::None;
+        case MenuKey::Down:
+            if (wfRow_ < int(WifiRow::Count) - 1) wfRow_++;
+            return MenuAct::None;
+        case MenuKey::Esc:
+            wifiBack();
+            return MenuAct::None;
+        case MenuKey::Enter:
+            break;
+        default:
+            return MenuAct::None;
+        }
+        switch (WifiRow(wfRow_)) {
+        case WifiRow::Config:
+            wifiSetView(WifiView::Scanning);
+            return MenuAct::WifiScan;
+        case WifiRow::Connect:    return MenuAct::WifiConnectSaved;
+        case WifiRow::Disconnect: return MenuAct::WifiDisconnect;
+        default:
+            // Can't be undone: asked first, No preselected.
+            wfForget_ = true;
+            wfPopSel_ = 0;
+            wfPopDrawn_ = -1;
+            return MenuAct::None;
+        }
+    }
+
+    // nets_on_key: the networks, then "Other network...".
+    MenuAct wifiNetsKey(MenuKey k)
+    {
+        const int rows = netCount_ + 1;
+        switch (k) {
+        case MenuKey::Up:
+            if (netSel_ > 0) netSel_--;
+            break;
+        case MenuKey::Down:
+            if (netSel_ < rows - 1) netSel_++;
+            break;
+        case MenuKey::Enter:
+            return wifiPick();
+        case MenuKey::KeyR:
+            wifiSetView(WifiView::Scanning);
+            return MenuAct::WifiScan;
+        case MenuKey::Esc:
+            wifiSetView(WifiView::Main);
+            return MenuAct::WifiCloseNets;
+        default:
+            break;
+        }
+        if (netSel_ < netTop_) netTop_ = netSel_;
+        if (netSel_ >= netTop_ + menudraw::SVW_LIST_ROWS) netTop_ = netSel_ - menudraw::SVW_LIST_ROWS + 1;
+        return MenuAct::None;
+    }
+
+    // net_select: a secured network asks for its password, an open one connects, "Other
+    // network..." asks for the name first.
+    MenuAct wifiPick()
+    {
+        if (netSel_ >= netCount_) {
+            wfTyped_ = true;
+            wfSsid_[0] = 0;
+            beginText(WifiView::Ssid);
+            return MenuAct::None;
+        }
+        const WifiNet& n = nets_[netSel_];
+        memcpy(wfSsid_, n.ssid, sizeof wfSsid_);
+        wfTyped_ = false;
+        if (n.secure) {
+            beginText(WifiView::Password);
+            return MenuAct::None;
+        }
+        wipeText();
+        wifiSetView(WifiView::Main);
+        return MenuAct::WifiConnectNew;
+    }
+
+    template<class C>
+    void renderWifi(C& c)
+    {
+        using namespace menudraw;
+        if (full_) {
+            full_ = false;
+            wfInvalidate();
+        }
+        if (!netRunning_) {
+            if (wfDrawn_ < 0) {
+                sv_render_wide_frame(c, "WiFi", "ESC Back   F3 Exit");
+                c.setTextFont(2);
+                c.setTextDatum(TC_DATUM);
+                c.setTextColor(SVW_BLACK, SVW_GREEN);
+                c.drawString("Set Network On and restart", SVW_BOX_X + SVW_BOX_W / 2, SVW_BOX_Y + 84);
+                c.setTextDatum(TL_DATUM);
+                wfDrawn_ = 0;
+            }
+            return;
+        }
+        switch (wfView_) {
+        case WifiView::Main:
+            renderWifiMain(c);
+            break;
+        case WifiView::Scanning:
+            if (wfDrawn_ < 0) {
+                sv_render_wide_frame(c, "Config WiFi", "Scanning...   ESC Cancel   F3 Exit");
+                c.setTextFont(2);
+                c.setTextDatum(TC_DATUM);
+                c.setTextColor(SVW_BLACK, SVW_GREEN);
+                c.drawString("Scanning for WiFi networks...", SVW_BOX_X + SVW_BOX_W / 2, SVW_BOX_Y + 84);
+                c.setTextDatum(TL_DATUM);
+                wfDrawn_ = 0;
+            }
+            break;
+        case WifiView::Nets:
+            paintNets(c);
+            break;
+        default:
+            if (!wfTextDrawn_) {
+                netDrawn_ = -1;         // the list underneath, then the popup
+                paintNets(c);
+            }
+            paintTextPopup(c);
+            break;
+        }
+    }
+
+    template<class C>
+    void paintWifiStatus(C& c, bool force)
+    {
+        if (!force && strcmp(wfDrawnStatus_, status_) == 0) return;
+        strcpy(wfDrawnStatus_, status_);
+        menudraw::draw_status(c, status_);
+    }
+
+    // render_main: the whole screen, or what changed (the panel, the rows, the status).
+    template<class C>
+    void renderWifiMain(C& c)
+    {
+        using namespace menudraw;
+        if (wfDrawn_ < 0) {
+            sv_render_wide_frame(c, "WiFi", "Up/Dn   ENTER Select   ESC Back   F3 Exit");
+            paintWifiPanel(c);
+            for (int i = 0; i < int(WifiRow::Count); i++) paintWifiRow(c, i, i == wfRow_);
+            wfPanelDirty_ = wfRowsDirty_ = false;
+            paintWifiStatus(c, true);
+        } else if (!wfForget_) {
+            if (wfPanelDirty_) {
+                paintWifiPanel(c);
+                wfPanelDirty_ = false;
+            }
+            if (wfRowsDirty_) {
+                for (int i = 0; i < int(WifiRow::Count); i++) paintWifiRow(c, i, i == wfRow_);
+                wfRowsDirty_ = false;
+            } else if (wfDrawn_ != wfRow_) {
+                paintWifiRow(c, wfDrawn_, false);
+                paintWifiRow(c, wfRow_, true);
+            }
+            paintWifiStatus(c, false);
+        }
+        wfDrawn_ = wfRow_;
+        if (wfForget_) paintForget(c);
+    }
+
+    // draw_status_panel: big signal bars (accent when connected, grey otherwise), the State,
+    // SSID, IP and DriveWire lines, and a fifth for a note. Never the password.
+    template<class C>
+    void paintWifiPanel(C& c) const
+    {
+        using namespace menudraw;
+        const int x = SVW_LIST_X, y = WIFI_PANEL_Y, w = SVW_LIST_W;
+        const bool up = panel_.ip[0] != 0;
+        c.fillRect(x, y, w, WIFI_PANEL_H, SVW_WHITE);
+        c.drawRect(x, y, w, WIFI_PANEL_H, SVW_DKBLUE);
+        for (int b = 0; b < 4; b++) {           // 64x28 signal bars
+            const int h = 7 + b * 7;
+            c.fillRect(x + 16 + b * 16, y + 10 + 28 - h, 12, h, up ? SVW_DKBLUE : SVW_GRAY);
+        }
+        const char* const labels[4] = {"State", "SSID", "IP", "DriveWire"};
+        const char* const values[4] = {panel_.state, panel_.ssid[0] ? panel_.ssid : "-", panel_.ip,
+                                       panel_.dw[0] ? panel_.dw : "Off"};
+        c.setTextFont(1);
+        c.setTextDatum(TL_DATUM);
+        for (int i = 0; i < 4; i++) {
+            const int ty = y + 2 + i * WIFI_PANEL_PITCH;
+            c.setTextColor(SVW_BLACK, SVW_WHITE);
+            c.drawString(labels[i], x + 104, ty);
+            c.setTextColor(SVW_DKBLUE, SVW_WHITE);
+            c.drawString(values[i], x + 160, ty);
+        }
+        if (wfNote_[0]) {
+            c.setTextColor(SVW_RED, SVW_WHITE);
+            c.drawString(wfNote_, x + 104, y + 2 + 4 * WIFI_PANEL_PITCH);
+        }
+    }
+
+    template<class C>
+    void paintWifiRow(C& c, int i, bool hl) const
+    {
+        using namespace menudraw;
+        static const char* const kLabel[] = {"Config WiFi", "Connect (saved)", "Stop / Disconnect", "Forget Credentials"};
+        static const uint8_t kIcon[] = {ROW_ICON_WIFI, ROW_ICON_CHECK, ROW_ICON_STOP, ROW_ICON_CROSS};
+        const char* value = WifiRow(i) == WifiRow::Connect ? (wfSaved_[0] ? wfSaved_ : "none") : nullptr;
+        const int y = WIFI_LIST_Y + i * SVW_ROW_H;
+        sv_render_wide_row(c, y, kLabel[i], value, hl);
+        draw_row_icon(c, kIcon[i], SVW_ICON_X, y + 2, hl ? SVW_DKBLUE : SVW_GREEN, hl ? SVW_WHITE : SVW_BLACK);
+    }
+
+    template<class C>
+    void paintForget(C& c)
+    {
+        using namespace menudraw;
+        const bool all = wfPopDrawn_ < 0;
+        if (!all && wfPopDrawn_ == wfPopSel_) return;
+        const int ry = sv_render_popup(c, "Forget credentials?", "Forget the saved WiFi network?", nullptr, 2, all);
+        static const char* const kLabel[2] = {"No", "Yes"};
+        for (int i = 0; i < 2; i++) {
+            if (!all && i != wfPopSel_ && i != wfPopDrawn_) continue;
+            sv_render_popup_row(c, ry + i * SVP_ROW_H, kLabel[i], nullptr, i == wfPopSel_);
+        }
+        wfPopDrawn_ = wfPopSel_;
+    }
+
+    // render_nets: the whole list after a scroll, else the two rows a move changed.
+    template<class C>
+    void paintNets(C& c)
+    {
+        using namespace menudraw;
+        const int total = netCount_ + 1;
+        if (netDrawn_ < 0 || netDrawnTop_ != netTop_) {
+            if (netDrawn_ < 0) {
+                sv_render_wide_frame(c, "Config WiFi", "Up/Dn   ENTER Select   R Rescan   ESC Back   F3 Exit");
+                if (netCount_ == 0) {
+                    c.setTextFont(1);
+                    c.setTextDatum(TC_DATUM);
+                    c.setTextColor(SVW_DIM, SVW_GREEN);
+                    c.drawString("(no networks found - press R to scan again)", SVW_BOX_X + SVW_BOX_W / 2,
+                                 SVW_LIST_Y + SVW_ROW_H + 8);
+                    c.setTextDatum(TL_DATUM);
+                }
+                paintWifiStatus(c, true);
+            }
+            for (int r = 0; r < SVW_LIST_ROWS && netTop_ + r < total; r++) paintNetRow(c, netTop_ + r, netTop_ + r == netSel_);
+        } else if (netDrawn_ != netSel_) {
+            paintNetRow(c, netDrawn_, false);
+            paintNetRow(c, netSel_, true);
+        }
+        // Thin scrollbar on the right, only when the list is longer than the page.
+        if (total > SVW_LIST_ROWS) {
+            const int x = SVW_LIST_X + SVW_LIST_W - 4, h = SVW_LIST_ROWS * SVW_ROW_H;
+            int len = h * SVW_LIST_ROWS / total;
+            if (len < 8) len = 8;
+            const int pos = (h - len) * netTop_ / (total - SVW_LIST_ROWS);
+            c.fillRect(x, SVW_LIST_Y, 3, h, SVW_GREEN);
+            c.fillRect(x, SVW_LIST_Y + pos, 3, len, SVW_DKBLUE);
+        }
+        netDrawn_ = netSel_;
+        netDrawnTop_ = netTop_;
+        paintWifiStatus(c, false);
+    }
+
+    template<class C>
+    void paintNetRow(C& c, int idx, bool hl) const
+    {
+        using namespace menudraw;
+        const int y = SVW_LIST_Y + (idx - netTop_) * SVW_ROW_H;
+        const uint16_t fg = hl ? SVW_WHITE : SVW_BLACK, bg = hl ? SVW_DKBLUE : SVW_GREEN;
+        if (idx >= netCount_) {
+            sv_render_wide_row(c, y, "Other network...", nullptr, hl);
+            draw_row_icon(c, ROW_ICON_KEYBOARD, SVW_ICON_X, y + 2, bg, fg);
+            return;
+        }
+        const WifiNet& n = nets_[idx];
+        sv_render_wide_row(c, y, n.ssid, n.secure ? nullptr : "open", hl);
+        draw_signal(c, SVW_ICON_X, y + 2, n.rssi, fg);
+        if (n.secure) draw_lock(c, SVW_LIST_X + SVW_LIST_W - 28, y + 2, fg, bg);
+    }
+
+    // render_text_popup: one input field over the list, the text as typed with its tail
+    // kept in view (the last 39 characters and a _ cursor). Only the field after a key.
+    template<class C>
+    void paintTextPopup(C& c)
+    {
+        using namespace menudraw;
+        const bool pass = wfView_ == WifiView::Password;
+        const bool all = !wfTextDrawn_;
+        if (!all && !wfFieldDirty_) return;
+        char msg1[SVP_MSG_COLS + 1];
+        const char* msg2;
+        if (pass) {
+            snprintf(msg1, sizeof msg1, "Network: %.30s", wfSsid_);
+            msg2 = wfMsg_ == kMsgShort ? "A password needs at least 8 characters."
+                   : wfMsg_ == kMsgSpaces ? "No spaces at the start or the end."
+                   : wfTyped_ ? "ENTER connects (empty = open network)."
+                              : "ENTER connects, ESC goes back.";
+        } else {
+            snprintf(msg1, sizeof msg1, "Type the network name (SSID).");
+            msg2 = wfMsg_ == kMsgSpaces ? "No spaces at the start or the end." : "ENTER continues, ESC goes back.";
+        }
+        const int ry = sv_render_popup(c, pass ? "WiFi password" : "Network name", msg1, msg2, 1, all);
+        wfTextDrawn_ = true;
+        wfFieldDirty_ = false;
+        char field[kWifiPassMax + 2];
+        const size_t len = strlen(wfText_), keep = 39;
+        snprintf(field, sizeof field, "%s_", len > keep ? wfText_ + len - keep : wfText_);
+        // Fewer if wide glyphs would run past the row (font 2, as the row draws it).
+        c.setTextFont(2);
+        const char* shown = field;
+        while (shown[1] && c.textWidth(shown) > kFieldMaxW) shown++;
+        sv_render_popup_row(c, ry, shown, nullptr, true);
+        for (volatile char* p = field; p < field + sizeof field; p++) *p = 0;
+    }
+
+    // --- the DriveWire screen (Task 46) -----------------------------------------------
+
+    const char* keyModeName() const { return settings_.positional ? "Positional" : "Symbol"; }
+    const char* dwSetupText() const
+    {
+        if (!dwSavedOn_) return "Off";
+        if (!settings_.network) return "On (Network Off)";
+        return dwSaved_.host[0] ? "On" : "On (no host)";
+    }
+    void dwInvalidate()
+    {
+        dwDrawn_ = -1;
+        dwPopDrawn_ = -1;
+        dwTextDrawn_ = false;
+    }
+    void openDw()
+    {
+        screen_ = MenuScreen::DriveWire;
+        dwRow_ = 0;
+        dwEdit_ = DwEdit::None;
+        dwConfirm_ = false;
+        dwInvalidate();
+        full_ = true;
+    }
+    void dwBack()
+    {
+        backTo(MenuScreen::Network, int(NetworkRow::DriveWire));
+    }
+    void dwBeginEdit(DwEdit e)
+    {
+        wipeText();
+        if (e == DwEdit::Host) snprintf(wfText_, sizeof wfText_, "%s", dwSaved_.host);
+        else snprintf(wfText_, sizeof wfText_, "%u", unsigned(dwSaved_.port));
+        dwEdit_ = e;
+        dwTextDrawn_ = false;
+    }
+    // The box closes: the screen underneath, whole.
+    void dwEndEdit()
+    {
+        wipeText();
+        dwEdit_ = DwEdit::None;
+        dwInvalidate();
+    }
+
+    MenuAct dwKey(MenuKey k)
+    {
+        if (dwEdit_ != DwEdit::None) return MenuAct::None;     // the box takes textKey's
+        if (dwConfirm_) {
+            // Restart the board? No / Yes, No first.
+            switch (k) {
+            case MenuKey::Up:   dwPopSel_ = 0; return MenuAct::None;
+            case MenuKey::Down: dwPopSel_ = 1; return MenuAct::None;
+            case MenuKey::Esc:
+            case MenuKey::Enter: {
+                const bool yes = k == MenuKey::Enter && dwPopSel_ == 1;
+                dwConfirm_ = false;
+                dwInvalidate();
+                return yes ? MenuAct::DwRestart : MenuAct::None;
+            }
+            default: return MenuAct::None;
+            }
+        }
+        switch (k) {
+        case MenuKey::Up:
+            if (dwRow_ > 0) dwRow_--;
+            return MenuAct::None;
+        case MenuKey::Down:
+            if (dwRow_ < int(DwRow::Count) - 1) dwRow_++;
+            return MenuAct::None;
+        case MenuKey::Esc:
+            dwBack();
+            return MenuAct::None;
+        case MenuKey::Enter:
+        case MenuKey::Left:
+        case MenuKey::Right:
+            break;
+        default:
+            return MenuAct::None;
+        }
+        switch (DwRow(dwRow_)) {
+        case DwRow::Enable:
+            dwPendOn_ = !dwSavedOn_;
+            dwPend_ = dwSaved_;
+            return MenuAct::DwToggle;
+        case DwRow::Server:
+            if (k == MenuKey::Enter) dwBeginEdit(DwEdit::Host);
+            return MenuAct::None;
+        case DwRow::Port:
+            if (k == MenuKey::Enter) dwBeginEdit(DwEdit::Port);
+            return MenuAct::None;
+        default:
+            if (k != MenuKey::Enter) return MenuAct::None;
+            dwConfirm_ = true;
+            dwPopSel_ = 0;
+            dwPopDrawn_ = -1;
+            return MenuAct::None;
+        }
+    }
+
+    // The host or port box: Enter saves a good value (DwSave), or gives the reason on the
+    // status line and stays; Esc closes it, saving nothing. Repeats type and delete.
+    MenuAct dwTextKey(TextKey k, uint8_t ascii, bool first)
+    {
+        const bool host = dwEdit_ == DwEdit::Host;
+        const size_t len = strlen(wfText_);
+        switch (k) {
+        case TextKey::Esc:
+            if (!first) return MenuAct::None;
+            status_[0] = 0;
+            dwEndEdit();
+            return MenuAct::None;
+        case TextKey::Enter: {
+            if (!first) return MenuAct::None;
+            NetDw dw = dwSaved_;
+            if (host) {
+                if (!netCfgDwHostOk(wfText_)) {
+                    setStatus("Host: letters, digits, . and - only");
+                    return MenuAct::None;
+                }
+                memset(dw.host, 0, sizeof dw.host);
+                memcpy(dw.host, wfText_, len);
+            } else if (!netCfgDwPortParse(wfText_, &dw.port)) {
+                setStatus("Port: a number from 1 to 65535");
+                return MenuAct::None;
+            }
+            status_[0] = 0;
+            dwPendOn_ = dwSavedOn_;
+            dwPend_ = dw;
+            dwEndEdit();
+            return MenuAct::DwSave;
+        }
+        case TextKey::Backspace:
+            if (len > 0) wfText_[len - 1] = 0;
+            dwFieldDirty_ = true;
+            return MenuAct::None;
+        default: {
+            const bool ok = host ? ascii >= 0x20 && ascii < 0x7F && len < kDwHostMax
+                                 : ascii >= '0' && ascii <= '9' && len < 5;
+            if (ok) {
+                wfText_[len] = char(ascii);
+                wfText_[len + 1] = 0;
+                dwFieldDirty_ = true;
+            }
+            return MenuAct::None;
+        }
+        }
+    }
+
+    // As renderWifiMain: the whole screen, or what changed (the panel, the rows, the status),
+    // then the box or the popup over it.
+    template<class C>
+    void renderDw(C& c)
+    {
+        using namespace menudraw;
+        if (full_) {
+            full_ = false;
+            dwInvalidate();
+        }
+        const bool over = dwConfirm_ || dwEdit_ != DwEdit::None;
+        if (dwDrawn_ < 0) {
+            sv_render_wide_frame(c, "DriveWire setup", kListHint);
+            paintDwPanel(c);
+            for (int i = 0; i < int(DwRow::Count); i++) paintDwRow(c, i, i == dwRow_);
+            dwPanelDirty_ = dwRowsDirty_ = false;
+            paintWifiStatus(c, true);
+        } else {
+            if (!over) {
+                if (dwPanelDirty_) {
+                    paintDwPanel(c);
+                    dwPanelDirty_ = false;
+                }
+                if (dwRowsDirty_) {
+                    for (int i = 0; i < int(DwRow::Count); i++) paintDwRow(c, i, i == dwRow_);
+                    dwRowsDirty_ = false;
+                } else if (dwDrawn_ != dwRow_) {
+                    paintDwRow(c, dwDrawn_, false);
+                    paintDwRow(c, dwRow_, true);
+                }
+            }
+            paintWifiStatus(c, false);  // under the box: a reason shows with it
+        }
+        dwDrawn_ = dwRow_;
+        if (dwConfirm_) paintDwConfirm(c);
+        else if (dwEdit_ != DwEdit::None) paintDwText(c);
+    }
+
+    // The WiFi panel's box: the link, the bytes, and "Restart to apply" while the file
+    // differs from what runs.
+    template<class C>
+    void paintDwPanel(C& c) const
+    {
+        using namespace menudraw;
+        const int x = SVW_LIST_X, y = WIFI_PANEL_Y, w = SVW_LIST_W;
+        c.fillRect(x, y, w, WIFI_PANEL_H, SVW_WHITE);
+        c.drawRect(x, y, w, WIFI_PANEL_H, SVW_DKBLUE);
+        char bytes[48];
+        snprintf(bytes, sizeof bytes, "%u to the server, %u from it", unsigned(dwTo_), unsigned(dwFrom_));
+        const char* const labels[2] = {"Link", "Bytes"};
+        c.setTextFont(1);
+        c.setTextDatum(TL_DATUM);
+        // A long host can make the link line wider than the panel: cut, with a ~.
+        char link[sizeof dwLink_];
+        snprintf(link, sizeof link, "%s", dwLink_);
+        for (size_t n = strlen(link); n > 1 && c.textWidth(link) > w - 64 - 8; n--) {
+            link[n - 2] = '~';
+            link[n - 1] = 0;
+        }
+        const char* const values[2] = {link, bytes};
+        for (int i = 0; i < 2; i++) {
+            const int ty = y + 6 + i * WIFI_PANEL_PITCH;
+            c.setTextColor(SVW_BLACK, SVW_WHITE);
+            c.drawString(labels[i], x + 16, ty);
+            c.setTextColor(SVW_DKBLUE, SVW_WHITE);
+            c.drawString(values[i], x + 64, ty);
+        }
+        if (dwNeedsRestart()) {
+            c.setTextColor(SVW_RED, SVW_WHITE);
+            c.drawString("Restart to apply", x + 64, y + 6 + 3 * WIFI_PANEL_PITCH);
+        }
+    }
+
+    template<class C>
+    void paintDwRow(C& c, int i, bool hl) const
+    {
+        using namespace menudraw;
+        static const char* const kLabel[] = {"DriveWire", "Server", "Port", "Restart now"};
+        static const uint8_t kIcon[] = {ROW_ICON_CHECK, ROW_ICON_WIFI, ROW_ICON_PAGE, ROW_ICON_STOP};
+        static_assert(sizeof kIcon == size_t(DwRow::Count), "an icon a row");
+        char port[8];
+        const char* value = nullptr;
+        switch (DwRow(i)) {
+        case DwRow::Enable: value = dwSavedOn_ ? "On" : "Off"; break;
+        case DwRow::Server: value = dwSaved_.host[0] ? dwSaved_.host : "none"; break;
+        case DwRow::Port:
+            snprintf(port, sizeof port, "%u", unsigned(dwSaved_.port));
+            value = port;
+            break;
+        default: break;
+        }
+        const int y = WIFI_LIST_Y + i * SVW_ROW_H;
+        sv_render_wide_row(c, y, kLabel[i], value, hl);
+        draw_row_icon(c, kIcon[i], SVW_ICON_X, y + 2, hl ? SVW_DKBLUE : SVW_GREEN, hl ? SVW_WHITE : SVW_BLACK);
+    }
+
+    template<class C>
+    void paintDwConfirm(C& c)
+    {
+        using namespace menudraw;
+        const bool all = dwPopDrawn_ < 0;
+        if (!all && dwPopDrawn_ == dwPopSel_) return;
+        const int ry = sv_render_popup(c, "Restart now", "Restart the board?", "The saved settings apply after it.", 2, all);
+        static const char* const kLabel[2] = {"No", "Yes"};
+        for (int i = 0; i < 2; i++) {
+            if (!all && i != dwPopSel_ && i != dwPopDrawn_) continue;
+            sv_render_popup_row(c, ry + i * SVP_ROW_H, kLabel[i], nullptr, i == dwPopSel_);
+        }
+        dwPopDrawn_ = dwPopSel_;
+    }
+
+    // The entry box, as the WiFi one: the text with its tail in view and a _ cursor; only the
+    // field after a key.
+    template<class C>
+    void paintDwText(C& c)
+    {
+        using namespace menudraw;
+        const bool host = dwEdit_ == DwEdit::Host;
+        const bool all = !dwTextDrawn_;
+        if (!all && !dwFieldDirty_) return;
+        const int ry = sv_render_popup(c, host ? "DriveWire server" : "DriveWire port",
+                                       host ? "IPv4 address or name; empty for none." : "The server's TCP port, 1 to 65535.",
+                                       "ENTER saves, ESC cancels.", 1, all);
+        dwTextDrawn_ = true;
+        dwFieldDirty_ = false;
+        char field[kDwHostMax + 2];
+        const size_t len = strlen(wfText_), keep = 39;
+        snprintf(field, sizeof field, "%s_", len > keep ? wfText_ + len - keep : wfText_);
+        c.setTextFont(2);
+        const char* shown = field;
+        while (shown[1] && c.textWidth(shown) > kFieldMaxW) shown++;
+        sv_render_popup_row(c, ry, shown, nullptr, true);
+    }
+
+    // --- painting -----------------------------------------------------------------
+
+    int cursorNow() const
+    {
+        switch (screen_) {
+        case MenuScreen::Main:    return tile_;
+        case MenuScreen::Browser: return listCursor_;
+        case MenuScreen::About:   return 0;
+        default:                  return row_;
+        }
+    }
+
+    static constexpr const char* kListHint = "Up/Dn   <- -> Change   ENTER Select   ESC Back   F3 Exit";
+
+    template<class C>
+    void paintScreen(C& c)
+    {
+        using namespace menudraw;
+        switch (screen_) {
+        case MenuScreen::Main:
+            sv_render_wide_frame(c, "COCO SUPERVISOR", "Arrows   ENTER Select   ESC/F3 Exit");
+            for (int i = 0; i < kTiles; i++) paintTile(c, i, i == tile_);
+            return;
+        case MenuScreen::About: {
+            char ver[48], date[11], stats[48];
+            firmwareBuildDate(date, buildDate_);
+            snprintf(ver, sizeof ver, "v" FIRMWARE_VERSION "  Build %s", date);
+            snprintf(stats, sizeof stats, "Heap:%uK  PSRAM:%uK", heapK_, psramK_);
+            about_render(c, ver, stats);
+            return;
+        }
+        case MenuScreen::Browser: {
+            char title[48];
+            if (drive_ >= kMenuHardDisk0) snprintf(title, sizeof title, "Hard disk %d: pick a .vhd", drive_ - kMenuHardDisk0);
+            else snprintf(title, sizeof title, "Drive %d: pick a disk", drive_);
+            sv_render_wide_frame(c, title, "Up/Dn  PgUp/PgDn  Home/End   ENTER Open   ESC Back   F3 Exit");
+            paintFolderLine(c);
+            paintList(c);
+            draw_status(c, statusText());
+            return;
+        }
+        default: {
+            const char* title = screen_ == MenuScreen::Disks      ? "Disk Manager"
+                                : screen_ == MenuScreen::Machine  ? "Machine"
+                                : screen_ == MenuScreen::Keyboard ? "Keyboard"
+                                : screen_ == MenuScreen::Network  ? "Network"
+                                                                  : "Settings";
+            sv_render_wide_frame(c, title, kListHint);
+            for (int i = topRow(); i < topRow() + visibleRows(); i++) paintRow(c, i, i == row_);
+            drawnRowsTop_ = rowsTop_;
+            draw_status(c, statusText());
+            return;
+        }
+        }
+    }
+
+    template<class C>
+    void paintChanges(C& c)
+    {
+        using namespace menudraw;
+        const int cursor = cursorNow();
+        switch (screen_) {
+        case MenuScreen::Main:
+            if (drawnCursor_ != cursor) {
+                paintTile(c, drawnCursor_, false);
+                paintTile(c, cursor, true);
+            }
+            break;
+        case MenuScreen::About:
+            break;
+        case MenuScreen::Browser:
+            if (listDirty_) {
+                paintFolderLine(c);
+                paintList(c);
+            } else if (drawnTop_ != listTop_) {
+                paintList(c);
+                paintPosition(c);
+            } else if (drawnCursor_ != cursor) {
+                paintFileRow(c, drawnCursor_ - listTop_);
+                paintFileRow(c, cursor - listTop_);
+                paintPosition(c);
+            }
+            break;
+        default: {
+            uint16_t rows = dirtyRows_;
+            if (drawnCursor_ != cursor) rows |= uint16_t((1u << drawnCursor_) | (1u << cursor));
+            if (drawnRowsTop_ != rowsTop_) {
+                rows = 0xFFFF;                  // a scroll: the whole list
+                drawnRowsTop_ = rowsTop_;
+            }
+            for (int i = topRow(); i < topRow() + visibleRows(); i++)
+                if (rows & (1u << i)) paintRow(c, i, i == cursor);
+            break;
+        }
+        }
+        dirtyRows_ = 0;
+        listDirty_ = false;
+        drawnCursor_ = cursor;
+        drawnTop_ = listTop_;
+        if (screen_ != MenuScreen::Main && screen_ != MenuScreen::About && strcmp(drawnStatus_, statusText()) != 0) {
+            strcpy(drawnStatus_, statusText());
+            draw_status(c, drawnStatus_);
+        }
+    }
+
+    template<class C>
+    void paintTile(C& c, int i, bool selected) const
+    {
+        static const char* const kLabel[kTiles] = {"Disks", "Machine", "Setup", "Reset", "About", "Resume"};
+        menudraw::draw_tile(c, i, kLabel[i], i, selected);  // the icons are in tile order
+    }
+
+    // One row of a list screen: its label, value and icon.
+    template<class C>
+    void paintRow(C& c, int i, bool hl) const
+    {
+        using namespace menudraw;
+        static const char* const kArtifact[3] = {"Off", "A", "B"};
+        const char* label = "";
+        const char* value = nullptr;
+        char buf[kMenuNameCols + 1];
+        int icon = ROW_ICON_PAGE;
+        if (screen_ == MenuScreen::Disks) {
+            static const char* const kLabel[] = {"Drive 0", "Drive 1", "Hard disk 0", "Hard disk 1", "Eject", "New blank disk"};
+            label = kLabel[i];
+            switch (DisksRow(i)) {
+            case DisksRow::Eject:
+                driveLabel(ejectDrive_, buf, sizeof buf);
+                value = buf;
+                icon = ROW_ICON_CROSS;
+                break;
+            case DisksRow::NewBlank:
+                driveLabel(blankDrive_, buf, sizeof buf);
+                value = buf;
+                icon = ROW_ICON_PAGE;
+                break;
+            default:
+                value = driveEmpty(i) ? "(empty)" : driveName_[i];
+                icon = i >= kMenuHardDisk0 ? ROW_ICON_HARDDISK : ROW_ICON_SD;
+                break;
+            }
+        } else if (screen_ == MenuScreen::Machine) {
+            static const char* const kLabel[] = {"Memory", "CPU", "Monitor", "COMPOSITE-RGB Artifact"};
+            static const uint8_t kIcon[] = {ROW_ICON_PAGE, ROW_ICON_CHIP, ROW_ICON_MACHINE, ROW_ICON_CHECK};
+            label = kLabel[i];
+            icon = kIcon[i];
+            switch (MachineRow(i)) {
+            case MachineRow::Memory:  value = settings_.ram2M ? "2048K" : "512K"; break;
+            case MachineRow::Cpu:     value = settings_.cpu6309 ? "HD6309" : "MC6809"; break;
+            case MachineRow::Monitor: value = settings_.composite ? "Composite" : "RGB"; break;
+            default:                  value = kArtifact[settings_.artifact % 3]; break;
+            }
+        } else if (screen_ == MenuScreen::Keyboard) {
+            static const char* const kLabel[] = {"Keyboard Mode", "Keyboard Language", "Key Mapper"};
+            static const uint8_t kIcon[] = {ROW_ICON_KEYBOARD, ROW_ICON_LANGUAGE, ROW_ICON_KEYCAP};
+            static_assert(sizeof kLabel / sizeof kLabel[0] == size_t(KeyboardRow::Count), "a label a row");
+            static_assert(sizeof kIcon == size_t(KeyboardRow::Count), "an icon a row");
+            label = kLabel[i];
+            icon = kIcon[i];
+            switch (KeyboardRow(i)) {
+            case KeyboardRow::Mode:     value = keyModeName(); break;
+            case KeyboardRow::Language: value = emu::kbdLangName(emu::KbdLang(settings_.lang)); break;
+            default:
+                if (const int n = mappedNow()) snprintf(buf, sizeof buf, "%d mapped", n);
+                else buf[0] = 0;
+                value = buf;
+                break;
+            }
+        } else if (screen_ == MenuScreen::Network) {
+            static const char* const kLabel[] = {"Network", "WiFi", "DriveWire", "Debug Server"};
+            static const uint8_t kIcon[] = {ROW_ICON_WIFI, ROW_ICON_WIFI, ROW_ICON_HARDDISK, ROW_ICON_CHECK};
+            static_assert(sizeof kLabel / sizeof kLabel[0] == size_t(NetworkRow::Count), "a label a row");
+            static_assert(sizeof kIcon == size_t(NetworkRow::Count), "an icon a row");
+            label = kLabel[i];
+            icon = kIcon[i];
+            switch (NetworkRow(i)) {
+            case NetworkRow::Network:
+                // "(restart)": saved for the next boot, not what this boot has.
+                snprintf(buf, sizeof buf, "%s%s", settings_.network ? "On" : "Off",
+                         settings_.network != netRunning_ ? " (restart)" : "");
+                value = buf;
+                break;
+            case NetworkRow::Wifi:      value = wifi_; break;
+            case NetworkRow::DriveWire: value = dwSetupText(); break;
+            default:                    value = debugText_[0] ? debugText_ : "Off"; break;
+            }
+        } else {
+            static const char* const kLabel[] = {"Joystick", "Keyboard", "Perf overlay", "Network"};
+            static const uint8_t kIcon[] = {ROW_ICON_JOYSTICK, ROW_ICON_KEYBOARD, ROW_ICON_SPEEDO, ROW_ICON_WIFI};
+            static_assert(sizeof kLabel / sizeof kLabel[0] == size_t(SetupRow::Count), "a label a row");
+            static_assert(sizeof kIcon == size_t(SetupRow::Count), "an icon a row");
+            label = kLabel[i];
+            icon = kIcon[i];
+            switch (SetupRow(i)) {
+            case SetupRow::Joystick: value = settings_.joyLeft ? "Left" : "Right"; break;
+            case SetupRow::Keyboard:
+                // A summary of the Keyboard screen: "Symbol, English (US)".
+                snprintf(buf, sizeof buf, "%s, %s", keyModeName(), emu::kbdLangName(emu::KbdLang(settings_.lang)));
+                value = buf;
+                break;
+            case SetupRow::Network:
+                // The saved setting, and the IP when connected: "On 192.168.8.190".
+                snprintf(buf, sizeof buf, "%s%s%.15s", settings_.network ? "On" : "Off", wifiIsIp() ? " " : "",
+                         wifiIsIp() ? wifi_ : "");
+                value = buf;
+                break;
+            default:                 value = settings_.perfOn ? "On" : "Off"; break;
+            }
+        }
+        const int y = rowY(i);
+        sv_render_wide_row(c, y, label, value, hl);
+        draw_row_icon(c, icon, SVW_ICON_X, y + 2, hl ? SVW_DKBLUE : SVW_GREEN, hl ? SVW_WHITE : SVW_BLACK);
+        // Hidden rows: a small arrow at the list's right edge, on the first / last row shown.
+        const uint16_t ink = hl ? SVW_WHITE : SVW_DKBLUE;
+        const int ax = SVW_LIST_X + SVW_LIST_W - 6;
+        if (i == topRow() && topRow() > 0)
+            for (int k = 0; k < 4; k++) c.fillRect(ax - k, y + 4 + k, 2 * k + 1, 1, ink);
+        if (i == topRow() + visibleRows() - 1 && i < rowCount() - 1)
+            for (int k = 0; k < 4; k++) c.fillRect(ax - (3 - k), y + 4 + k, 2 * (3 - k) + 1, 1, ink);
+    }
+
+    template<class C>
+    void paintFolderLine(C& c) const
+    {
+        using namespace menudraw;
+        char t[kMenuCols + 1];
+        menuShortFolder(folder_, t);
+        c.fillRect(FB_LIST_X, FB_FOLDER_Y - 1, FB_LIST_W, 10, SVW_GREEN);
+        c.setTextFont(1);
+        c.setTextDatum(TL_DATUM);
+        c.setTextColor(SVW_BLACK, SVW_GREEN);
+        c.drawString(t, FB_LIST_X + 8, FB_FOLDER_Y);
+        paintPosition(c);
+    }
+
+    // "cursor/count" at the right of the folder line.
+    template<class C>
+    void paintPosition(C& c) const
+    {
+        using namespace menudraw;
+        constexpr int x = FB_LIST_X + 8 + kMenuCols * 8 + 8;
+        char pos[16];
+        const int n = list_.size();
+        snprintf(pos, sizeof pos, "%d/%d", n ? listCursor_ + 1 : 0, n);
+        c.fillRect(x, FB_FOLDER_Y - 1, FB_LIST_X + FB_LIST_W - x, 10, SVW_GREEN);
+        c.setTextFont(1);
+        c.setTextColor(SVW_DKBLUE, SVW_GREEN);
+        c.setTextDatum(TR_DATUM);
+        c.drawString(pos, FB_LIST_X + FB_LIST_W - 8, FB_FOLDER_Y);
+        c.setTextDatum(TL_DATUM);
+    }
+
+    template<class C>
+    void paintList(C& c) const
+    {
+        for (int r = 0; r < menudraw::FB_ROWS; r++) paintFileRow(c, r);
+        menudraw::draw_list_scrollbar(c, list_.size(), listTop_);
+    }
+
+    // draw_file_row: an icon, the name, <DIR> right-aligned for a folder. The selected row
+    // is a full-width accent bar with white text.
+    template<class C>
+    void paintFileRow(C& c, int r) const
+    {
+        using namespace menudraw;
+        const int idx = listTop_ + r;
+        const int y = FB_LIST_Y + r * FB_ROW_H;
+        const bool hl = idx == listCursor_;
+        const uint16_t bg = hl ? SVW_DKBLUE : SVW_GREEN;
+        c.fillRect(FB_LIST_X, y, FB_LIST_W, FB_ROW_H, bg);
+        if (idx >= list_.size()) return;
+        const FolderList::Kind kind = list_.kind(idx);
+        if (kind != FolderList::Kind::Disk) draw_tiny_folder(c, FB_LIST_X + 4, y + 1);
+        else if (drive_ >= kMenuHardDisk0) draw_tiny_hd(c, FB_LIST_X + 4, y + 1);
+        else draw_tiny_disk(c, FB_LIST_X + 4, y + 1);
+        char name[kMenuNameCols + 1];
+        menuDisplayName(list_.name(idx), name);
+        c.setTextFont(1);
+        c.setTextDatum(TL_DATUM);
+        c.setTextColor(hl ? SVW_WHITE : SVW_BLACK, bg);
+        c.drawString(name, FB_LIST_X + 24, y + 1);
+        if (kind != FolderList::Kind::Disk) {
+            c.setTextColor(hl ? SVW_WHITE : SVW_DKBLUE, bg);
+            c.setTextDatum(TR_DATUM);
+            c.drawString("<DIR>", FB_LIST_X + FB_LIST_W - 8, y + 1);
+            c.setTextDatum(TL_DATUM);
+        }
+    }
+
+    template<class C>
+    void paintPopup(C& c)
+    {
+        using namespace menudraw;
+        const char* title;
+        const char* msg;
+        char line[SVP_MSG_COLS + 1];
+        const char* labels[3];
+        const char* current = "(current)";
+        int now = -1;
+        const int count = popupCount();
+        if (popup_ == MenuPopup::Reset) {
+            title = "Reset machine?";
+            msg = "A hard reset is a power cycle.";
+            labels[0] = "Soft reset";
+            labels[1] = "Hard reset";
+            labels[2] = "Cancel";
+        } else if (confirming_) {
+            title = "Hard reset?";
+            if (popup_ == MenuPopup::Memory)
+                snprintf(line, sizeof line, "Set CoCo 3 memory to %s and reset?", pending_ ? "2048K" : "512K");
+            else snprintf(line, sizeof line, "Switch to the %s and reset?", pending_ ? "HD6309" : "MC6809");
+            msg = line;
+            labels[0] = "No";
+            labels[1] = "Yes";
+        } else if (popup_ == MenuPopup::Memory) {
+            title = "CoCo 3 Memory";
+            msg = "Changing memory hard-resets the CoCo.";
+            labels[0] = "512K";
+            labels[1] = "2048K (2 MB)";
+            now = int(ram2MApplied_);
+        } else {
+            title = "Choose CPU";
+            msg = "Changing the CPU hard-resets the CoCo.";
+            labels[0] = "6809  (Motorola MC6809)";
+            labels[1] = "6309  (Hitachi HD6309)";
+            now = int(cpu6309Applied_);
+        }
+        const bool all = popFull_;
+        const int ry = sv_render_popup(c, title, msg, nullptr, count, all);
+        for (int i = 0; i < count; i++) {
+            if (!all && (drawnPopSel_ == popSel_ || (i != popSel_ && i != drawnPopSel_))) continue;
+            sv_render_popup_row(c, ry + i * SVP_ROW_H, labels[i], i == now ? current : nullptr, i == popSel_);
+        }
+        popFull_ = false;
+        drawnPopSel_ = popSel_;
     }
 
     FolderList list_;
     MenuSettings settings_;
-    int cursor_ = 0, drive_ = 0, blankDrive_ = 0, ejectDrive_ = 0;
-    bool inList_ = false;
-    bool ram2MApplied_ = false;            // what the machine has: settings_.ram2M is the row's choice
-    bool cpu6309Applied_ = false;          // and the same for settings_.cpu6309
+    int mapped_ = 0;            // keys bound in the Key Mapper, when there is no remap_ to ask
+    emu::KeyRemap* remap_ = nullptr;
+    const char* (*namer_)(uint16_t vk) = nullptr;
+    KmState kmState_ = KmState::List;
+    KmPopup kmPop_ = KmPopup::None;
+    int kmSel_ = 0, kmCapture_ = 0, kmPopSel_ = 0;
+    uint16_t kmPendingId_ = 0, kmPendingVk_ = 0;
+    char kmHint_[kMenuCols + 1] = {};      // what the hint line shows: the hint, or the status
+    bool kmHintDirty_ = false;             // a frame was painted: its hint is the default
+    char kmMsg_[menudraw::SVP_MSG_COLS + 1] = {};
+    char kmTest_[2][36] = {};
+    // What is on the screen: the key drawn as selected (-1 = all of it), the popup row,
+    // the Test screen's frame, the Capture window.
+    int kmDrawn_ = -1, kmPopDrawn_ = -1;
+    bool kmTestFrame_ = false, kmCapDrawn_ = false;
+    MenuScreen screen_ = MenuScreen::Main;
+    MenuPopup popup_ = MenuPopup::None;
+    int tile_ = 0, row_ = 0, popSel_ = 0;
+    int drive_ = 0, blankDrive_ = 0, ejectDrive_ = 0;
+    bool confirming_ = false, pending_ = false;
+    bool ram2MApplied_ = false;            // what the machine has, or will have after the reset
+    bool cpu6309Applied_ = false;          // and the same for the CPU
+    bool netRunning_ = false;              // the memory layout of this boot: network on
+    char wifi_[kMenuNameCols + 1] = "Off"; // the WiFi row's value
+    char debugText_[24] = {};              // the Debug Server row's value
+    int rowsTop_ = 0, drawnRowsTop_ = 0;   // the list window's first row, and as painted
+    // The WiFi screen: where the user is, the scan's list (the caller's block), the entry.
+    WifiView wfView_ = WifiView::Main;
+    int wfRow_ = 0, wfPopSel_ = 0;
+    bool wfForget_ = false;
+    WifiNet* nets_ = nullptr;
+    int netCount_ = 0, netSel_ = 0, netTop_ = 0;
+    char wfSsid_[kWifiSsidMax + 1] = {};   // the network picked or typed
+    char wfText_[kWifiPassMax + 1] = {};   // what is being typed: the name or the password
+    bool wfTyped_ = false;                 // the name came from "Other network..."
+    uint8_t wfMsg_ = 0;                    // kMsgShort, kMsgSpaces or none
+    WifiPanel panel_ = {"Off", "", ""};
+    char wfSaved_[kWifiSsidMax + 1] = {};
+    char wfNote_[kMenuCols + 1] = {};
+    // What is on the WiFi screen: the row drawn as selected (-1 = all of it), the popup
+    // row, the list's cursor and top, the entry popup, the status.
+    int wfDrawn_ = -1, wfPopDrawn_ = -1, netDrawn_ = -1, netDrawnTop_ = 0;
+    bool wfTextDrawn_ = false, wfFieldDirty_ = false, wfPanelDirty_ = false, wfRowsDirty_ = false;
+    char wfDrawnStatus_[kMenuCols + 1] = {};
+    // The DriveWire screen: the file's values and this boot's, the save asked for, the panel,
+    // where the user is, and what is painted (dwDrawn_ -1 = all of it).
+    bool dwSavedOn_ = false, dwRunOn_ = false, dwPendOn_ = false;
+    NetDw dwSaved_ = {"", kDwDefaultPort, false}, dwRun_ = {"", kDwDefaultPort, false}, dwPend_ = {};
+    char dwLink_[64] = "Off";
+    uint32_t dwTo_ = 0, dwFrom_ = 0;
+    int dwRow_ = 0, dwPopSel_ = 0, dwDrawn_ = -1, dwPopDrawn_ = -1;
+    DwEdit dwEdit_ = DwEdit::None;
+    bool dwConfirm_ = false, dwTextDrawn_ = false, dwFieldDirty_ = false, dwPanelDirty_ = false, dwRowsDirty_ = false;
     int listCursor_ = 0, listTop_ = 0;
+    unsigned heapK_ = 0, psramK_ = 0;
+    const char* buildDate_ = nullptr;
     char folder_[kMenuPathSize] = "/coco/";
     char cameFrom_[kMenuPathSize] = {};    // a name in the new folder to put the cursor on
     char driveName_[kMenuDrives][kMenuNameCols + 1] = {};
     char status_[kMenuCols + 1] = {};
+
+    // What is on the screen, so a key repaints only what it changed (s_tile_drawn).
+    bool full_ = true, popFull_ = false, listDirty_ = false;
+    uint16_t dirtyRows_ = 0;
+    int drawnCursor_ = 0, drawnTop_ = 0, drawnPopSel_ = 0;
+    char drawnStatus_[kMenuCols + 1] = {};
 };

@@ -24,6 +24,10 @@ captures and measurements were analysed on the PC.
 | F | OS-9 Level 2 boots; `dir`, `mdir`, 80 columns, clock | **Pass**, with notes |
 | — | Load check: mouse moving with tone, fast clock, 80 columns | **Pass** |
 | — | F3 menu (Tasks 21 and 21a): browse the whole card, mount, New blank | **Pass** |
+| — | HD6309 (Tasks 24-26): CPU detect program, a 2 MB 6309 game | **Pass** |
+| — | Hard disk (Task 28): NitrOS-9 6309 Level 2 boots fully from a `.vhd` at 2 MB, fast clock, full speed | **Pass** |
+| — | Hard disk writes under NitrOS-9 survive eject and remount | **Pass** |
+| — | Supervisor F3 menu (Tasks 30-32): tiles, submenus, popups, About | **Pass** |
 
 ## A. Disk BASIC
 
@@ -133,9 +137,30 @@ The person checked the Task 21 menu and the Task 21a folder browser by hand:
 
 All reported good.
 
+Tasks 30-32 replaced it with a supervisor-style menu: six icon tiles (Disks, Machine, Setup,
+Reset, About, Resume), icon-row submenus, picker popups for Memory and CPU, a Soft/Hard/Cancel
+reset popup and an About screen. The person walked every tile on the board (VGA_STATS c00c3d2,
+then 07c823d), mounted a `.dsk` and a `.vhd`, changed CPU and memory through the hard-reset
+confirm, and checked the About screen: "all looks good, no flickering". Video cost with the
+menu open is in perf.md.
+
+## Key Mapper and keyboard languages (Tasks 34-36)
+
+The person checked the build of 9b96d0f on the board, 2026-11-04:
+
+- the Key Mapper screen, which draws the CoCo 3 keyboard as TTGO-VGA32-COCO does;
+- a key bound in the Key Mapper types its CoCo key in BASIC and is still bound after a power
+  cycle (`/coco/keyboard.cfg`);
+- the languages type the CoCo symbols correctly in Symbol mode, and French digits type without
+  Shift.
+
+All reported good. Portuguese (Brazil ABNT2) is not tested on a real ABNT2 keyboard; its table
+is in `src/platform/kbd_layouts.cpp`.
+
 ## Known limits carried into v1
 
 - Drives are not remounted after a power cycle.
+- The Brazil ABNT2 layout is untested on hardware.
 - Pitch and timing run 0.19% slow, because the emulated frame is locked to VGA's 59.94 Hz.
 - On OS-9 2.00.01, `/w1` opens as a small window (not diagnosed).
 - Cassette audio and the cartridge sound line are not emulated (spec §3).

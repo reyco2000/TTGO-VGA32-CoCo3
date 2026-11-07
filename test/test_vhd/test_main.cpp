@@ -516,6 +516,7 @@ void test_growth_past_64mb_beyond_the_end_is_refused()
 static uint8_t g_blocks[256][0x2000];
 static uint8_t g_rom[0x8000];
 static Coco3 g_m;
+static RomBuffers g_romBuf;
 
 static void put(uint16_t off, std::initializer_list<uint8_t> bytes)
 {
@@ -529,6 +530,7 @@ static void boot(Vhd* v, uint32_t blocks = 64)
     g_m.fdc = nullptr;
     g_m.attachVhd(v);
     put(0x7FFE, {0x80, 0x00});
+    g_m.attachRomBuffers(&g_romBuf);
     g_m.loadRoms(g_rom, nullptr);
     g_m.reset(true);
 }
@@ -682,6 +684,7 @@ void test_machine_reset_during_a_command_lets_the_cpu_run()
     TEST_ASSERT_EQUAL_HEX16(0x8003, g_m.cpu.r.pc);
     put(0x0000, {0x7C, 0x04, 0x00, 0x20, 0xFE});        // INC $0400 ; BRA *
     g_blocks[0x38][0x400] = 0;
+    g_m.attachRomBuffers(&g_romBuf);
     g_m.loadRoms(g_rom, nullptr);
     g_m.reset(false);
     TEST_ASSERT_FALSE(v.busy());

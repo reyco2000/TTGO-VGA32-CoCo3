@@ -233,19 +233,68 @@ Everything the callback touches had to be made fast and safe to use from an inte
   sit inside one 8K block, which is almost always the case. Only a line crossing a block
   boundary is copied, with `memcpy`, and only the bytes shown (257 when there is a
   horizontal offset). This took HSCREEN 2 with a full overlay from 27476 to 20567 cycles.
-- **No flash writes while VGA runs.** Video RAM is mostly in PSRAM, which is reached
-  through the flash cache, so NVS, SPIFFS and OTA are off-limits. SD writes go over
-  another SPI bus and are safe.
+- **A flash write costs blank lines, never a crash.** Video RAM is mostly in PSRAM, which is
+  reached through the flash cache. While a flash write or erase has the cache off, only IRAM
+  interrupts run, and one that touches PSRAM or flash panics ("Cache disabled but cached memory
+  region accessed"). So the VGA callback (vga_out.cpp `drawScanline`) first asks
+  `spi_flash_cache_enabled()` (IRAM): with the cache off it fills its two line buffers with black
+  from internal RAM and returns, touching no PSRAM and no flash (checked by disassembly; VGA_STATS
+  counts them as `cacheOff=` on the `vga` line). A flash write shows as a few blank lines and maybe
+  an audio gap. The known case is WiFi's first-use write: on a board with no PHY calibration or
+  NVS data yet, the first connect after `vgaBegin` stores them (the Task 43b boot loop on c523460:
+  each panic cut the write short, so it came back every boot). SD writes go over another SPI bus
+  and leave the cache on.
+  - Core 1 during a flash op: IDF parks the other core in an IRAM spin (the IPC task, top
+    priority), so emuTask just stops for the write's few ms. Its frame loop then catches up from
+    its schedule (no frame dropped; past 2 frames of backlog the schedule restarts, losing
+    wall-clock time only, main.cpp). The audio ring is neither filled nor drained meanwhile and
+    the DMA repeats its buffer: an underrun or a short repeat is the only audible effect.
+  - The other IRAM interrupts: FabGL's `VGADirectController::ISRHandler` (the only one this
+    firmware or FabGL installs with `ESP_INTR_FLAG_IRAM`) reads the I2S1 registers, its own
+    statics (DRAM) and the controller object, which is internal (static_assert on its size
+    against `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL`), then calls `drawScanline`. Audio has no
+    interrupt (audioTask polls the DMA). FabGL's PS/2 (RTC, level 2), the UART and the SD's SPI
+    bus are installed without `ESP_INTR_FLAG_IRAM`, so IDF holds them off while the cache is off.
+    The rest (WiFi, esp_timer, FreeRTOS, IPC) are IDF's own, IRAM-safe by design.
+  - Still kept, harmless and right: WiFi (Network On) starts in sysTask before emuTask and
+    `vgaBegin`, waiting for `WIFI_EVENT_STA_START` (5 s at most, else WiFi off), with NVS off and
+    RAM storage. After `vgaBegin` nothing calls `esp_wifi_stop`/`start`/`init`/`deinit`/`set_mode`
+    or turns power save on: the menu's WiFi screen (Task 43b) only uses `esp_wifi_set_config`
+    (RAM storage), `esp_wifi_connect`, `esp_wifi_disconnect` and the scan calls
+    (src/platform/wifi_sta.cpp). Fewer flash writes, fewer blank lines.
 
 ### Memory placement
 
+The 32K ROM, the 16K cartridge and the 8K ROM-write scratch (`emu::RomBuffers`, 56 KB) are not in
+`Memory`: the platform allocates them on the heap at boot (`allocateRomBuffers()`, Task 40) and
+attaches them with `Memory::attachRomBuffers()`, so they are not in static DRAM. They are in
+PSRAM in both layouts since the Task 43a fix: linking WiFi takes 20.6 KB of static DRAM, and
+with Network Off they no longer fit internal; the board showed no cost to the CPU from it. Host tests
+attach a static one.
+
 All 2 MB is allocated at boot, 256 blocks of 8K (`ram_alloc.cpp`), whatever size is in use.
-Blocks `$38-$3F` (the 64K the power-on map uses) go in internal RAM; the other 248 go in
-PSRAM. Both the CPU and the callback reach any block through the same 256-entry pointer
+Where they go is the Network setting in `/coco/network.cfg`, read at boot before anything is
+allocated and fixed until the next boot (a hard reset does not reallocate; Task 42):
+
+| Network | Blocks `$38-$3F` | The other 248 blocks | `RomBuffers` |
+|---|---|---|---|
+| Off (default, also with no card, no file or a bad one) | internal RAM | PSRAM | PSRAM |
+| On | PSRAM | PSRAM | PSRAM |
+
+Off is the placement before Task 39. Blocks `$38-$3F` are the 64K the power-on map uses, and
+at 512K the screen NitrOS-9's gshell draws its graphics in. The VGA interrupt reads the
+displayed screen line by line, and from PSRAM a 160-byte line costs it about 500 cycles of
+cache misses: with those blocks in PSRAM gshell's graphics screen took the callback past its
+budget (about 450 overruns a second and flicker on the lower two thirds, against about 3 a
+second with them internal). Half of them internal was not enough, as the screen spans both
+halves. On frees that 64K for WiFi (about 67.5 KB of internal RAM), at that cost to gshell's
+graphics. See docs/perf.md, "Network boot layout (Task 42)".
+
+Both the CPU and the callback reach any block through the same 256-entry pointer
 table, masking the block number with `Memory::blockMask()`: `$3F` at 512K (the power-on size,
 MAME's default), `$FF` at 2 MB. That mask is MAME's `memory_pointer()`, the address mod the
 RAM size: at 512K the MMU's bits 7-6 and `$FF9B` fold away. At 2 MB the MMU uses all 8 bits
-(it still reads back 6, as in MAME), ROM shows wherever the block's low 6 bits are `$3C-$3F`,
+(MMU registers read back all 8 bits above 512K since Task 38, as in VCC and XRoar), ROM shows wherever the block's low 6 bits are `$3C-$3F`,
 and `$FF9B` bits 1-0 pick the 512K bank the video reads (`LineState::bank`, ORed into the
 address per line as `record_scanline_res()` does; bits 3-2 and 5-4 are past 2 MB and wrap
 away). The F3 menu's Memory row changes the size with a hard reset, applied on core 1, which

@@ -43,8 +43,16 @@ uint8_t Gime::read(uint16_t addr)
         if (off == 2) { const uint8_t r = irq_;  irq_ = 0;  return r; }
         if (off == 3) { const uint8_t r = firq_; firq_ = 0; return r; }
         return floating_;   // the rest are write-only
-    // MAME read_mmu_register(): 6 bits back at any RAM size.
-    case 0xA0: return uint8_t((mmu_[off] & 0x3F) | (floating_ & 0xC0));
+    // Up to 512K, MAME read_mmu_register(): 6 bits, the rest the floating bus.
+    // Above 512K we depart from MAME, which reads 6 bits at any size, and follow
+    // VCC (tcc1014registers.cpp GimeRead) and XRoar (tcc1014_read_mmu): the bits
+    // the RAM size keeps (all 8 at 2M) read back as written. NitrOS-9 gshell at 2M
+    // reads an MMU byte back to find a block, and with 6 bits draws elsewhere.
+    case 0xA0: {
+        const uint8_t mask = uint8_t(mem_.blockMask());
+        if (mask > 0x3F) return uint8_t(mmu_[off] & mask);
+        return uint8_t((mmu_[off] & 0x3F) | (floating_ & 0xC0));
+    }
     case 0xB0: return uint8_t(palette_[off] | (floating_ & 0xC0));
     default:   return floating_;
     }
