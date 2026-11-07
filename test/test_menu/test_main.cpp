@@ -3594,31 +3594,193 @@ void test_dw_resync_quiet_period()
 }
 
 // Task 52: after a drop, the request the server never answered goes again on the next
-// connection, once. Board (t48): HDB-DOS's boot request went in full into a stale server's
+// connection. Board (t48): HDB-DOS's boot request went in full into a stale server's
 // backlog, the server's restart reset the link, and the CoCo waited forever.
+// The fix round: only one whole HDB-DOS disk request goes (OP_READEX/OP_REREADEX, 5 bytes;
+// OP_WRITE/OP_REWRITE, 263 bytes: pyDriveWire's dwconstants.py and cmdReadEx/cmdWrite), only
+// with the standard ROM, at most kMaxTries times, and never once it is kMaxAgeMs old.
+namespace {
+const uint8_t kReadEx[5] = {0xD2, 0x00, 0x00, 0x01, 0x42};
+void fillWrite(uint8_t* w, uint8_t op)
+{
+    w[0] = op;
+    w[1] = 0;
+    w[2] = 0;
+    w[3] = 0x01;
+    w[4] = 0x42;
+    for (int i = 0; i < 256; i++) w[5 + i] = uint8_t(0x41 + i % 26);   // text: ck_hi in opcode range
+    w[261] = 0x57;
+    w[262] = 0x12;
+}
+} // namespace
+
+void test_dw_replay_request_lengths()
+{
+    TEST_ASSERT_EQUAL_UINT(5, DwReplay::requestLen(0xD2));     // OP_READEX
+    TEST_ASSERT_EQUAL_UINT(5, DwReplay::requestLen(0xF2));     // OP_REREADEX
+    TEST_ASSERT_EQUAL_UINT(263, DwReplay::requestLen(0x57));   // OP_WRITE
+    TEST_ASSERT_EQUAL_UINT(263, DwReplay::requestLen(0x77));   // OP_REWRITE
+    // Everything else is not replayed: OP_READ (0x52, HDB-DOS uses READEX), OP_INIT and
+    // OP_TIME (not HDB-DOS's), NitrOS-9's virtual channels, OP_PRINT, OP_NOP.
+    for (uint8_t op : {0x00, 0x23, 0x43, 0x44, 0x46, 0x47, 0x49, 0x50, 0x52, 0x53, 0x54, 0x5A, 0x63, 0x64, 0x72, 0xC3, 0xC4})
+        TEST_ASSERT_EQUAL_UINT(0, DwReplay::requestLen(op));
+}
+
 void test_dw_replay_after_drop()
 {
-    uint8_t buf[16];
+    uint8_t buf[512];
     DwReplay r;
     r.attach(buf, sizeof buf);
-    TEST_ASSERT_EQUAL_UINT(0, r.pending());
-    const uint8_t req[5] = {0xD2, 0x00, 0x00, 0x00, 0x00};
-    r.sent(req, 2);                 // in pieces, as the socket takes them
-    r.sent(req + 2, 3);
+    TEST_ASSERT_EQUAL_UINT(0, r.start(0, true, 0));
+    r.sent(kReadEx, 2, 100);        // in pieces, as the socket takes them
+    r.sent(kReadEx + 2, 3, 101);
     // The link drops (nothing to call), a new one comes up: those 5 go first.
+    TEST_ASSERT_EQUAL_UINT(5, r.start(2000, true, 0));
+    TEST_ASSERT_EQUAL_MEMORY(kReadEx, r.data(), 5);
+    r.replayed(2000);
+    TEST_ASSERT_EQUAL_UINT(1, r.replays());
+    // I1: kept after the replay until the reply's first byte. A replay into a stale server's
+    // backlog, then that server's restart: the next connection sends it again.
     TEST_ASSERT_EQUAL_UINT(5, r.pending());
-    TEST_ASSERT_EQUAL_MEMORY(req, r.data(), 5);
-    r.connected();
-    TEST_ASSERT_EQUAL_UINT(1, r.replays());
-    // Once: the copy is empty after the replay, and a second drop replays nothing.
+    TEST_ASSERT_EQUAL_UINT(5, r.start(9000, true, 0));
+    TEST_ASSERT_EQUAL_MEMORY(kReadEx, r.data(), 5);
+    r.replayed(9000);
+    TEST_ASSERT_EQUAL_UINT(5, r.start(15000, true, 0));
+    r.replayed(15000);
+    TEST_ASSERT_EQUAL_UINT(3, r.replays());
+    // Bounded: after kMaxTries connections it is dropped and counted as skipped.
+    TEST_ASSERT_EQUAL_UINT(3, DwReplay::kMaxTries);
+    TEST_ASSERT_EQUAL_UINT(0, r.start(20000, true, 0));
     TEST_ASSERT_EQUAL_UINT(0, r.pending());
-    r.connected();
+    TEST_ASSERT_EQUAL_UINT(1, r.skipped());
+    TEST_ASSERT_EQUAL_UINT(3, r.replays());
+    // A reply ends it, and the next request has its own tries.
+    r.received();
+    r.sent(kReadEx, 5, 21000);
+    TEST_ASSERT_EQUAL_UINT(5, r.start(22000, true, 0));
+    r.replayed(22000);
+    r.received();                   // answered: nothing more
+    TEST_ASSERT_EQUAL_UINT(0, r.start(23000, true, 0));
+    TEST_ASSERT_EQUAL_UINT(4, r.replays());
+    TEST_ASSERT_EQUAL_UINT(1, r.skipped());
+}
+
+void test_dw_replay_whole_writes_and_rereads()
+{
+    uint8_t buf[512], w[263];
+    DwReplay r;
+    r.attach(buf, sizeof buf);
+    for (uint8_t op : {0x57, 0x77}) {
+        fillWrite(w, op);
+        r.sent(w, 100, 0);
+        r.sent(w + 100, 163, 1);
+        TEST_ASSERT_EQUAL_UINT(263, r.start(1000, true, 0));
+        TEST_ASSERT_EQUAL_MEMORY(w, r.data(), 263);
+        r.replayed(1000);
+        r.received();
+    }
+    const uint8_t reread[5] = {0xF2, 0, 0, 1, 0x42};
+    r.sent(reread, 5, 2000);
+    TEST_ASSERT_EQUAL_UINT(5, r.start(2500, true, 0));
+    r.replayed(2500);
+    TEST_ASSERT_EQUAL_UINT(3, r.replays());
+}
+
+// I3: a copy that is not one whole request is never sent as a command.
+void test_dw_replay_skips_what_is_not_one_whole_request()
+{
+    uint8_t buf[512], w[263];
+    fillWrite(w, 0x57);
+    DwReplay r;
+    r.attach(buf, sizeof buf);
+    // OP_READEX's checksum after the sector came: ck_hi 0x57 would read as OP_WRITE, 0xD2 as
+    // OP_READEX.
+    for (uint8_t ck : {0x57, 0xD2, 0x23}) {
+        const uint8_t sum[2] = {ck, 0x12};
+        r.received();
+        r.sent(sum, 2, 0);
+        TEST_ASSERT_EQUAL_UINT(0, r.start(1000, true, 0));
+    }
+    TEST_ASSERT_EQUAL_UINT(3, r.skipped());
+    // Two requests in one copy.
+    r.received();
+    r.sent(kReadEx, 5, 0);
+    r.sent(kReadEx, 5, 0);
+    TEST_ASSERT_EQUAL_UINT(0, r.start(1000, true, 0));
+    // A write's tail on its own (it starts with sector data).
+    r.received();
+    r.sent(w + 100, 163, 0);
+    TEST_ASSERT_EQUAL_UINT(0, r.start(1000, true, 0));
+    // NitrOS-9's virtual-channel traffic (SERWRITE, SERSETSTAT).
+    const uint8_t ser[4] = {0xC3, 0x01, 0x41, 0xC4};
+    r.received();
+    r.sent(ser, 4, 0);
+    TEST_ASSERT_EQUAL_UINT(0, r.start(1000, true, 0));
+    TEST_ASSERT_EQUAL_UINT(6, r.skipped());
+    TEST_ASSERT_EQUAL_UINT(0, r.replays());
+    // A skipped copy is not at a request's start, so nothing more is kept until the server's
+    // next byte: the bytes after it would be the rest of an exchange.
+    r.sent(kReadEx, 5, 0);
+    TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    TEST_ASSERT_EQUAL_UINT(0, r.start(1000, true, 0));
+    TEST_ASSERT_EQUAL_UINT(6, r.skipped());
+    r.received();
+    r.sent(kReadEx, 5, 0);
+    TEST_ASSERT_EQUAL_UINT(5, r.pending());
+}
+
+// A drop part-way through a request: the copy is its start, and the rest is still queued
+// (the chunk's unsent rest and the tx ring), so the server gets it whole.
+void test_dw_replay_start_of_a_request_whose_rest_is_queued()
+{
+    uint8_t buf[512], w[263];
+    fillWrite(w, 0x57);
+    DwReplay r;
+    r.attach(buf, sizeof buf);
+    r.sent(w, 100, 0);
+    TEST_ASSERT_EQUAL_UINT(100, r.start(1000, true, 163));
+    r.replayed(1000);
+    r.received();
+    // Less than the rest queued: not the start of a whole request (an OP_WRITE-looking
+    // checksum with a byte behind it, say).
+    r.sent(w, 100, 0);
+    TEST_ASSERT_EQUAL_UINT(0, r.start(1000, true, 162));
+    TEST_ASSERT_EQUAL_UINT(1, r.skipped());
+    r.received();
+    r.sent(kReadEx, 3, 0);
+    TEST_ASSERT_EQUAL_UINT(3, r.start(1000, true, 2));
+}
+
+// I2: the timeout HDB-DOS has given up on the request (and retried) by the time the board
+// reconnects, so a replay's reply would land unasked.
+void test_dw_replay_not_with_the_timeout_rom()
+{
+    uint8_t buf[512];
+    DwReplay r;
+    r.attach(buf, sizeof buf);
+    r.sent(kReadEx, 5, 0);
+    TEST_ASSERT_EQUAL_UINT(0, r.start(1000, false, 0));
+    TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    TEST_ASSERT_EQUAL_UINT(1, r.skipped());
+    TEST_ASSERT_EQUAL_UINT(0, r.replays());
+}
+
+// M2: never replayed into a much later session.
+void test_dw_replay_too_old_is_dropped()
+{
+    uint8_t buf[512];
+    DwReplay r;
+    r.attach(buf, sizeof buf);
+    TEST_ASSERT_EQUAL_UINT(30000, DwReplay::kMaxAgeMs);
+    r.sent(kReadEx, 5, 0xFFFFF000u);         // the millisecond count wraps fine
+    TEST_ASSERT_EQUAL_UINT(5, r.start(0xFFFFF000u + DwReplay::kMaxAgeMs, true, 0));
+    r.replayed(0xFFFFF000u + DwReplay::kMaxAgeMs);
+    // The age counts from the last time it went out, the replay included.
+    const uint32_t t = 0xFFFFF000u + 2 * DwReplay::kMaxAgeMs;
+    TEST_ASSERT_EQUAL_UINT(5, r.start(t, true, 0));
+    TEST_ASSERT_EQUAL_UINT(0, r.start(t + 1, true, 0));
+    TEST_ASSERT_EQUAL_UINT(1, r.skipped());
     TEST_ASSERT_EQUAL_UINT(1, r.replays());
-    // A new connection with nothing unanswered counts no replay either.
-    DwReplay q;
-    q.attach(buf, sizeof buf);
-    q.connected();
-    TEST_ASSERT_EQUAL_UINT(0, q.replays());
 }
 
 void test_dw_replay_cleared_by_a_reply_or_a_reset()
@@ -3626,21 +3788,28 @@ void test_dw_replay_cleared_by_a_reply_or_a_reset()
     uint8_t buf[16];
     DwReplay r;
     r.attach(buf, sizeof buf);
-    const uint8_t req[3] = {1, 2, 3};
     // The reply's first byte: the server has the request, and the CoCo took that byte, so a
     // whole reply on top of it would confuse it. Never replayed then.
-    r.sent(req, 3);
+    r.sent(kReadEx, 5, 0);
     r.received();
     TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    TEST_ASSERT_EQUAL_UINT(0, r.start(10, true, 0));
     // What is sent after a reply is a new request, kept on its own.
-    r.sent(req + 1, 2);
-    TEST_ASSERT_EQUAL_UINT(2, r.pending());
-    TEST_ASSERT_EQUAL_MEMORY(req + 1, r.data(), 2);
+    r.sent(kReadEx, 5, 0);
+    TEST_ASSERT_EQUAL_UINT(5, r.pending());
     // A CoCo reset drops the old request.
     r.reset();
     TEST_ASSERT_EQUAL_UINT(0, r.pending());
-    r.connected();
+    TEST_ASSERT_EQUAL_UINT(0, r.start(10, true, 0));
     TEST_ASSERT_EQUAL_UINT(0, r.replays());
+    TEST_ASSERT_EQUAL_UINT(0, r.skipped());
+    // A reset also ends the hold after a skip.
+    const uint8_t sum[2] = {0x57, 1};
+    r.sent(sum, 2, 0);
+    r.start(10, true, 0);
+    r.reset();
+    r.sent(kReadEx, 5, 0);
+    TEST_ASSERT_EQUAL_UINT(5, r.pending());
 }
 
 void test_dw_replay_overflow_keeps_nothing()
@@ -3649,44 +3818,176 @@ void test_dw_replay_overflow_keeps_nothing()
     DwReplay r;
     r.attach(buf, sizeof buf);
     const uint8_t b[8] = {1, 2, 3, 4, 5, 6, 7, 8};
-    r.sent(b, 8);                   // exactly the bound: kept
+    TEST_ASSERT_FALSE(r.sent(b, 8, 0));     // exactly the bound: kept
     TEST_ASSERT_EQUAL_UINT(8, r.pending());
     TEST_ASSERT_EQUAL_UINT(0, r.overflows());
-    r.sent(b, 1);                   // past it: nothing kept, one overflow
+    TEST_ASSERT_TRUE(r.sent(b, 1, 0));      // past it: nothing kept, one overflow
     TEST_ASSERT_EQUAL_UINT(0, r.pending());
     TEST_ASSERT_EQUAL_UINT(1, r.overflows());
-    r.sent(b, 1);                   // and nothing more until the copy starts again
+    TEST_ASSERT_FALSE(r.sent(b, 1, 0));     // and nothing more until a reply or a reset
     TEST_ASSERT_EQUAL_UINT(0, r.pending());
     TEST_ASSERT_EQUAL_UINT(1, r.overflows());
-    r.connected();                  // no replay; the new connection starts a fresh copy
-    TEST_ASSERT_EQUAL_UINT(0, r.replays());
-    r.sent(b, 2);
-    TEST_ASSERT_EQUAL_UINT(2, r.pending());
-    // A reply also starts it again.
-    r.sent(b, 7);
-    TEST_ASSERT_EQUAL_UINT(2, r.overflows());
-    r.received();
-    r.sent(b + 4, 4);
+    TEST_ASSERT_EQUAL_UINT(0, r.start(10, true, 0));   // no replay, and not a skip
+    TEST_ASSERT_EQUAL_UINT(0, r.skipped());
+    r.sent(b, 2, 0);                        // a new connection is mid-stream too: still nothing
+    TEST_ASSERT_EQUAL_UINT(0, r.pending());
+    r.received();                           // a reply starts it again
+    r.sent(b + 4, 4, 0);
     TEST_ASSERT_EQUAL_UINT(4, r.pending());
     TEST_ASSERT_EQUAL_MEMORY(b + 4, r.data(), 4);
     // One send bigger than the bound.
     r.reset();
-    r.sent(b, 8);
-    r.reset();
     uint8_t big[9] = {};
-    r.sent(big, 9);
+    TEST_ASSERT_TRUE(r.sent(big, 9, 0));
     TEST_ASSERT_EQUAL_UINT(0, r.pending());
-    TEST_ASSERT_EQUAL_UINT(3, r.overflows());
+    TEST_ASSERT_EQUAL_UINT(2, r.overflows());
 }
 
 void test_dw_replay_without_a_buffer_keeps_nothing()
 {
     DwReplay r;                     // not attached (DriveWire off, or no memory)
-    const uint8_t b[2] = {1, 2};
-    r.sent(b, 2);
+    r.sent(kReadEx, 5, 0);
     TEST_ASSERT_EQUAL_UINT(0, r.pending());
-    r.connected();
+    TEST_ASSERT_EQUAL_UINT(0, r.start(10, true, 0));
     TEST_ASSERT_EQUAL_UINT(0, r.replays());
+    TEST_ASSERT_EQUAL_UINT(0, r.skipped());
+}
+
+// M5: the copy and the chunk together, as dw_client.cpp drives them (pushTx, a drop, and on
+// the new connection the chunk topped up, the copy, then the chunk's rest): the server on the
+// new connection gets the request once, whole, no byte twice and none lost.
+namespace {
+struct TxRing {
+    std::array<uint8_t, 512> b{};
+    size_t head = 0, tail = 0;
+    void write(const uint8_t* p, size_t n)
+    {
+        for (size_t i = 0; i < n; i++) b[head++ % b.size()] = p[i];
+    }
+    size_t pop(uint8_t* p, size_t max)
+    {
+        size_t n = 0;
+        while (tail != head && n < max) p[n++] = b[tail++ % b.size()];
+        return n;
+    }
+};
+struct Wire {
+    std::array<uint8_t, 1024> got{};
+    size_t n = 0;
+    void put(const uint8_t* p, size_t k)
+    {
+        memcpy(got.data() + n, p, k);
+        n += k;
+    }
+};
+// pushTx: up to `room` bytes the socket takes, from the chunk, refilled from the ring.
+void pushTx(DwChunk& c, DwReplay& r, TxRing& ring, Wire& w, size_t room, uint32_t t)
+{
+    while (room) {
+        if (c.done() && !c.refill([&](uint8_t* p, size_t m) { return ring.pop(p, m); })) return;
+        const size_t k = c.restLen() < room ? c.restLen() : room;
+        w.put(c.rest(), k);
+        r.sent(c.rest(), k, t);
+        c.sent(k);
+        room -= k;
+    }
+}
+// runLink's start: the chunk topped up, then the copy if it may go.
+void reconnect(DwChunk& c, DwReplay& r, TxRing& ring, Wire& w, uint32_t t)
+{
+    if (r.pending()) c.topUp([&](uint8_t* p, size_t m) { return ring.pop(p, m); });
+    const size_t n = r.start(t, true, c.restLen());
+    if (n) {
+        w.put(r.data(), n);
+        r.replayed(t);
+    }
+}
+} // namespace
+
+void test_dw_replay_and_the_chunk_send_each_byte_once()
+{
+    uint8_t w[263];
+    fillWrite(w, 0x57);
+    // (a) A drop after the whole request went out: the copy alone, the chunk is done.
+    {
+        uint8_t rb[512], cb[512];
+        DwReplay r;
+        DwChunk c;
+        r.attach(rb, sizeof rb);
+        c.attach(cb, sizeof cb);
+        TxRing ring;
+        Wire w1, w2;
+        ring.write(w, 263);
+        pushTx(c, r, ring, w1, 1000, 0);
+        TEST_ASSERT_EQUAL_UINT(263, w1.n);
+        reconnect(c, r, ring, w2, 1000);
+        pushTx(c, r, ring, w2, 1000, 1000);
+        TEST_ASSERT_EQUAL_UINT(263, w2.n);
+        TEST_ASSERT_EQUAL_MEMORY(w, w2.got.data(), 263);
+    }
+    // (b) A drop mid-chunk: 100 sent, the CoCo's last bytes still in the ring. Then a second
+    // drop before the reply (I1): the third connection gets the whole request again.
+    {
+        uint8_t rb[512], cb[512];
+        DwReplay r;
+        DwChunk c;
+        r.attach(rb, sizeof rb);
+        c.attach(cb, sizeof cb);
+        TxRing ring;
+        Wire w1, w2, w3;
+        ring.write(w, 200);                 // the CoCo is still writing
+        pushTx(c, r, ring, w1, 100, 0);
+        ring.write(w + 200, 63);
+        TEST_ASSERT_EQUAL_UINT(100, w1.n);
+        reconnect(c, r, ring, w2, 1000);
+        pushTx(c, r, ring, w2, 1000, 1000);
+        TEST_ASSERT_EQUAL_UINT(263, w2.n);
+        TEST_ASSERT_EQUAL_MEMORY(w, w2.got.data(), 263);
+        reconnect(c, r, ring, w3, 2000);
+        pushTx(c, r, ring, w3, 1000, 2000);
+        TEST_ASSERT_EQUAL_UINT(263, w3.n);
+        TEST_ASSERT_EQUAL_MEMORY(w, w3.got.data(), 263);
+        TEST_ASSERT_EQUAL_UINT(2, r.replays());
+    }
+    // (c) A drop with only the chunk's start sent and its rest in the chunk: the same.
+    {
+        uint8_t rb[512], cb[512];
+        DwReplay r;
+        DwChunk c;
+        r.attach(rb, sizeof rb);
+        c.attach(cb, sizeof cb);
+        TxRing ring;
+        Wire w1, w2;
+        ring.write(w, 263);
+        pushTx(c, r, ring, w1, 37, 0);
+        reconnect(c, r, ring, w2, 1000);
+        pushTx(c, r, ring, w2, 1000, 1000);
+        TEST_ASSERT_EQUAL_UINT(263, w2.n);
+        TEST_ASSERT_EQUAL_MEMORY(w, w2.got.data(), 263);
+    }
+}
+
+void test_dw_chunk_refill_and_top_up()
+{
+    uint8_t cb[8];
+    DwChunk c;
+    c.attach(cb, sizeof cb);
+    TxRing ring;
+    const uint8_t b[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    auto pop = [&](uint8_t* p, size_t m) { return ring.pop(p, m); };
+    TEST_ASSERT_TRUE(c.done());
+    TEST_ASSERT_EQUAL_UINT(0, c.refill(pop));
+    ring.write(b, 12);
+    TEST_ASSERT_EQUAL_UINT(8, c.refill(pop));
+    TEST_ASSERT_EQUAL_UINT(8, c.refill(pop));       // not done: kept as it is
+    c.sent(6);
+    TEST_ASSERT_EQUAL_UINT(2, c.restLen());
+    c.topUp(pop);                                    // the rest to the front, the room filled
+    TEST_ASSERT_EQUAL_UINT(6, c.restLen());
+    TEST_ASSERT_EQUAL_MEMORY(b + 6, c.rest(), 6);
+    c.drop();
+    TEST_ASSERT_TRUE(c.done());
+    TEST_ASSERT_EQUAL_UINT(0, c.restLen());
 }
 
 void test_wifi_panel_shows_the_drivewire_line()
@@ -4789,10 +5090,18 @@ int main(int, char**)
     RUN_TEST(test_dw_state_names);
     RUN_TEST(test_dw_pacer_idle_and_active);
     RUN_TEST(test_dw_resync_quiet_period);
+    RUN_TEST(test_dw_replay_request_lengths);
     RUN_TEST(test_dw_replay_after_drop);
+    RUN_TEST(test_dw_replay_whole_writes_and_rereads);
+    RUN_TEST(test_dw_replay_skips_what_is_not_one_whole_request);
+    RUN_TEST(test_dw_replay_start_of_a_request_whose_rest_is_queued);
+    RUN_TEST(test_dw_replay_not_with_the_timeout_rom);
+    RUN_TEST(test_dw_replay_too_old_is_dropped);
     RUN_TEST(test_dw_replay_cleared_by_a_reply_or_a_reset);
     RUN_TEST(test_dw_replay_overflow_keeps_nothing);
     RUN_TEST(test_dw_replay_without_a_buffer_keeps_nothing);
+    RUN_TEST(test_dw_replay_and_the_chunk_send_each_byte_once);
+    RUN_TEST(test_dw_chunk_refill_and_top_up);
     RUN_TEST(test_wifi_link_states_and_texts);
     RUN_TEST(test_wifi_link_backoff);
     RUN_TEST(test_wifi_link_heap_report_once_10_s_after_the_first_ip);

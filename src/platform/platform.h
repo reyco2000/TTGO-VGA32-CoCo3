@@ -305,6 +305,7 @@ struct DwStats {
     uint32_t resyncs, resyncDiscarded;      // CoCo resets on the connection; old-reply bytes thrown away
     uint32_t lost;                          // connections lwIP aborted: the server vanished (keepalive)
     uint32_t replays, replayOverflows;      // unanswered requests sent again on a new connection; copies past 512 B (Task 52)
+    uint32_t replaySkipped;                 // copies not sent again: not one whole disk request, too old, too many tries, timeout ROM
 };
 void dwStats(DwStats* out);
 // Before a deliberate restart (Setup's DriveWire screen, Restart now; /api/bus): the connection is closed with a

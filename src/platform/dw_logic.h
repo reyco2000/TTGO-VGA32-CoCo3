@@ -178,63 +178,155 @@ private:
     uint32_t startAt_ = 0, lastAt_ = 0, discarded_ = 0;
 };
 
-// The bytes sent on the current connection since the server's last byte: the request it has
-// not answered (Task 52). A server restart, or a server lost to the keepalive, takes a
-// request that went out in full with the old connection, and HDB-DOS waits for its reply
-// forever. So on the next connection (connected()) the caller sends pending() bytes first,
-// once. The first byte received clears the copy: the server has the request, and the CoCo
-// may have taken part of the reply, which a whole reply on top would confuse. A CoCo reset
-// clears it too (the old request is dropped). Bounded by the caller's buffer: past it, nothing
-// is kept until the copy starts again (a reply, a reset, a new connection), and overflows()
-// counts it. A drop needs no call: the copy waits for the next connection.
+// The bytes sent since the server's last byte: the request it has not answered (Task 52 and
+// its fix round). A server restart, or a server lost to the keepalive, takes a request that
+// went out in full with the old connection, and the standard HDB-DOS waits for its reply
+// forever. So on the next connection the caller asks start() what to send first, sends that,
+// and calls replayed(). The copy stays until the server's first byte (received()), so a
+// replay that went into a stale server's backlog is sent again on the connection after
+// (kMaxTries connections at most). A CoCo reset clears it too (the old request is dropped).
+//
+// Only one whole HDB-DOS disk request is sent again, since anything else would reach a fresh
+// server as a new command and leave the link out of step until a CoCo reset (a READEX's
+// checksum alone, whose first byte reads as an opcode; two commands; a fragment; NitrOS-9's
+// virtual-channel traffic). The whole requests, as pyDriveWire v0.6 reads them
+// (dwconstants.py, DWServer.cmdReadEx and cmdWrite):
+//   OP_READEX $D2, OP_REREADEX $F2   opcode, drive, LSN (3)                    5 bytes
+//   OP_WRITE $57, OP_REWRITE $77     opcode, drive, LSN (3), 256 data, checksum (2)  263 bytes
+// Those are all HDB-DOS asks of the server for a disk. A copy that is the start of one of them
+// goes too when its rest is queued behind it (queued: the bytes the caller sends next), as a
+// drop mid-request leaves it. start() drops any other copy and counts it as skipped(), and
+// then keeps nothing until the server's next byte or a reset (what follows is not a request's
+// start). The same for a copy kMaxAgeMs old (since it last went out: never replayed into a
+// much later session), one tried kMaxTries times, and with the timeout ROM (allowed false:
+// that HDB-DOS gave up after 2 s and has retried by the time the board reconnects, so the
+// replay's reply would land unasked). Bounded by the caller's buffer: past it, nothing is
+// kept until a reply or a reset, and overflows() counts it. A drop needs no call.
 class DwReplay {
 public:
+    static constexpr uint32_t kMaxAgeMs = 30000;
+    static constexpr uint32_t kMaxTries = 3;
+    static constexpr uint8_t kOpReadEx = 0xD2, kOpReReadEx = 0xF2, kOpWrite = 0x57, kOpReWrite = 0x77;
+    static constexpr size_t kReadExLen = 5, kWriteLen = 263;
+
+    // The length of the whole request op starts, 0: not one that is sent again.
+    static size_t requestLen(uint8_t op)
+    {
+        switch (op) {
+        case kOpReadEx:
+        case kOpReReadEx: return kReadExLen;
+        case kOpWrite:
+        case kOpReWrite: return kWriteLen;
+        default: return 0;
+        }
+    }
+
     // The buffer, cap bytes; none (or 0) keeps nothing.
     void attach(uint8_t* buf, size_t cap)
     {
         buf_ = buf;
         cap_ = buf ? cap : 0;
-        len_ = 0;
-        over_ = false;
+        clear();
     }
-    // n bytes the socket took, on the current connection.
-    void sent(const uint8_t* p, size_t n)
+    // n bytes the socket took. True when this send passed the bound (an overflow).
+    bool sent(const uint8_t* p, size_t n, uint32_t nowMs)
     {
-        if (over_ || !buf_ || !n) return;
+        if (hold_ || !buf_ || !n) return false;
         if (n > cap_ - len_) {
             len_ = 0;
-            over_ = true;
+            hold_ = true;
             overflows_++;
-            return;
+            return true;
         }
         memcpy(buf_ + len_, p, n);
         len_ += n;
+        at_ = nowMs;
+        return false;
     }
     void received() { clear(); }
     void reset() { clear(); }
-    // On a new connection, before anything else: what to send first, and from where.
+    // On a new connection, before anything else: how many bytes of data() to send first (0:
+    // none). allowed: false with the timeout ROM.
+    size_t start(uint32_t nowMs, bool allowed, size_t queued)
+    {
+        if (!len_) return 0;
+        const size_t need = requestLen(buf_[0]);
+        const bool whole = need && (len_ == need || (len_ < need && queued >= need - len_));
+        if (allowed && whole && tries_ < kMaxTries && nowMs - at_ <= kMaxAgeMs) return len_;
+        len_ = 0;
+        hold_ = true;
+        skipped_++;
+        return 0;
+    }
+    // start()'s bytes went out on the new connection. They stay in the copy.
+    void replayed(uint32_t nowMs)
+    {
+        replays_++;
+        tries_++;
+        at_ = nowMs;
+    }
     size_t pending() const { return len_; }
     const uint8_t* data() const { return buf_; }
-    // The new connection is up and pending() bytes went on it: the copy starts again, empty.
-    void connected()
-    {
-        if (len_) replays_++;
-        clear();
-    }
     uint32_t replays() const { return replays_; }
     uint32_t overflows() const { return overflows_; }
+    uint32_t skipped() const { return skipped_; }
 
 private:
     void clear()
     {
         len_ = 0;
-        over_ = false;
+        hold_ = false;
+        tries_ = 0;
     }
 
     uint8_t* buf_ = nullptr;
     size_t cap_ = 0, len_ = 0;
-    bool over_ = false;
-    uint32_t replays_ = 0, overflows_ = 0;
+    bool hold_ = false;         // keep nothing until a reply or a reset
+    uint32_t at_ = 0, tries_ = 0;
+    uint32_t replays_ = 0, overflows_ = 0, skipped_ = 0;
+};
+
+// What dw_client.cpp took from the tx ring and has not yet all sent. It outlives a
+// connection: after a drop its rest goes on the next one, after DwReplay's copy, which holds
+// its sent part. pop(buf, max) takes up to max bytes from the ring and gives the count.
+class DwChunk {
+public:
+    void attach(uint8_t* buf, size_t cap)
+    {
+        buf_ = buf;
+        cap_ = buf ? cap : 0;
+        len_ = off_ = 0;
+    }
+    bool done() const { return off_ == len_; }
+    const uint8_t* rest() const { return buf_ + off_; }
+    size_t restLen() const { return len_ - off_; }
+    void sent(size_t n) { off_ += n; }
+    void drop() { len_ = off_ = 0; }
+    // A done chunk takes what the ring has; then (either way) the rest's length.
+    template <class Pop>
+    size_t refill(Pop&& pop)
+    {
+        if (done()) {
+            len_ = pop(buf_, cap_);
+            off_ = 0;
+        }
+        return restLen();
+    }
+    // Before a replay: the rest moved to the front and the room after it filled from the ring,
+    // so restLen() is what is queued behind the copy (up to cap).
+    template <class Pop>
+    void topUp(Pop&& pop)
+    {
+        const size_t n = restLen();
+        if (off_) memmove(buf_, buf_ + off_, n);
+        len_ = n;
+        off_ = 0;
+        len_ += pop(buf_ + len_, cap_ - len_);
+    }
+
+private:
+    uint8_t* buf_ = nullptr;
+    size_t cap_ = 0, len_ = 0, off_ = 0;
 };
 
 // The state's name, as /api/becker's "link" gives it.

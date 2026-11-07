@@ -115,12 +115,19 @@ loads `disk11.rom` as usual. The boot's `ROMs loaded:` line names the cartridge 
 The port is always there, the server may not be: with no server connected `$FF41` says
 nothing is waiting and what the CoCo writes is kept and sent when the server connects (as
 real Becker hardware and TTGO-VGA32-COCO, not MAME, whose port with no socket reads `$5A`
-and lets HDB-DOS run on with junk). If the connection drops before the server has
-answered a request (the server restarted, or was lost, below), the request is sent again on
-the next connection, once, so HDB-DOS carries on with no CoCo reset (`replays=` on the serial
-counters line, `replays` in the debug API). A write may so reach the server twice, which does
-no harm (the same sector). Nothing is sent again once the reply has started, after a CoCo
-reset, or when more than 512 bytes went unanswered. A CoCo reset keeps the connection: what the server still sends for the old
+and lets HDB-DOS run on with junk).
+
+**When the board recovers by itself from a drop** (the server restarted, or was lost, below):
+only with `dw_rom=standard`, only when the request in flight is one whole HDB-DOS disk read or
+write (`OP_READEX`, `OP_WRITE`, or their re-tries), and only when the connection dropped
+before the server's first reply byte. The request is then sent again on the next connection,
+and HDB-DOS carries on with no CoCo reset (`replays=` on the serial counters line, `replays`
+in the debug API). It is kept until the reply starts, so it goes again if that connection
+drops too, on up to 3 connections and while it last went out less than 30 s ago. A write may
+so reach the server twice, which does no harm (the same sector). In every other case (the
+timeout ROM, a drop after the reply started, OS-9 traffic, the request older than 30 s,
+more than 512 bytes unanswered) nothing is sent again (`replaySkipped=`, `replay_skipped`)
+and the standard HDB-DOS still needs a CoCo reset. A CoCo reset keeps the connection: what the server still sends for the old
 request is thrown away, and HDB-DOS's next command carries on. The connection is opened
 again only if it fails or the server closes it.
 
@@ -128,8 +135,8 @@ again only if it fails or the server closes it.
 ignore a new one while they think the old one is still open. A power cycle or a crash of the
 board sends no FIN, so the server keeps waiting on the dead connection and the board's new
 one times out (`Failed (116)`), or sits unread in its backlog: **restart the server after a
-power cycle of the board.** HDB-DOS's request then goes again on the new connection and the
-boot carries on, with no CoCo reset. A
+power cycle of the board.** HDB-DOS's boot request then goes again on the new connection and
+the boot carries on with no CoCo reset, as above (the standard ROM, within 30 s). A
 restart from the menu closes the connection properly first. The WiFi screen's panel
 has a `DriveWire` line: `Off`, `No host`, `Bad network.cfg`, `Waiting for WiFi`,
 `Connecting host:port`, `Connected host:port`, `Server lost`, or `Failed (errno)` (`Failed
@@ -140,7 +147,9 @@ in 1 s`), then the usual `Failed (errno)` while the board retries as above (`los
 serial counters line, `server_lost` in the debug API). So an outage of the server or its
 network longer than about 11 s drops the session even if the server comes back, and a
 one-connection server (pyDriveWire) may then need a restart, as after a power cycle of the
-board. A request in flight is sent again when the board reconnects.
+board. A disk request in flight is sent again when the board reconnects, as above: the server
+(and pyDriveWire's restart, if it still holds the old connection) must be back within 30 s
+of the request, or of its last replay.
 
 **Setup > Network > DriveWire** (F3 menu) edits these keys: a panel with the link, the bytes to and
 from the server and `Restart to apply` when the file differs from what this boot runs, then

@@ -614,15 +614,27 @@ reset (HDB-DOS retries). What the CoCo writes after the reset is kept and sent a
 connection; the board's new one went into its backlog and HDB-DOS's 5-byte boot request went
 out in full, unread. The server's restart reset the link (`Failed (104)`), and the request
 was lost with it: HDB-DOS waited until a CoCo reset (board, t48). Now the client keeps a copy
-of the bytes sent on the connection since the server's last byte (`DwReplay`, 512 B of
-internal RAM, taken with the socket buffers only when DriveWire is on) and sends it first on
-the next connection, once, then the unsent rest of the chunk and the tx ring: HDB-DOS
-recovers after a server restart or a lost server with no CoCo reset. The first byte received
-clears the copy (the CoCo may have taken part of the reply), and so does a CoCo reset (on the
-connection, or while it is down). Past 512 unanswered bytes nothing is kept
-(`replayOverflows`). A write may reach the server twice: the same sector, no harm.
-`replays=` on the counters line, `replays` and `replay_overflows` in the debug API, and a
-`replay` event in `/api/becker`'s net trace.
+of the bytes sent since the server's last byte (`DwReplay`, 512 B of internal RAM, taken with
+the socket buffers only when DriveWire is on) and, on the next connection, sends it first,
+then the unsent rest of the chunk and the tx ring. The board recovers by itself only in this
+case: `dw_rom=standard`, one whole HDB-DOS disk request in flight (`OP_READEX` $D2,
+`OP_REREADEX` $F2, 5 bytes; `OP_WRITE` $57, `OP_REWRITE` $77, 263 bytes, as pyDriveWire's
+`dwconstants.py` and `cmdReadEx`/`cmdWrite` read them; or the start of one with its rest still
+queued), and a drop before the server's first reply byte. Anything else would reach a fresh
+server as a new command and leave the link out of step: a READEX's 2-byte checksum alone (its
+first byte, about the sector's mean, often reads as an opcode), two commands, a fragment,
+NitrOS-9's virtual channels. The timeout ROM is left out too: it gave up after 2 s, so the
+replay's reply would land after HDB-DOS's own retry. Those copies are dropped and counted
+(`replaySkipped`), as are copies older than 30 s (since they last went out) and those tried on
+3 connections; then the standard HDB-DOS still needs a CoCo reset. The copy stays after a
+replay until the reply's first byte, so a replay into a stale server's backlog (the server
+lost, pyDriveWire still holding the old connection, then restarted) goes again on the
+connection after. The first byte received clears the copy (the CoCo may have taken part of
+the reply), and so does a CoCo reset (on the connection, or while it is down). Past 512
+unanswered bytes nothing is kept (`replayOverflows`). A write may reach the server twice: the
+same sector, no harm. `replays=`, `replayOverflows=` and `replaySkipped=` on the counters
+line, `replays`, `replay_overflows` and `replay_skipped` in the debug API, and a `replay`
+event in `/api/becker`'s net trace.
 
 **Latency.** Core 1 runs a frame of CoCo time in a burst (about 9.4 ms of the 16.7 ms period at
 0.89 MHz, above) and then sleeps. The CoCo sees a reply only while it runs, so a request and
@@ -658,8 +670,8 @@ host:port`, `dw: Failed (errno), retry in N s`, each with a counters line (`to s
 server`, `coco read/wrote`, `txDropped`, `underruns`, `connects`, `lost` for servers lost to
 the TCP keepalive (`dw: Server lost`, Task 49), `maxReplyMs`, `slow` for replies over 400 ms,
 `resets` and `discarded` for CoCo resets on the connection and the old-reply bytes thrown
-away, `replays` and `replayOverflows` for unanswered requests sent again on a new connection
-and copies past 512 B); with VGA_STATS the counters line comes every second, with the task's `stackFree`.
+away, `replays`, `replayOverflows` and `replaySkipped` for unanswered requests sent again on a
+new connection, copies past 512 B and copies not sent again); with VGA_STATS the counters line comes every second, with the task's `stackFree`.
 
 | Build (Task 44) | `.iram0.text` | IRAM free | `.dram0.data` | `.dram0.bss` | static DRAM left |
 |---|---|---|---|---|---|
