@@ -244,8 +244,22 @@ MenuKey toMenuKey(const fabgl::VirtualKeyItem& item)
     case VK_F3:          return MenuKey::F3;
     case VK_F11:         return MenuKey::F11;
     case VK_F12:         return item.CTRL ? MenuKey::CtrlF12 : MenuKey::F12;
-    default:             return MenuKey::None;
+    // The Debug screen's hex address (C is KeyC above).
+    case VK_a:
+    case VK_A:           return MenuKey::KeyA;
+    case VK_b:
+    case VK_B:           return MenuKey::KeyB;
+    case VK_d:
+    case VK_D:           return MenuKey::KeyD;
+    case VK_e:
+    case VK_E:           return MenuKey::KeyE;
+    case VK_f:
+    case VK_F:           return MenuKey::KeyF;
+    default:             break;
     }
+    if (item.vk >= VK_0 && item.vk <= VK_9) return MenuKey(int(MenuKey::Key0) + int(item.vk - VK_0));
+    if (item.vk >= VK_KP_0 && item.vk <= VK_KP_9) return MenuKey(int(MenuKey::Key0) + int(item.vk - VK_KP_0));
+    return MenuKey::None;
 }
 
 // The vkeys the platform keeps for itself, which can't be bound to a CoCo key.

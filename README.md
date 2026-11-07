@@ -195,14 +195,15 @@ whole card, so images can sit in any folder.
 
 | Key | |
 |---|---|
-| F3 | Menu (the supervisor): disks, machine (RAM size, CPU, monitor, artifact colours), setup (joystick side, perf overlay, and the Keyboard and Network menus), reset, about |
+| F3 | Menu (the supervisor): disks, cartridge, setup (joystick side, perf overlay, and the Keyboard and Network menus), machine (RAM size, CPU, monitor, artifact colours), reset, debug (CPU and GIME state, memory, RAM dump to the card), about |
 | F11 | Performance overlay |
 | F12 | Reset (soft) |
 | Ctrl+F12 | Hard reset (power cycle) |
 
 The menu is drawn like the supervisor of [TTGO-VGA32-COCO](https://github.com/reyco2000/TTGO-VGA32-COCO):
-a green box with six tiles (Disks, Machine, Setup, Reset, About, Resume), icon lists under
-them and small popups. Arrows move over the tiles and up and down the lists; Left/Right
+a green box with eight tiles in a 4x2 grid (Disks, Cartridge, Setup, Machine; Reset, Debug,
+About, Resume, the source's order with Machine in its WiFi place), icon lists under them and
+small popups. Cartridge is a placeholder for now. Arrows move over the tiles and up and down the lists; Left/Right
 change a value; Enter opens or applies; Esc goes back one level (on the tiles it closes);
 F3 closes from anywhere. Disks lists drives 0 and 1 and hard disks 0 and 1 (Enter opens the
 file list, `.dsk` or `.vhd`, with PgUp/PgDn/Home/End), Eject and New blank disk. Memory and
@@ -235,6 +236,26 @@ menus of their own (Esc comes back to their row); Setup's row shows a summary of
   API on or off.
 
 Reset asks Soft reset, Hard reset or Cancel. Mounts and the other settings are not saved across power cycles.
+
+Debug has three pages, Left/Right between them (Esc back to the tiles), the machine held
+paused as everywhere in the menu:
+
+- **CPU / GIME Status**: the registers (PC S U X Y A B DP CC, and W V MD on the HD6309), the
+  CPU cycles, $FF90-$FF9F, the MMU (on/off and the task), the video mode, resolution and
+  vertical offset, and both MMU tasks' registers. Enter prints the same lines and the palette
+  to Serial; moving between pages never does.
+- **Memory Hex Dump**: 128 bytes as the CPU sees them (the MMU applied), 8 rows of 16.
+  0-9 and A-F roll a digit into the address from the right, Up/Down move 128 bytes, Enter
+  prints the window to Serial. The I/O page $FF00-$FFDF shows `--`: reading it would act on
+  the PIAs, the disk controller, the Becker port and the GIME's interrupt flags (the debug
+  API's `/api/mem` does read it, with those effects). $FFE0-$FFFF show the ROM vectors.
+- **Dump RAM to SD**: Enter writes two hex-text files to `/coco/dumps/` on the card,
+  `DUMPnnn-CPU.txt` (the CPU's 64K as on the Memory page) and `DUMPnnn-RAM.txt` (all of the
+  RAM, 512K or 2 MB, by physical address), nnn the first number with neither file there. Each
+  line is `AAAAA: 16 bytes |ASCII|` (a 4-digit address for the CPU file, 5 for 512K, 6 for
+  2 MB). A bar shows the progress (2 MB is about 10 MB of text); Esc cancels. A file is
+  written as `.tmp` and renamed when whole, so a failed or cancelled write leaves no half
+  file, only the files already finished.
 
 ## Building
 

@@ -124,6 +124,7 @@ void menuTextKey(TextKey key, uint8_t ascii, bool first);
 bool menuActive();
 // Now and then while the menu is open (inputTask's loop calls it every pass): repaints the
 // Network screen's WiFi row (and Setup's Network summary) when the state has changed. Cheap when shut or too soon.
+// While the Debug screen's RAM dump runs, every pass writes one step of it (8K of memory) to the card.
 void menuPoll();
 
 // --- audio_out.cpp ----------------------------------------------------------
@@ -352,12 +353,14 @@ void debugTick();
 bool debugSetEnabled(bool on);
 bool debugEnabled();
 void debugStatusText(char* out, size_t n);  // "Off", "On (Network Off)", "On (no WiFi)", "On (failed)" or "http://a.b.c.d"
-// emuTask, between frames and in the pause loop: runs a request waiting for core 1.
+// emuTask, between frames and in the pause loop: runs a request waiting for core 1, the server
+// on or not (one atomic load when there is none).
 void debugCore1Service();
-// Core 0, a server handler: fn(ctx) on core 1 at its next frame boundary or pause tick (so it
-// also runs with the machine paused or the menu open). False only if core 1 had not taken it
-// within timeoutMs, and then it never runs; once taken it is waited for. Never returns while fn
-// may still run.
+// Core 0, a server handler or the F3 menu's Debug screen (Task 54): fn(ctx) on core 1 at its
+// next frame boundary or pause tick (so it also runs with the machine paused or the menu open).
+// False if another request holds the slot (try again), or if core 1 had not taken it within
+// timeoutMs, and then it never runs; once taken it is waited for. Never returns while fn may
+// still run.
 bool debugRunOnCore1(DbgSlot::Fn fn, void* ctx, uint32_t timeoutMs);
 
 // --- rom_loader.cpp ---------------------------------------------------------

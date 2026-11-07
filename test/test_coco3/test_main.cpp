@@ -132,6 +132,40 @@ void test_constant_page()
     TEST_ASSERT_EQUAL_UINT8(0xA5, g_m.read(0xFE10));
 }
 
+// Task 54: the Debug screen's read. What read() gives, through the MMU and the constant page,
+// the ROM vectors included; the I/O page $FF00-$FFDF is not read, so no flag is touched.
+void test_peek_reads_as_the_cpu_with_no_side_effects()
+{
+    g_blocks[0x10][0x0123] = 0x42;
+    g_blocks[0x3F][0x1E10] = 0xA5;
+    g_m.write(0xFFA0, 0x10);                    // task 0, $0000-$1FFF: block 0x10
+    g_m.write(0xFF90, 0x40);                    // MMU on
+    uint8_t v = 0;
+    TEST_ASSERT_TRUE(g_m.peek(0x0123, &v));
+    TEST_ASSERT_EQUAL_UINT8(0x42, v);
+    TEST_ASSERT_EQUAL_UINT8(g_m.read(0x0123), v);
+    for (uint32_t a : {0x8000u, 0xC000u, 0xFDFFu, 0xFE10u, 0xFFE0u, 0xFFFEu, 0xFFFFu}) {
+        TEST_ASSERT_TRUE(g_m.peek(uint16_t(a), &v));
+        TEST_ASSERT_EQUAL_UINT8(g_m.read(uint16_t(a)), v);
+    }
+    g_m.write(0xFF90, 0x48);                    // the constant page
+    TEST_ASSERT_TRUE(g_m.peek(0xFE10, &v));
+    TEST_ASSERT_EQUAL_UINT8(0xA5, v);
+    v = 0x99;
+    for (uint32_t a = 0xFF00; a < 0xFFE0; a++) TEST_ASSERT_FALSE(g_m.peek(uint16_t(a), &v));
+    TEST_ASSERT_EQUAL_UINT8(0x99, v);           // untouched
+
+    // A VSYNC flag in PIA0: a read of $FF02 clears it, a peek leaves it.
+    g_m.write(0xFF90, 0x40);
+    g_m.write(0xFF03, 0x04);                    // CB1 high-to-low, IRQ off, data register
+    g_m.runFrame();
+    TEST_ASSERT_TRUE(g_m.read(0xFF03) & 0x80);
+    TEST_ASSERT_FALSE(g_m.peek(0xFF02, &v));
+    TEST_ASSERT_TRUE(g_m.read(0xFF03) & 0x80);
+    g_m.read(0xFF02);
+    TEST_ASSERT_FALSE(g_m.read(0xFF03) & 0x80);
+}
+
 static void selectMux(bool sel1, bool sel2)
 {
     g_m.write(0xFF01, sel1 ? 0x3C : 0x34);
@@ -1678,6 +1712,7 @@ int main(int, char**)
     RUN_TEST(test_frame_count_increments);
     RUN_TEST(test_vsync_irq_through_pia0);
     RUN_TEST(test_constant_page);
+    RUN_TEST(test_peek_reads_as_the_cpu_with_no_side_effects);
     RUN_TEST(test_dac_sample);
     RUN_TEST(test_sound_other_mux_channels_are_silent);
     RUN_TEST(test_sound_inhibit_holds_last_value);

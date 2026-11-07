@@ -14,7 +14,9 @@
 #include <cctype>
 #include <cstring>
 #include "platform/input_logic.h"
+#include "platform/menu_debug.h"
 #include "platform/menu_draw.h"
+#include "platform/menu_keys.h"
 #include "platform/version.h"
 #include "platform/wifi_logic.h"
 
@@ -210,10 +212,6 @@ bool menuBlankName(Exists exists, char name[16])
     return false;
 }
 
-enum class MenuKey : uint8_t { None, Up, Down, PageUp, PageDown, Home, End, Left, Right, Enter, Esc, F3, F11, F12, CtrlF12,
-                           Del, KeyT, KeyC,     // for the Key Mapper
-                           KeyR };              // Rescan, on the WiFi network list
-
 // What a key leaves for the caller to do. settings() already shows the new state.
 // Memory and Cpu, from Yes in their picker's confirmation: give the machine
 // settings().ram2M's size and settings().cpu6309's CPU with one hard reset (the other
@@ -225,12 +223,16 @@ enum class MenuKey : uint8_t { None, Up, Down, PageUp, PageDown, Home, End, Left
 // Server row in Setup > Network: Enter, Left or Right).
 // The DriveWire screen's: DwToggle (the DriveWire row) and DwSave (a host or port entered):
 // save dwPending() to network.cfg, then dwSaveResult; DwRestart (Yes in Restart now's popup).
+// The Debug screen's (menu_debug.h): DebugRead (give debug() what its page shows: setState,
+// setWindow at debug().addr(), or setDump), DebugPrint (the page to Serial), DumpStart and
+// DumpCancel (the dump to SD).
 enum class MenuAct : uint8_t { None, Close, ListDisks, ReadFolder, CloseList, Mount, Eject, NewBlank, Joystick, Keyboard, Monitor,
                                Artifact, Memory, Cpu, Perf, SoftReset, HardReset,
                                Language, KeymapChanged, Network,
                                WifiScan, WifiScanCancel, WifiCloseNets, WifiConnectNew, WifiConnectSaved,
                                WifiDisconnect, WifiForget, DebugToggle,
-                               DwToggle, DwSave, DwRestart };
+                               DwToggle, DwSave, DwRestart,
+                               DebugRead, DebugPrint, DumpStart, DumpCancel };
 
 struct MenuSettings {
     bool joyLeft = false, positional = false, composite = false, perfOn = false;
@@ -244,7 +246,9 @@ struct MenuSettings {
 // The screens, as the supervisor of TTGO-VGA32-COCO has them: a grid of tiles, icon
 // lists in the wide green frame, the file list, About; and popups over a screen.
 // Keyboard and Network (Task 47) are list screens under Setup, as Disks is under Main.
-enum class MenuScreen : uint8_t { Main, Disks, Browser, Machine, Setup, About, KeyMapper, Wifi, DriveWire, Keyboard, Network };
+// Debug (Task 54) is menu_debug.h's; Cartridge is a placeholder until Task 55.
+enum class MenuScreen : uint8_t { Main, Disks, Browser, Machine, Setup, About, KeyMapper, Wifi, DriveWire, Keyboard, Network,
+                                  Debug, Cartridge };
 // The WiFi screen (sv_wifi.cpp): the actions under the status panel, the scan, the network
 // list, and the name and password entry over that list.
 enum class WifiView : uint8_t { Main, Scanning, Nets, Ssid, Password };
@@ -260,8 +264,9 @@ enum class TextKey : uint8_t { Char, Backspace, Enter, Esc };
 enum class KmState : uint8_t { List, Capture, Test };
 enum class KmPopup : uint8_t { None, Choose, ConfirmMap, ConfirmClear };
 enum class MenuPopup : uint8_t { None, Memory, Cpu, Reset };
-// The main menu's tiles, 3 a row, and each list screen's rows, in screen order.
-enum class MenuTile : uint8_t { Disks, Machine, Setup, Reset, About, Resume, Count };
+// The main menu's tiles, 4 a row, and each list screen's rows, in screen order. The tiles
+// are sv_menu.cpp's order, Machine where the source has WiFi (here under Setup > Network).
+enum class MenuTile : uint8_t { Disks, Cartridge, Setup, Machine, Reset, Debug, About, Resume, Count };
 enum class DisksRow : uint8_t { Drive0, Drive1, Hard0, Hard1, Eject, NewBlank, Count };
 enum class MachineRow : uint8_t { Memory, Cpu, Monitor, Artifact, Count };
 // Setup's Keyboard and Network rows open those screens, and show a summary of them.
@@ -303,11 +308,13 @@ public:
         if (screen_ == MenuScreen::KeyMapper) return keymapKey(k);
         if (screen_ == MenuScreen::Wifi) return wifiKey(k);
         if (screen_ == MenuScreen::DriveWire) return dwKey(k);
+        if (screen_ == MenuScreen::Debug) return debugKey(k);
         if (popup_ != MenuPopup::None) return popupKey(k);
         switch (screen_) {
         case MenuScreen::Main:    return mainKey(k);
         case MenuScreen::Browser: return listKey(k);
         case MenuScreen::About:
+        case MenuScreen::Cartridge:
             if (k == MenuKey::Esc || k == MenuKey::Enter) goScreen(MenuScreen::Main);
             return MenuAct::None;
         default:                  return rowsKey(k);
@@ -720,6 +727,10 @@ public:
         status_[kMenuCols] = 0;
     }
 
+    // The Debug screen, for menu.cpp's reads and the dump (MenuAct::DebugRead and the rest).
+    DebugScreen& debug() { return debug_; }
+    const DebugScreen& debug() const { return debug_; }
+
     // Where the user is, for the tests and the log.
     MenuScreen screen() const { return screen_; }
     MenuPopup popup() const { return popup_; }
@@ -760,6 +771,14 @@ public:
         }
         if (screen_ == MenuScreen::DriveWire) {
             renderDw(c);
+            return;
+        }
+        if (screen_ == MenuScreen::Debug) {
+            if (full_) {
+                full_ = false;
+                debug_.invalidate();
+            }
+            debug_.render(c);
             return;
         }
         if (full_) {
@@ -808,18 +827,37 @@ private:
         case MenuKey::Esc:   return MenuAct::Close;
         case MenuKey::Enter:
             switch (MenuTile(sel)) {
-            case MenuTile::Disks:   goScreen(MenuScreen::Disks); break;
-            case MenuTile::Machine: goScreen(MenuScreen::Machine); break;
-            case MenuTile::Setup:   goScreen(MenuScreen::Setup); break;
-            case MenuTile::Reset:   openPopup(MenuPopup::Reset); break;
-            case MenuTile::About:   goScreen(MenuScreen::About); break;
-            default:                return MenuAct::Close;   // Resume
+            case MenuTile::Disks:     goScreen(MenuScreen::Disks); break;
+            case MenuTile::Cartridge: goScreen(MenuScreen::Cartridge); break;
+            case MenuTile::Setup:     goScreen(MenuScreen::Setup); break;
+            case MenuTile::Machine:   goScreen(MenuScreen::Machine); break;
+            case MenuTile::Reset:     openPopup(MenuPopup::Reset); break;
+            case MenuTile::Debug:
+                goScreen(MenuScreen::Debug);
+                debug_.open();
+                return MenuAct::DebugRead;
+            case MenuTile::About:     goScreen(MenuScreen::About); break;
+            default:                  return MenuAct::Close;   // Resume
             }
             return MenuAct::None;
         default: break;
         }
         tile_ = sel;
         return MenuAct::None;
+    }
+
+    MenuAct debugKey(MenuKey k)
+    {
+        switch (debug_.key(k)) {
+        case DebugScreen::Act::Back:
+            goScreen(MenuScreen::Main);     // on the Debug tile, which opened it
+            return MenuAct::None;
+        case DebugScreen::Act::Read:       return MenuAct::DebugRead;
+        case DebugScreen::Act::Print:      return MenuAct::DebugPrint;
+        case DebugScreen::Act::DumpStart:  return MenuAct::DumpStart;
+        case DebugScreen::Act::DumpCancel: return MenuAct::DumpCancel;
+        default:                           return MenuAct::None;
+        }
     }
 
     int rowCount() const
@@ -2176,7 +2214,8 @@ private:
         switch (screen_) {
         case MenuScreen::Main:    return tile_;
         case MenuScreen::Browser: return listCursor_;
-        case MenuScreen::About:   return 0;
+        case MenuScreen::About:
+        case MenuScreen::Cartridge: return 0;
         default:                  return row_;
         }
     }
@@ -2200,6 +2239,14 @@ private:
             about_render(c, ver, stats);
             return;
         }
+        case MenuScreen::Cartridge:
+            sv_render_wide_frame(c, "Cartridge", "ESC Back   F3 Exit");
+            c.setTextFont(2);
+            c.setTextColor(SVW_BLACK, SVW_GREEN);
+            c.setTextDatum(TC_DATUM);
+            c.drawString("Cartridge: Task 55", SVW_BOX_X + SVW_BOX_W / 2, SVW_BOX_Y + SVW_BOX_H / 2 - 8);
+            c.setTextDatum(TL_DATUM);
+            return;
         case MenuScreen::Browser: {
             char title[48];
             if (drive_ >= kMenuHardDisk0) snprintf(title, sizeof title, "Hard disk %d: pick a .vhd", drive_ - kMenuHardDisk0);
@@ -2237,6 +2284,7 @@ private:
             }
             break;
         case MenuScreen::About:
+        case MenuScreen::Cartridge:
             break;
         case MenuScreen::Browser:
             if (listDirty_) {
@@ -2263,7 +2311,8 @@ private:
         listDirty_ = false;
         drawnCursor_ = cursor;
         drawnTop_ = listTop_;
-        if (screen_ != MenuScreen::Main && screen_ != MenuScreen::About && strcmp(drawnStatus_, statusText()) != 0) {
+        if (screen_ != MenuScreen::Main && screen_ != MenuScreen::About && screen_ != MenuScreen::Cartridge &&
+            strcmp(drawnStatus_, statusText()) != 0) {
             strcpy(drawnStatus_, statusText());
             draw_status(c, drawnStatus_);
         }
@@ -2272,7 +2321,8 @@ private:
     template<class C>
     void paintTile(C& c, int i, bool selected) const
     {
-        static const char* const kLabel[kTiles] = {"Disks", "Machine", "Setup", "Reset", "About", "Resume"};
+        static const char* const kLabel[kTiles] = {"Disks", "Cartridge", "Setup", "Machine",
+                                                   "Reset", "Debug",     "About", "Resume"};
         menudraw::draw_tile(c, i, kLabel[i], i, selected);  // the icons are in tile order
     }
 
@@ -2500,6 +2550,7 @@ private:
     }
 
     FolderList list_;
+    DebugScreen debug_;
     MenuSettings settings_;
     int mapped_ = 0;            // keys bound in the Key Mapper, when there is no remap_ to ask
     emu::KeyRemap* remap_ = nullptr;

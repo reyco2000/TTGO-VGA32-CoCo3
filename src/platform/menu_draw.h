@@ -176,20 +176,21 @@ void sv_render_popup_row(C& tft, int y, const char* label, const char* value, bo
 
 // sv_menu.cpp: the main menu's tiles -----------------------------------------
 //
-// 3x2 here (the source has 4x2), the grid centred in the box as there.
+// 4x2 as the source (Task 54; 3x2 before), the grid centred in the box as there.
 constexpr int TILE_W = 128;
 constexpr int TILE_H = 58;
 constexpr int TILE_PITCH_X = 136;
 constexpr int TILE_PITCH_Y = 66;
-constexpr int TILE_COLS = 3;
+constexpr int TILE_COLS = 4;
 constexpr int TILE_X0 = SVW_BOX_X + (SVW_BOX_W - ((TILE_COLS - 1) * TILE_PITCH_X + TILE_W)) / 2;
 constexpr int TILE_Y0 = SVW_BOX_Y + 36;
 constexpr int ICON_W = 64;     // 32 units, each 2 pixels wide
 constexpr int ICON_H = 28;
 
 // The source's SV_MenuAction values for the tiles this menu has, plus one for the
-// Machine tile, which the source does not have.
-enum TileIcon : uint8_t { ICON_DISKS, ICON_MACHINE, ICON_SETUP, ICON_RESET, ICON_ABOUT, ICON_RESUME };
+// Machine tile, which the source does not have. In tile order (MenuTile).
+enum TileIcon : uint8_t { ICON_DISKS, ICON_CART, ICON_SETUP, ICON_MACHINE, ICON_RESET, ICON_DEBUG, ICON_ABOUT, ICON_RESUME };
+static_assert((TILE_COLS - 1) * TILE_PITCH_X + TILE_W <= SVW_BOX_W, "the grid fits the box");
 
 // One icon rectangle in 32x28 unit coordinates (inclusive corners).
 template<class C>
@@ -221,6 +222,40 @@ void draw_icon(C& tft, int action, int x, int y, uint16_t bg, uint16_t fg)
         tft.fillEllipse(x + 32, y + 14, 10, 4, SVW_BLACK);
         icon_box(tft, x, y, 15, 20, 16, 24, SVW_BLACK);
         break;
+
+    case ICON_CART:       // game cartridge: shell, grip ridges, label, edge connector
+        icon_box(tft, x, y, 5, 1, 26, 21, SVW_DKGRAY);
+        icon_box(tft, x, y, 8, 3, 23, 3, SVW_GRAY);
+        icon_box(tft, x, y, 8, 5, 23, 5, SVW_GRAY);
+        icon_box(tft, x, y, 8, 8, 23, 18, SVW_WHITE);
+        icon_box(tft, x, y, 8, 8, 23, 10, SVW_RED);
+        icon_box(tft, x, y, 10, 13, 21, 13, SVW_DKGRAY);
+        icon_box(tft, x, y, 10, 15, 17, 15, SVW_DKGRAY);
+        icon_box(tft, x, y, 9, 22, 22, 26, SVW_ORANGE);
+        for (int c = 0; c < 4; c++) icon_box(tft, x, y, 11 + c * 3, 23, 11 + c * 3, 26, SVW_BLACK);
+        break;
+
+    case ICON_DEBUG: {    // ladybug: legs, antennae, head, red shell with spots
+        static const int8_t legs[3][4] = {{14, 11, 4, 6}, {11, 17, 1, 17}, {14, 23, 4, 27}};
+        for (int l = 0; l < 3; l++) {
+            for (int t = 0; t < 2; t++) {       // two pixels thick
+                tft.drawLine(x + legs[l][0] + t, y + legs[l][1], x + legs[l][2] + t, y + legs[l][3], fg);
+                tft.drawLine(x + 63 - legs[l][0] - t, y + legs[l][1], x + 63 - legs[l][2] - t, y + legs[l][3], fg);
+            }
+        }
+        for (int t = 0; t < 2; t++) {
+            tft.drawLine(x + 27 + t, y + 4, x + 21 + t, y, fg);
+            tft.drawLine(x + 36 - t, y + 4, x + 42 - t, y, fg);
+        }
+        tft.fillEllipse(x + 32, y + 6, 20, 9, fg);
+        tft.fillRect(x + 27, y + 4, 2, 2, bg);
+        tft.fillRect(x + 35, y + 4, 2, 2, bg);
+        tft.fillEllipse(x + 32, y + 17, 44, 20, 0xF800);    // pure red, as the source (the palette has it)
+        tft.fillRect(x + 31, y + 8, 2, 19, SVW_BLACK);
+        static const int8_t spots[6][2] = {{21, 13}, {43, 13}, {17, 19}, {47, 19}, {25, 23}, {39, 23}};
+        for (int i = 0; i < 6; i++) tft.fillEllipse(x + spots[i][0], y + spots[i][1], 8, 4, SVW_BLACK);
+        break;
+    }
 
     case ICON_MACHINE:    // ROW_ICON_CHIP scaled: chip with pins top and bottom
         for (int p = 0; p < 4; p++) chip_box(tft, x, y, 4 + p * 2, 0, 4 + p * 2, 11, fg);

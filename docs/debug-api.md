@@ -274,6 +274,8 @@ with DriveWire enabled.
 - `/api/key` reaches the CoCo keyboard when the menu is shut, and the menu when it is open.
   During an API pause the CoCo's keys wait in the queue until the resume.
 - The core-1 routes (registers, memory, inject) answer with the menu open. TTGO gives 504.
+  The menu's Debug screen reads the machine through the same request slot (Task 54); a request
+  that finds the slot taken, as can happen during a RAM dump to the card, gets 504 at once.
 - A reset while paused takes effect at once, and a hard reset replies once the RAM is clear.
 - `/api/nvram` returns `network.cfg`, not NVS.
 - Disks: two floppies, `hd0`/`hd1` (also `drive=2`/`drive=3`, never floppies 2 and 3), mounts

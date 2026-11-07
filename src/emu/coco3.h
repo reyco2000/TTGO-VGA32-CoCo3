@@ -74,6 +74,18 @@ public:
         if (a < 0xFE00) mem.write(a, v);
         else writeHigh(a, v);
     }
+    // A debugger's read (the F3 menu's Debug screen, Task 54): what read(a) gives, with no
+    // side effects. False, *v untouched, for $FF00-$FFDF, where a read acts on the chips (the
+    // PIAs, the FDC, the Becker port, the GIME's interrupt flags). In flash: core 0 asks for
+    // it through the debug slot, never the CPU.
+    bool peek(uint16_t a, uint8_t* v) const
+    {
+        if (a < 0xFE00) *v = mem.read(a);
+        else if (a < 0xFF00) *v = gime.constPage() ? mem.blockPtr(0x3F)[0x1E00 | (a & 0xFF)] : mem.read(a);
+        else if (a >= 0xFFE0) *v = mem.romVector(a);
+        else return false;
+        return true;
+    }
 
     // keys and joy are the only fields written from another core. Everything
     // else, the CPU input lines above all, belongs to the emulation core.

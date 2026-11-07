@@ -71,8 +71,11 @@ void freeList() { heap_caps_free(s_model.list().clear()); }
 // The WiFi screen's network list: PSRAM, from a scan's end until the screen is done with it.
 void freeNets() { heap_caps_free(s_model.takeNets()); }
 
+void dumpCancel();
+
 void close()
 {
+    dumpCancel();       // F3 or a reset mid-dump: the file cut short is removed
     freeList();
     if (s_model.wifiScanning()) wifiScanCancel();
     freeNets();
@@ -378,6 +381,288 @@ void wifiForget()
     s_model.setStatus(msg);
 }
 
+// --- the Debug screen (Task 54) -----------------------------------------------------
+
+// The machine is read on core 1 through the debug slot, as /api/registers and /api/mem read
+// it (debugRunOnCore1), the menu's pause holding it between frames. kCore1Ms in all, for a
+// request of the server's in the slot first and then this one.
+constexpr uint32_t kCore1Ms = 500;
+
+bool onCore1(DbgSlot::Fn fn, void* ctx)
+{
+    const uint32_t t0 = millis();
+    for (;;) {
+        if (debugRunOnCore1(fn, ctx, kCore1Ms)) return true;
+        if (millis() - t0 >= kCore1Ms) return false;
+        vTaskDelay(1);
+    }
+}
+
+void stateOnCore1(void* p)
+{
+    DebugState& s = *static_cast<DebugState*>(p);
+    s.r = g_machine.cpu.r;
+    s.hd6309 = g_machine.cpu.model() == CpuModel::HD6309;
+    memcpy(s.gime, g_machine.gime.regs(), sizeof s.gime);
+    memcpy(s.mmu, g_machine.gime.mmu(), sizeof s.mmu);
+    memcpy(s.palette, g_machine.gime.palette(), sizeof s.palette);
+    s.cycles = emuCpuCycles();
+}
+
+// n bytes (a multiple of 16) of the CPU's view from addr, with no side effects (Coco3::peek):
+// the I/O page $FF00-$FFDF is left unread, its bits set in unread (zeroed by the caller).
+struct PeekCtx {
+    uint16_t addr;
+    uint32_t n;
+    uint8_t* out;
+    uint16_t* unread;
+};
+void peekOnCore1(void* p)
+{
+    PeekCtx& c = *static_cast<PeekCtx*>(p);
+    for (uint32_t i = 0; i < c.n; i++) {
+        uint8_t v = 0;
+        if (!g_machine.peek(uint16_t(c.addr + i), &v)) c.unread[i / 16] = uint16_t(c.unread[i / 16] | (1u << (i % 16)));
+        c.out[i] = v;
+    }
+}
+
+// One 8K block of RAM, if the machine still has the size the dump started with and no hard
+// reset's clear is under way.
+struct BlockCtx {
+    uint32_t block, blocks;
+    uint8_t* out;
+    bool ok;
+};
+void blockOnCore1(void* p)
+{
+    BlockCtx& c = *static_cast<BlockCtx*>(p);
+    c.ok = g_machine.mem.blockCount() == c.blocks && !g_machine.clearRemaining();
+    if (c.ok) memcpy(c.out, g_machine.mem.blockPtr(c.block), 0x2000);
+}
+
+bool readState(DebugState* s)
+{
+    if (onCore1(stateOnCore1, s)) return true;
+    s_model.debug().setNote("The machine did not answer");
+    return false;
+}
+
+bool readWindow(DebugWindow* w)
+{
+    *w = DebugWindow{};
+    w->addr = s_model.debug().addr();
+    PeekCtx c{w->addr, kDbgDumpBytes, w->bytes, w->unread};
+    if (onCore1(peekOnCore1, &c)) return true;
+    s_model.debug().setNote("The machine did not answer");
+    return false;
+}
+
+bool dumpFileExists(const char* name)
+{
+    char full[64];
+    snprintf(full, sizeof full, "%s%s%s", kSdMountPath, kDbgDumpDir, name);
+    return exists(full);
+}
+
+// The dump page at rest: the name the next dump takes and the RAM it writes.
+DumpView dumpIdleView()
+{
+    DumpView v;
+    uint32_t blocks;
+    bool hd6309;
+    emuMachineNow(&blocks, &hd6309);
+    v.ramKB = blocks * 8;
+    dbgDumpName(dumpFileExists, v.name);
+    return v;
+}
+
+// DebugRead: what the page on show needs.
+void pollDebug()
+{
+    DebugScreen& d = s_model.debug();
+    switch (d.page()) {
+    case DebugPage::Status: {
+        DebugState st;
+        if (readState(&st)) d.setState(st);
+        break;
+    }
+    case DebugPage::Memory: {
+        DebugWindow w;
+        if (readWindow(&w)) d.setWindow(w);
+        break;
+    }
+    default:
+        if (d.dump().phase != DumpPhase::Running) d.setDump(dumpIdleView());
+        break;
+    }
+}
+
+// DebugPrint: the page, read again, to Serial (sv_debug.cpp's status_dump_to_serial and
+// dump_to_serial, in the same lines as the screen and the dump files).
+void debugPrint()
+{
+    DebugScreen& d = s_model.debug();
+    char line[kDbgLineMax];
+    if (d.page() == DebugPage::Status) {
+        DebugState st;
+        if (!readState(&st)) return;
+        d.setState(st);
+        Serial.println("\n=== DEBUG STATUS ===");
+        for (int i = 0; i < kDbgStatusLines; i++) {
+            dbgStatusLine(st, i, line, sizeof line);
+            Serial.println(line);
+        }
+        Serial.print("Palette:");
+        for (int i = 0; i < 16; i++) Serial.printf(" %02X", st.palette[i]);
+        Serial.println("\n====================");
+    } else {
+        DebugWindow w;
+        if (!readWindow(&w)) return;
+        d.setWindow(w);
+        Serial.printf("\n=== HEX DUMP $%04X-$%04X ===\n", unsigned(w.addr), unsigned(uint16_t(w.addr + kDbgDumpBytes - 1)));
+        for (int r = 0; r < kDbgDumpRows; r++) {
+            dbgHexLine(line, uint16_t(w.addr + r * kDbgDumpCols), w.bytes + r * kDbgDumpCols, w.unread[r], 4);
+            Serial.print(line);
+        }
+        Serial.println("============================");
+    }
+    d.setNote("Sent to Serial");
+}
+
+// Dump RAM to SD: the CPU's 64K, then the RAM, as hex text (perform_dump), a step of 8K of
+// memory a pass of inputTask (menuPoll), so the keys go on between steps and Esc cancels.
+// The machine stays paused under the menu throughout.
+constexpr uint32_t kDumpStep = 0x2000;
+constexpr size_t kDumpBufSize = 4096;            // perform_dump's batch
+// The write batch is internal RAM, for whole multi-sector writes, when that leaves the
+// owner's floor free; else PSRAM, which the SD driver copies a sector at a time.
+constexpr size_t kDumpHeapFloor = 20 * 1024;
+
+struct DumpJob {
+    bool active = false;
+    uint32_t pos = 0, size = 0, blocks = 0;
+    uint8_t* raw = nullptr;         // kDumpStep bytes, then kDumpStep / 16 unread words: PSRAM
+    char* buf = nullptr;
+    HexDumpFile out;
+    char tmp[64] = "", path[64] = "";
+    DumpView view;
+};
+DumpJob s_dump;
+
+void dumpFree()
+{
+    heap_caps_free(s_dump.raw);
+    heap_caps_free(s_dump.buf);
+    s_dump.raw = nullptr;
+    s_dump.buf = nullptr;
+    s_dump.active = false;
+}
+
+// The end of a dump: what the page shows, and one line on Serial.
+void dumpEnd(DumpPhase phase, const char* why)
+{
+    s_dump.view.phase = phase;
+    snprintf(s_dump.view.error, sizeof s_dump.view.error, "%s", why ? why : "");
+    s_model.debug().setDump(s_dump.view);
+    Serial.printf("menu: dump %s %s%s%s\n", s_dump.view.name,
+                  phase == DumpPhase::Done ? "saved" : phase == DumpPhase::Cancelled ? "cancelled" : "failed",
+                  why ? ": " : "", why ? why : "");
+}
+
+void dumpFail(const char* why)
+{
+    if (s_dump.out.isOpen()) s_dump.out.abandon(s_dump.tmp);
+    dumpFree();
+    dumpEnd(DumpPhase::Failed, why);
+}
+
+// File f (0 the CPU's, 1 the RAM) of the dump, under its temporary name.
+bool dumpOpen(int f)
+{
+    const char* const what = f ? "RAM" : "CPU";
+    snprintf(s_dump.path, sizeof s_dump.path, "%s%s%s-%s.txt", kSdMountPath, kDbgDumpDir, s_dump.view.name, what);
+    snprintf(s_dump.tmp, sizeof s_dump.tmp, "%s%s%s-%s.tmp", kSdMountPath, kDbgDumpDir, s_dump.view.name, what);
+    s_dump.view.file = uint8_t(f);
+    s_dump.pos = 0;
+    s_dump.size = f ? s_dump.blocks * 0x2000 : 0x10000;
+    if (s_dump.out.open(s_dump.tmp, s_dump.buf, kDumpBufSize)) return true;
+    dumpFail("Cannot create the file");
+    return false;
+}
+
+void dumpStart()
+{
+    if (s_dump.active) return;
+    s_dump.view = dumpIdleView();
+    bool hd6309;
+    emuMachineNow(&s_dump.blocks, &hd6309);
+    bool allOpen = true;
+    for (int d = 0; d < kMenuDrives; d++) allOpen = allOpen && !s_model.driveEmpty(d);
+    if (allOpen) return dumpFail("4 images open at most: eject one");
+    char dir[48];
+    snprintf(dir, sizeof dir, "%s/coco/dumps", kSdMountPath);
+    if (!exists(dir) && mkdir(dir, 0777) != 0 && errno != EEXIST) return dumpFail("Cannot make /coco/dumps/");
+    if (!s_dump.view.name[0]) return dumpFail("DUMP001-DUMP999 are all taken");
+    s_dump.raw = static_cast<uint8_t*>(heap_caps_malloc(kDumpStep + kDumpStep / 8, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    constexpr uint32_t k8 = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    if (heap_caps_get_free_size(k8) >= kDumpBufSize + kDumpHeapFloor)
+        s_dump.buf = static_cast<char*>(heap_caps_malloc(kDumpBufSize, k8 | MALLOC_CAP_DMA));
+    const bool internal = s_dump.buf != nullptr;
+    if (!s_dump.buf) s_dump.buf = static_cast<char*>(heap_caps_malloc(kDumpBufSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!s_dump.raw || !s_dump.buf) return dumpFail("Out of memory");
+    s_dump.view.phase = DumpPhase::Running;
+    s_dump.view.done = 0;
+    s_dump.view.total = 0x10000 + s_dump.blocks * 0x2000;
+    s_dump.active = true;
+    Serial.printf("menu: dump %s to %s, %u KB of RAM, write buffer in %s\n", s_dump.view.name, kDbgDumpDir,
+                  unsigned(s_dump.blocks * 8), internal ? "internal RAM" : "PSRAM");
+    if (dumpOpen(0)) s_model.debug().setDump(s_dump.view);
+}
+
+void dumpCancel()
+{
+    if (!s_dump.active) return;
+    s_dump.out.abandon(s_dump.tmp);
+    dumpFree();
+    dumpEnd(DumpPhase::Cancelled, nullptr);
+}
+
+// One step: kDumpStep bytes of memory read on core 1 and written as text.
+void dumpStep()
+{
+    DumpJob& j = s_dump;
+    uint16_t* const unread = reinterpret_cast<uint16_t*>(j.raw + kDumpStep);
+    bool ok;
+    if (j.view.file == 0) {
+        memset(unread, 0, kDumpStep / 8);
+        PeekCtx c{uint16_t(j.pos), kDumpStep, j.raw, unread};
+        if (!onCore1(peekOnCore1, &c)) return dumpFail("The machine did not answer");
+        ok = j.out.lines(j.pos, j.raw, unread, kDumpStep, 4);
+    } else {
+        BlockCtx c{j.pos >> 13, j.blocks, j.raw, false};
+        if (!onCore1(blockOnCore1, &c)) return dumpFail("The machine did not answer");
+        if (!c.ok) return dumpFail("The machine was reset");
+        ok = j.out.lines(j.pos, j.raw, nullptr, kDumpStep, dbgRamDigits(j.size));
+    }
+    if (!ok) return dumpFail("Cannot write the card: card full?");
+    j.pos += kDumpStep;
+    j.view.done += kDumpStep;
+    if (j.pos < j.size) {
+        s_model.debug().setDump(j.view);
+        return;
+    }
+    const long kb = long((j.out.size() + 1023) / 1024);
+    if (!j.out.commit(j.tmp, j.path)) return dumpFail("Cannot write the card: card full?");
+    j.view.kb[j.view.file] = kb;
+    if (j.view.file == 0) {
+        if (dumpOpen(1)) s_model.debug().setDump(j.view);
+        return;
+    }
+    dumpFree();
+    dumpEnd(DumpPhase::Done, nullptr);
+}
+
 } // namespace
 
 // What a key left to do, and the repaint.
@@ -566,6 +851,18 @@ static void apply(MenuAct act)
     case MenuAct::HardReset:
         reset(kResetHard);
         return;
+    case MenuAct::DebugRead:
+        pollDebug();
+        break;
+    case MenuAct::DebugPrint:
+        debugPrint();
+        break;
+    case MenuAct::DumpStart:
+        dumpStart();
+        break;
+    case MenuAct::DumpCancel:
+        dumpCancel();
+        break;
     }
     // Fresh numbers when the key opened the DriveWire screen (menuPoll keeps them so there).
     if (s_model.screen() == MenuScreen::DriveWire) pollDw();
@@ -574,7 +871,12 @@ static void apply(MenuAct act)
 
 void menuPoll()
 {
-    if (!s_active || millis() - s_polledAt < kPollWifiMs) return;
+    if (!s_active) return;
+    if (s_dump.active) {
+        dumpStep();     // a step a pass of inputTask: the keys go on between steps
+        show();
+    }
+    if (millis() - s_polledAt < kPollWifiMs) return;
     s_polledAt = millis();
     if (s_model.wifiScanning() && wifiScanDone()) {
         wifiScanEnded();

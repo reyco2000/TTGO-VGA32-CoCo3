@@ -304,6 +304,9 @@ public:
     }
     bool service()
     {
+        // A plain load first: emuTask calls this every frame, the server on or not (Task 54,
+        // the F3 menu's Debug screen uses the slot too), and most frames there is nothing.
+        if (st_.load(std::memory_order_relaxed) != Pending) return false;
         uint8_t e = Pending;
         if (!st_.compare_exchange_strong(e, Taken, std::memory_order_acq_rel)) return false;
         fn_(ctx_);

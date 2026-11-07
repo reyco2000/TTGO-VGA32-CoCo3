@@ -41,6 +41,7 @@ public:
 
     const uint8_t* regs() const { return regs_; }         // FF90-FF9F
     const uint8_t* palette() const { return palette_; }   // 16 x 6-bit
+    const uint8_t* mmu() const { return mmu_; }           // FFA0-FFAF as written
     uint8_t samVdgMode() const { return sam_ & 0x07; }    // V0-V2
     // F0-F6 as a byte offset, as MAME display_offset().
     uint16_t samVideoOffset() const { return uint16_t(((sam_ >> 3) & 0x7F) << 9); }
