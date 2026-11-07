@@ -159,6 +159,31 @@ bool networkConfigSaveDebug(bool on)
     return ok;
 }
 
+bool networkConfigSaveDw(bool on, const NetDw& dw, char* why, size_t whyLen)
+{
+    snprintf(why, whyLen, "%s", "");
+    char* const old = static_cast<char*>(malloc(kNetCfgMax + 1));
+    char* const out = static_cast<char*>(malloc(kNetCfgMax + kNetCfgDwSlack));
+    bool ok = false;
+    if (!old || !out) {
+        snprintf(why, whyLen, "no memory");
+    } else {
+        // As networkConfigSave: a file that can't be read is left alone, not replaced.
+        const int n = sdConfigRead("network.cfg", old, kNetCfgMax, nullptr);
+        if (n < 0) snprintf(why, whyLen, "cannot read network.cfg");
+        else if (!netCfgSerializeDw(on, dw, n > 0 ? old : nullptr, out, kNetCfgMax + kNetCfgDwSlack))
+            snprintf(why, whyLen, "bad host or port, or network.cfg too big");
+        else if (!sdConfigWrite("network.cfg", out)) snprintf(why, whyLen, "cannot write the card");
+        else ok = true;
+    }
+    wipeFree(old, kNetCfgMax + 1);      // both held the password
+    wipeFree(out, kNetCfgMax + kNetCfgDwSlack);
+    Serial.printf("network.cfg: drivewire %s, server %s:%u, rom %s for the next boot%s%s\n", on ? "on" : "off",
+                  dw.host[0] ? dw.host : "(none)", unsigned(dw.port), dwRomFile(dw.romTimeout), ok ? "" : ": save FAILED, ",
+                  why);
+    return ok;
+}
+
 WifiCfg networkConfigReadWifi(NetWifi* wifi)
 {
     WifiCfg cfg = netCfgWifi(nullptr, wifi);

@@ -524,6 +524,42 @@ void diskFlushAll()
     xSemaphoreGive(s_callers);
 }
 
+namespace {
+
+// s_callers held: no mount, unmount or flush is under way. diskTask may be serving a sector
+// meanwhile; size and dirty are then a moment stale at worst.
+bool info(const char* full, const SdDiskBackend& b, char* path, size_t pathLen, uint32_t* bytes, bool* readOnly,
+          bool* dirty)
+{
+    if (!full[0] || !b.isOpen()) return false;
+    const size_t root = strlen(kSdMountPath);
+    snprintf(path, pathLen, "%s", strncmp(full, kSdMountPath, root) == 0 ? full + root : full);
+    *bytes = b.size();
+    *readOnly = b.readOnly();
+    *dirty = b.dirty();
+    return true;
+}
+
+} // namespace
+
+bool diskInfo(int drive, char* path, size_t pathLen, uint32_t* bytes, bool* readOnly, bool* dirty)
+{
+    if (drive < 0 || drive >= kDrives) return false;
+    xSemaphoreTake(s_callers, portMAX_DELAY);
+    const bool on = info(s_paths[drive], s_backends[drive], path, pathLen, bytes, readOnly, dirty);
+    xSemaphoreGive(s_callers);
+    return on;
+}
+
+bool vhdInfo(int unit, char* path, size_t pathLen, uint32_t* bytes, bool* readOnly, bool* dirty)
+{
+    if (unit < 0 || unit >= kVhdUnits) return false;
+    xSemaphoreTake(s_callers, portMAX_DELAY);
+    const bool on = info(s_vhdPaths[unit], s_vhdBackends[unit], path, pathLen, bytes, readOnly, dirty);
+    xSemaphoreGive(s_callers);
+    return on;
+}
+
 #ifdef VGA_STATS
 static void printRange(const char* name, Range& r)
 {

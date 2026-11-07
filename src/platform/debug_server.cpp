@@ -5,7 +5,8 @@
 // here, so no Arduino WebServer). The pure part (parsing, JSON, the slot, the pause holders)
 // is debug_logic.h, under host tests.
 //
-// One httpd task on core 0 below dwTask's priority, at most 2 sockets with LRU purge. Off is
+// One httpd task on core 0 below dwTask's priority, one socket with LRU purge (a new client
+// replaces a stale one; the owner's call, for the internal RAM). Off is
 // nothing: no task, no socket, no buffer. The buffers (the query, a form body of up to 4 KB as
 // hex, the replies) are one block in PSRAM taken at start and freed at stop: httpd runs one
 // request at a time, so they are the running handler's.
@@ -18,8 +19,10 @@
 #include <cstring>
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
+#include "esp_system.h"
 #include "freertos/semphr.h"
 #include "platform/platform.h"
+#include "platform/png_indexed.h"
 #include "platform/version.h"
 
 using namespace emu;
@@ -29,7 +32,7 @@ namespace {
 constexpr uint32_t kStack = 4096;               // srv_stack_free in /api/status reports the margin
 constexpr UBaseType_t kPriority = 0;            // below dwTask's 1
 constexpr BaseType_t kCore = 0;
-constexpr uint16_t kMaxSockets = 2;
+constexpr uint16_t kMaxSockets = 1;
 // 45b's 12 routes, 45d's screenshot, key, disk and bus (6) and 45e's becker, with room.
 constexpr uint16_t kMaxUriHandlers = 24;
 constexpr uint32_t kCore1TimeoutMs = 1000;      // then 504, as TTGO's
@@ -37,6 +40,15 @@ constexpr uint32_t kPauseWaitMs = 500;
 constexpr uint32_t kMachineType = 4;            // TTGO's number for the CoCo 3
 constexpr const char* kMachineName = "CoCo 3";
 constexpr uint32_t kApiVersion = 1;
+constexpr int kFloppies = kMenuHardDisk0;      // drives 0-1 here, as the menu has them
+constexpr int kHardDisks = kMenuDrives - kMenuHardDisk0;
+constexpr uint32_t kKeyToggleWaitMs = 500;
+constexpr uint8_t kHidF3 = 0x3C;
+// The screenshot goes out in pieces this big with a yield between them: one large write lets
+// lwIP queue more internal-RAM pbufs than the heap can spare (TTGO's finding). 1460 (one
+// segment) if the internal heap's low-water says so.
+constexpr size_t kShotChunk = 4096;
+constexpr uint16_t kShotW = 640, kShotH = 240;
 
 constexpr size_t kQueryMax = HTTPD_MAX_URI_LEN;
 constexpr size_t kBodyMax = 2 * kDbgMaxXfer + 512;     // data= as hex, and the other fields
@@ -51,6 +63,7 @@ struct Work {
     char out[kOutMax];
 };
 static_assert(kBodyMax >= kNetCfgMax, "nvram reads the file into body");
+static_assert(kOutMax >= kShotChunk && kValMax >= kShotW, "the screenshot's send buffer and row");
 
 SemaphoreHandle_t s_lock;           // start and stop, s_server, s_work, s_url
 bool s_network;
@@ -519,6 +532,310 @@ esp_err_t hNvram(httpd_req_t* req)
     return sendOut(req, j);
 }
 
+// --- screenshot -------------------------------------------------------------------------
+
+// The PNG out through httpd_send under our own headers, so it can carry a Content-Length
+// (httpd_resp_send_chunk would make it chunked). Buffered into s_work->out.
+struct ShotSink {
+    httpd_req_t* req;
+    size_t fill = 0;
+    bool failed = false;
+#ifdef VGA_STATS
+    uint32_t int8Low = UINT32_MAX;      // the lowest internal free seen after a piece
+#endif
+};
+
+bool sendAll(httpd_req_t* req, const char* p, size_t n)
+{
+    while (n) {
+        const int r = httpd_send(req, p, n);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (r <= 0) return false;
+        p += r;
+        n -= size_t(r);
+    }
+    return true;
+}
+
+bool shotFlush(ShotSink& k)
+{
+    if (k.failed || !k.fill) return !k.failed;
+    k.failed = !sendAll(k.req, s_work->out, k.fill);
+    k.fill = 0;
+#ifdef VGA_STATS
+    const uint32_t f = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (f < k.int8Low) k.int8Low = f;
+#endif
+    vTaskDelay(1);
+    return !k.failed;
+}
+
+bool shotPut(void* ctx, const uint8_t* p, size_t n)
+{
+    ShotSink& k = *static_cast<ShotSink*>(ctx);
+    while (n && !k.failed) {
+        const size_t room = kShotChunk - k.fill;
+        const size_t m = n < room ? n : room;
+        memcpy(s_work->out + k.fill, p, m);
+        k.fill += m;
+        p += m;
+        n -= m;
+        if (k.fill == kShotChunk) shotFlush(k);
+    }
+    return !k.failed;
+}
+
+// One row of raw pixels to PNG indexes, in s_work->val.
+bool shotRow(PngIndexed& png, const uint8_t* raw)
+{
+    uint8_t* const idx = reinterpret_cast<uint8_t*>(s_work->val);
+    for (int x = 0; x < kShotW; x++) idx[x] = vgaRawToIndex(raw[x]);
+    return png.row(idx);
+}
+
+esp_err_t hScreenshot(httpd_req_t* req)
+{
+    // fb=1 is accepted and is the same picture (there is no other here).
+#ifdef VGA_STATS
+    static bool logged;
+    const uint32_t k8 = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    const uint32_t before = heap_caps_get_free_size(k8);
+#endif
+    // renderLine reads live memory: the machine stays still while the frame is rendered,
+    // and only that long when the buffer is there.
+    const bool wasHeld = pauseHeld(PauseOwner::Api);
+    if (!wasHeld) apiPause();
+    if (!g_paused.load(std::memory_order_acquire)) {
+        if (!wasHeld) apiResume();
+        return sendErr(req, kHttp504, "pause timeout");
+    }
+    const size_t frameBytes = size_t(kShotW) * kShotH;
+    uint8_t* frame = static_cast<uint8_t*>(heap_caps_malloc(frameBytes, MALLOC_CAP_SPIRAM));
+    bool ok = true;
+    if (frame) {
+        ok = vgaRenderFrame(frame);
+        if (!wasHeld) apiResume();
+    }
+    // Without the buffer (2 MB mode, little PSRAM left) it stays paused and goes row by row.
+    uint8_t* const line = frame ? nullptr : reinterpret_cast<uint8_t*>(s_work->body);
+    static_assert(kBodyMax + 1 >= kShotW, "the fallback's row buffer");
+    if (!frame) ok = vgaRenderLine(0, line);
+    if (!ok) {
+        heap_caps_free(frame);
+        if (!frame && !wasHeld) apiResume();
+        return sendErr(req, HTTPD_500, "pixel layout not known");
+    }
+
+    uint8_t (*const rgb)[3] = reinterpret_cast<uint8_t (*)[3]>(s_work->data);
+    static_assert(sizeof(Work::data) >= 64 * 3, "the palette");
+    vgaPngPalette(rgb);
+    const size_t size = pngIndexedSize(kShotW, kShotH, 64);
+    char hdr[128];
+    const int hl = snprintf(hdr, sizeof hdr,
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: %u\r\n\r\n", unsigned(size));
+    ShotSink sink{req};
+    PngIndexed png;
+    bool sent = sendAll(req, hdr, size_t(hl)) && png.begin(kShotW, kShotH, rgb, 64, shotPut, &sink);
+    for (int y = 0; sent && y < kShotH; y++) {
+        const uint8_t* raw = frame ? frame + size_t(y) * kShotW : line;
+        if (!frame && y > 0) sent = vgaRenderLine(y, line);
+        sent = sent && shotRow(png, raw);
+    }
+    sent = sent && png.end() && shotFlush(sink);
+    heap_caps_free(frame);
+    if (!frame && !wasHeld) apiResume();
+#ifdef VGA_STATS
+    if (!logged) {
+        logged = true;
+        Serial.printf("debug: screenshot %s, %u bytes%s: int8 free before %u, during %u (lowest), after %u, low-water %u\n",
+                      sent ? "sent" : "cut short", unsigned(size), frame ? "" : " (row by row)", unsigned(before),
+                      unsigned(sink.int8Low), unsigned(heap_caps_get_free_size(k8)),
+                      unsigned(heap_caps_get_minimum_free_size(k8)));
+    }
+#endif
+    // Headers are gone: a broken stream can only be closed.
+    return sent ? ESP_OK : ESP_FAIL;
+}
+
+// --- keys -------------------------------------------------------------------------------
+
+esp_err_t hKey(httpd_req_t* req)
+{
+    DbgArgs a;
+    if (!readArgs(req, &a)) return ESP_OK;
+    const bool toggle = a.flag("toggle");
+    DbgKey k{kVkF3, false};
+    uint32_t hid = kHidF3;
+    if (!toggle) {
+        hid = 0;
+        if (!argU32(req, a, "hid", &hid, 0xFF)) return ESP_OK;
+        if (hid == 0) return sendErr(req, HTTPD_400, "hid=<usage> or toggle=1");
+        if (!dbgHidToKey(uint8_t(hid), &k)) return sendErr(req, HTTPD_400, "hid not known");
+    }
+    const bool shift = !toggle && a.flag("shift");
+    const bool ctrl = !toggle && a.flag("ctrl");
+    const bool menuWas = menuActive();
+    if (!inputInjectKey(k.vk, shift || k.shift, ctrl)) return sendErr(req, "503 Service Unavailable", "key queue full");
+    // F3 replies once the menu has opened or shut, so the next key goes where it is meant to.
+    if (toggle) {
+        const uint32_t t0 = millis();
+        while (menuActive() == menuWas && millis() - t0 < kKeyToggleWaitMs) vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    char b[64];
+    DbgJson j(b, sizeof b);
+    j.open('{').key("ok").b(true).key("hid").u(hid);
+    if (toggle) j.key("osd_state").u(menuActive() ? 1 : 0);
+    j.close('}');
+    return sendOut(req, j);
+}
+
+// --- disks ------------------------------------------------------------------------------
+
+esp_err_t hGetDisk(httpd_req_t* req)
+{
+    Work& w = *s_work;
+    char* const path = w.val;
+    uint32_t bytes;
+    bool ro, dirty;
+    DbgJson j(w.out, kOutMax);
+    j.open('{').key("drives").open('[');
+    for (int d = 0; d < kFloppies; d++) {
+        const bool on = diskInfo(d, path, kValMax + 1, &bytes, &ro, &dirty);
+        j.open('{').key("drive").u(uint32_t(d)).key("mounted").b(on);
+        if (on) j.key("path").s(path).key("bytes").u(bytes).key("read_only").b(ro).key("dirty").b(dirty);
+        j.close('}');
+    }
+    // MAME's coco3 always has the hard disk interface fitted.
+    j.close(']').key("hd_enabled").b(true).key("hard_disks").open('[');
+    for (int u = 0; u < kHardDisks; u++) {
+        const bool on = vhdInfo(u, path, kValMax + 1, &bytes, &ro, &dirty);
+        char name[4] = {'h', 'd', char('0' + u), 0};
+        j.open('{').key("drive").s(name).key("mounted").b(on);
+        if (on) j.key("path").s(path).key("bytes").u(bytes).key("read_only").b(ro).key("dirty").b(dirty);
+        j.close('}');
+    }
+    j.close(']').close('}');
+    return sendOut(req, j);
+}
+
+esp_err_t hPostDisk(httpd_req_t* req)
+{
+    DbgArgs a;
+    if (!readArgs(req, &a)) return ESP_OK;
+    char op[8], drive[8];
+    if (a.get("op", op, sizeof op) != DbgArg::Ok) op[0] = 0;
+    const bool mount = strcmp(op, "mount") == 0, eject = strcmp(op, "eject") == 0, flush = strcmp(op, "flush") == 0;
+    if (!mount && !eject && !flush) return sendErr(req, HTTPD_400, "op must be mount|eject|flush");
+    // drive= 0-1 for the floppies, hd0 or hd1 for the hard disks.
+    int floppy = -1, hd = -1;
+    if (a.get("drive", drive, sizeof drive) == DbgArg::Ok) {
+        uint32_t n;
+        if (drive[0] == 'h' && drive[1] == 'd' && drive[2] >= '0' && drive[2] < char('0' + kHardDisks) && !drive[3])
+            hd = drive[2] - '0';
+        else if (dbgParseU32(drive, &n) && n < uint32_t(kFloppies))
+            floppy = int(n);
+    }
+    if (floppy < 0 && hd < 0) return sendErr(req, HTTPD_400, "bad drive (0-1, hd0 or hd1)");
+    Work& w = *s_work;
+    if (mount) {
+        // The path on the card, as list_disks gives it ("/DISKS/A.DSK"); a leading /sdcard is
+        // taken off and a missing / put on.
+        char* const raw = w.val;
+        if (a.get("path", raw, kValMax + 1) != DbgArg::Ok || !raw[0]) return sendErr(req, HTTPD_400, "mount needs path");
+        const char* p = raw;
+        const size_t root = strlen(kSdMountPath);
+        if (strncmp(p, kSdMountPath, root) == 0 && p[root] == '/') p += root;
+        char path[kMenuPathSize + 2];
+        if (snprintf(path, sizeof path, "%s%s", p[0] == '/' ? "" : "/", p) >= int(sizeof path))
+            return sendErr(req, HTTPD_400, "path too long");
+        char err[64];
+        const bool ok = hd >= 0 ? vhdMount(hd, path, err, sizeof err) : diskMount(floppy, path, err, sizeof err);
+        if (!ok) {
+            char msg[96];
+            snprintf(msg, sizeof msg, "mount failed: %s", err);
+            return sendErr(req, HTTPD_400, msg);
+        }
+    } else if (eject) {
+        if (hd >= 0) vhdUnmount(hd);
+        else diskUnmount(floppy);
+    } else {
+        diskFlushAll();     // all drives: what TTGO's flush of one comes to here
+    }
+    char b[80];
+    DbgJson j(b, sizeof b);
+    j.open('{').key("ok").b(true).key("op").s(op).key("drive");
+    if (hd >= 0) j.s(drive);
+    else j.u(uint32_t(floppy));
+    j.close('}');
+    return sendOut(req, j);
+}
+
+// --- DriveWire --------------------------------------------------------------------------
+
+esp_err_t hGetBus(httpd_req_t* req)
+{
+    const DwState st = dwState();
+    const NetDw& cfg = dwConfig();
+    DwStats k;
+    dwStats(&k);
+    char link[48];
+    dwStatusText(link, sizeof link);
+    const bool on = st != DwState::Off;
+    DbgJson j(s_work->out, kOutMax);
+    j.open('{').key("mode").u(on ? 1 : 0).key("mode_name").s(on ? "External" : "Off");
+    j.key("host").s(cfg.host).key("port").u(cfg.port).key("rom_timeout").b(cfg.romTimeout);
+    j.key("cart_rom").s(on ? dwRomFile(cfg.romTimeout) : "none");
+    j.key("link").s(link).key("link_up").b(st == DwState::Connected);
+    // to_coco/from_coco: through $FF41-$FF42, as TTGO's Becker counters.
+    j.key("to_coco").u(k.cocoRead).key("from_coco").u(k.cocoWrote);
+    j.key("connects").u(k.connects).key("max_reply_ms").u(k.maxReplyMs);
+    // Ours.
+    j.key("to_server").u(k.toServer).key("from_server").u(k.fromServer);
+    j.key("underruns").u(k.underruns).key("tx_dropped").u(k.txDropped);
+    j.key("resyncs").u(k.resyncs).key("resync_discarded").u(k.resyncDiscarded);
+    j.close('}');
+    return sendOut(req, j);
+}
+
+esp_err_t hPostBus(httpd_req_t* req)
+{
+    DbgArgs a;
+    if (!readArgs(req, &a)) return ESP_OK;
+    uint32_t mode = 0;
+    const DbgArg m = a.u32("mode", &mode);
+    if (m == DbgArg::Absent) return sendErr(req, HTTPD_400, "missing mode (0=Off,1=External)");
+    if (m == DbgArg::Bad || mode > 1) return sendErr(req, HTTPD_400, "mode not supported in this build");
+    NetDw dw = dwConfig();
+    if (a.has("host") && a.get("host", dw.host, sizeof dw.host) != DbgArg::Ok) return sendErr(req, HTTPD_400, "bad host");
+    uint32_t port = dw.port;
+    if (!argU32(req, a, "port", &port, 0xFFFF)) return ESP_OK;
+    if (port == 0) return sendErr(req, HTTPD_400, "bad port");
+    dw.port = uint16_t(port);
+    if (a.has("rom_to")) {
+        uint32_t t = 0;
+        if (!argU32(req, a, "rom_to", &t, UINT32_MAX)) return ESP_OK;
+        dw.romTimeout = t != 0;
+    }
+    if (mode == 1 && !dw.host[0]) return sendErr(req, HTTPD_400, "External mode needs host");
+    char why[48];
+    if (!networkConfigSaveDw(mode == 1, dw, why, sizeof why)) {
+        char msg[80];
+        snprintf(msg, sizeof msg, "save failed: %s", why);
+        return sendErr(req, HTTPD_400, msg);
+    }
+    // The reply first, then the restart (the setting is read at boot), as TTGO.
+    char b[48];
+    DbgJson j(b, sizeof b);
+    j.open('{').key("rebooting").b(true).key("mode").u(mode).close('}');
+    sendOut(req, j);
+    vTaskDelay(pdMS_TO_TICKS(200));
+    diskFlushAll();
+    dwShutdown(1000);
+    Serial.println("debug: DriveWire settings saved, restarting");
+    Serial.flush();
+    esp_restart();
+}
+
 // Unknown routes and wrong methods: TTGO's WebServer answers both with 404.
 esp_err_t hNotFound(httpd_req_t* req, httpd_err_code_t)
 {
@@ -545,6 +862,12 @@ const Route kRoutes[] = {
     {"/api/machine", HTTP_GET, hGetMachine},
     {"/api/machine", HTTP_POST, hPostMachine},
     {"/api/nvram", HTTP_GET, hNvram},
+    {"/api/screenshot.png", HTTP_GET, hScreenshot},
+    {"/api/key", HTTP_POST, hKey},
+    {"/api/disk", HTTP_GET, hGetDisk},
+    {"/api/disk", HTTP_POST, hPostDisk},
+    {"/api/bus", HTTP_GET, hGetBus},
+    {"/api/bus", HTTP_POST, hPostBus},
 };
 static_assert(sizeof kRoutes / sizeof kRoutes[0] <= kMaxUriHandlers, "kMaxUriHandlers");
 

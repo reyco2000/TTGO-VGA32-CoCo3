@@ -16,6 +16,7 @@
 #include <Arduino.h>
 #include <atomic>
 #include <cstring>
+#include "esp_heap_caps.h"
 #include "esp_spi_flash.h"
 #include "fabgl.h"
 #include "emu/font_gime.h"
@@ -45,6 +46,7 @@ static_assert(sizeof(fabgl::VGADirectController) < CONFIG_SPIRAM_MALLOC_ALWAYSIN
 uint8_t s_raw[64];          // device pixel of each RRGGBB colour
 uint8_t s_lut64[64];        // from the last buildLut
 alignas(4) uint8_t s_out640[kWidth];     // renderLine writes it a word at a time
+RenderScratch s_scratch;                // the interrupt's; a screenshot has its own (s_shot)
 uint8_t s_font[sizeof font_gime];   // the flash copy isn't for the interrupt
 uint32_t s_overlayFg, s_overlayBg;      // the pixel in all 4 bytes of a word
 uint32_t s_blackWord;                   // black in all 4 bytes: the lines drawn with the cache off
@@ -64,6 +66,19 @@ uint8_t* s_pixelBuffer;
 // Each byte of the overlay (two pixels) to its two device pixels in output order, from
 // vgaBegin. Internal RAM, as s_lut64: the interrupt reads it.
 uint16_t s_menuPairLut[256];
+
+// The screenshot's (vgaRenderFrame, vgaRenderLine): a task on core 0, which the interrupt
+// preempts, so nothing renderLine writes is shared with it. Taken at the first shot and
+// kept, PSRAM first: only a task reads it, and tasks stop while the flash cache is off.
+struct Shot {
+    alignas(4) uint8_t line[kWidth];
+    RenderScratch scratch;
+};
+Shot* s_shot;
+// From vgaBegin: each device pixel's colour bits (vgaRawToIndex) to its RRGGBB, and whether
+// those 64 indexes are distinct (then a picture can be told apart: s_layoutOk).
+uint8_t s_indexRgb[64];
+bool s_layoutOk;
 
 #ifdef VIDEO_PER_FRAME_STATE
 LineState s_line0;          // the frame's mode and palette
@@ -164,9 +179,9 @@ IRAM_ATTR void drawLine(const LineState* frame, int line, uint8_t* dest)
     ls.rowInChar = own.rowInChar;
     ls.border = own.border;
     ls.blink = own.blink;
-    renderLine(ls, g_machine.mem, s_out640, s_lut64);
+    renderLine(ls, g_machine.mem, s_out640, s_lut64, s_scratch);
 #else
-    renderLine(frame[line], g_machine.mem, s_out640, s_lut64);
+    renderLine(frame[line], g_machine.mem, s_out640, s_lut64, s_scratch);
 #endif
 
     if (cells) drawOverlay(cells, line, s_out640);
@@ -269,6 +284,15 @@ void vgaBegin()
     s_overlayFg = s_raw[kOverlayFg] * 0x01010101u;
     s_overlayBg = s_raw[kOverlayBg] * 0x01010101u;
     menuBuildPairLut(s_menuPairLut, s_raw);
+    // FabGL 1.0.9 preparePixel: R in bits 0-1, G 2-3, B 4-5, the syncs in 6-7. Taken from
+    // the pixels themselves, so another order still maps; a clash means it is not known.
+    uint64_t seen = 0;
+    for (int rgb = 0; rgb < 64; rgb++) {
+        const uint8_t i = vgaRawToIndex(s_raw[rgb]);
+        seen |= uint64_t(1) << i;
+        s_indexRgb[i] = uint8_t(rgb);
+    }
+    s_layoutOk = seen == ~uint64_t(0);
     for (unsigned v = 0; v < 4; v++) s_overlayMask[v] = ((v & 2) ? 0x0000FFFFu : 0) | ((v & 1) ? 0xFFFF0000u : 0);
     vgaSetMonitor(MonitorType::RGB);    // after renderInit, which puts the renderer's own back
     setArtifactMode(0);                 // no artifact colours on an RGB monitor: the menu's default
@@ -309,6 +333,53 @@ void vgaSetPixelOverlay(const uint8_t* fb, bool on)
 uint8_t* vgaPixelBuffer()
 {
     return s_pixelBuffer;
+}
+
+uint8_t vgaRawToIndex(uint8_t raw)
+{
+    return raw & 0x3F;
+}
+
+void vgaPngPalette(uint8_t rgb[64][3])
+{
+    for (int i = 0; i < 64; i++) {
+        const uint8_t c = s_indexRgb[i];
+        rgb[i][0] = uint8_t(((c >> 4) & 3) * 85);
+        rgb[i][1] = uint8_t(((c >> 2) & 3) * 85);
+        rgb[i][2] = uint8_t((c & 3) * 85);
+    }
+}
+
+bool vgaRenderLine(int line, uint8_t* out640)
+{
+    if (!s_layoutOk || line < 0 || line >= kVisibleRows) return false;
+    if (!s_shot) {
+        void* p = heap_caps_calloc(1, sizeof(Shot), MALLOC_CAP_SPIRAM);
+        if (!p) p = heap_caps_calloc(1, sizeof(Shot), MALLOC_CAP_8BIT);
+        if (!p) return false;
+        s_shot = static_cast<Shot*>(p);
+    }
+    const LineState* frame = g_machine.video.frontLines();
+#ifdef VIDEO_PER_FRAME_STATE
+    LineState ls = frame[0];        // the frame's mode and palette, as drawScanline takes them
+    const LineState& own = frame[line];
+    ls.addr = own.addr;
+    ls.rowInChar = own.rowInChar;
+    ls.border = own.border;
+    ls.blink = own.blink;
+#else
+    const LineState& ls = frame[line];
+#endif
+    renderLine(ls, g_machine.mem, s_shot->line, s_lut64, s_shot->scratch);
+    memcpy(out640, s_shot->line, kWidth);
+    return true;
+}
+
+bool vgaRenderFrame(uint8_t* out)
+{
+    for (int y = 0; y < kVisibleRows; y++)
+        if (!vgaRenderLine(y, out + size_t(y) * kWidth)) return false;
+    return true;
 }
 
 #ifdef VGA_STATS

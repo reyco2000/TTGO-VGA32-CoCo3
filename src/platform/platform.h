@@ -82,6 +82,11 @@ bool inputBindable(uint16_t vk);
 // FabGL's name of a virtual key without its VK_ ("HASH", "F7"), "KEY <n>" past its table.
 // Good until the next call.
 const char* inputKeyName(uint16_t vk);
+// The debug API's keys, from any core 0 task: queued (8 deep; false if full), then
+// inputTask presses vk (a FabGL VirtualKey) with LSHIFT and/or LCTRL around it when asked,
+// holds it about 2 frames, releases it and leaves as long again before the next. It goes
+// the way a PS/2 key goes (the menu while it is open, else the CoCo).
+bool inputInjectKey(uint16_t vk, bool shift, bool ctrl);
 #ifdef VGA_STATS
 void inputPrintStats();         // one line to Serial per call
 #endif
@@ -158,6 +163,11 @@ bool vhdMount(int unit, const char* path, char* errMsg, size_t errLen);
 void vhdUnmount(int unit);      // flush + close
 // Writes are flushed within 500 ms of the first one since the last flush.
 void diskFlushAll();
+// What a drive holds now, for the debug API and the menu: false if empty; else its path on
+// the volume (as diskMount takes it), size in bytes, read-only, and written but not yet
+// flushed. Any core 0 task but diskTask; waits for a mount or flush in progress.
+bool diskInfo(int drive, char* path, size_t pathLen, uint32_t* bytes, bool* readOnly, bool* dirty);
+bool vhdInfo(int unit, char* path, size_t pathLen, uint32_t* bytes, bool* readOnly, bool* dirty);
 #ifdef VGA_STATS
 void diskPrintStats();          // one line to Serial per call
 #endif
@@ -211,6 +221,10 @@ const char* networkSavedSsid();
 // The Debug Server row's save: debug= replaced, every other line kept; false on any failure,
 // and then the saved value stays as it was. From inputTask, blocking it on the card.
 bool networkConfigSaveDebug(bool on);
+// The debug API's DriveWire save: drivewire=, dw_host=, dw_port=, dw_rom= replaced
+// (netCfgSerializeDw), every other line kept, for the next boot. False on any failure, with
+// why a short reason; the file is then as it was. From a core 0 task, blocking it on the card.
+bool networkConfigSaveDw(bool on, const NetDw& dw, char* why, size_t whyLen);
 bool networkDebugSaved();       // debug= as of the boot's load and the saves since
 bool networkRunning();          // the layout this boot has
 bool networkSaved();            // what the next boot will read
@@ -359,6 +373,18 @@ void vgaSetPixelOverlay(const uint8_t* fb, bool on);
 // From vgaBegin: a buffer of that size in PSRAM, black (zero), never freed; nullptr if
 // the allocation failed.
 uint8_t* vgaPixelBuffer();
+// The debug API's screenshot, from a core 0 task with the machine paused (renderLine reads
+// live memory). vgaRenderFrame renders the front frame's 240 lines into out (640*240 bytes,
+// raw device pixels) with a line buffer and render scratch of its own, never the
+// interrupt's; false if the pixel layout is not known (no 64 distinct colour indexes) or
+// its buffer (920 bytes, PSRAM first, taken at the first shot and kept) can't be had.
+// vgaRenderLine: the same, one line (the fallback path).
+// The menu and the text overlays are not in it. vgaRawToIndex: a raw pixel's colour bits,
+// 0..63; vgaPngPalette: the RGB of each such index.
+bool vgaRenderFrame(uint8_t* out);
+bool vgaRenderLine(int line, uint8_t* out640);
+void vgaPngPalette(uint8_t rgb[64][3]);
+uint8_t vgaRawToIndex(uint8_t raw);
 // Colours of the given monitor; the picture may tear for a frame. RGB at start.
 void vgaSetMonitor(emu::MonitorType monitor);
 #ifdef VGA_STATS

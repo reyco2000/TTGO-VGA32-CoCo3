@@ -131,6 +131,20 @@ void mountPath(int drive, const char* path, const char* name)
     }
 }
 
+// What the drives hold now, mounts made elsewhere (the debug API) included.
+void syncDrives()
+{
+    char path[kMenuPathSize];
+    uint32_t bytes;
+    bool ro, dirty;
+    for (int d = 0; d < kMenuDrives; d++) {
+        const bool on = d >= kMenuHardDisk0 ? vhdInfo(d - kMenuHardDisk0, path, sizeof path, &bytes, &ro, &dirty)
+                                            : diskInfo(d, path, sizeof path, &bytes, &ro, &dirty);
+        const char* slash = on ? strrchr(path, '/') : nullptr;
+        s_model.setDrive(d, on ? (slash ? slash + 1 : path) : nullptr);
+    }
+}
+
 void mountFromList()
 {
     const int drive = s_model.actDrive();
@@ -327,6 +341,7 @@ void menuOpen()
     while (!g_paused.load(std::memory_order_acquire)) vTaskDelay(1);
     audioMute(true);
     diskFlushAll();
+    syncDrives();
     perfOverlaySuspend(true);
     s_model.setPerfOn(perfOverlayOn());
     s_model.setRam2M(g_ramBlocks.load(std::memory_order_relaxed) == kMaxBlockCount);
