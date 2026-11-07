@@ -254,8 +254,11 @@ paused as everywhere in the menu:
   RAM, 512K or 2 MB, by physical address), nnn the first number with neither file there. Each
   line is `AAAAA: 16 bytes |ASCII|` (a 4-digit address for the CPU file, 5 for 512K, 6 for
   2 MB). A bar shows the progress (2 MB is about 10 MB of text); Esc cancels. A file is
-  written as `.tmp` and renamed when whole, so a failed or cancelled write leaves no half
-  file, only the files already finished.
+  written as `.tmp` and renamed when whole, so a failed write leaves no half file. Every
+  cancel (Esc, F3, or a soft or hard reset from the menu, the debug API or Ctrl+F12) removes
+  the file being written and the finished CPU file too: the card never keeps half a dump.
+  The page then says "Cancelled." or "Cancelled: machine reset". If the card has no `/coco`
+  or `/coco/dumps` folder, the first save creates it.
 
 ## Building
 

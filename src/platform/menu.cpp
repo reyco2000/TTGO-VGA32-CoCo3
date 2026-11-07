@@ -73,12 +73,11 @@ void freeList() { heap_caps_free(s_model.list().clear()); }
 // The WiFi screen's network list: PSRAM, from a scan's end until the screen is done with it.
 void freeNets() { heap_caps_free(s_model.takeNets()); }
 
-void dumpCancel();
-void dumpCancelReset();
+void dumpCancel(const char* why);
 
 void close()
 {
-    dumpCancel();       // F3 or a reset mid-dump: the file cut short is removed
+    dumpCancel(nullptr);    // F3 mid-dump: the files of the dump go
     freeList();
     if (s_model.wifiScanning()) wifiScanCancel();
     freeNets();
@@ -100,7 +99,7 @@ void reset(int kind)
     // next frame; a hard reset's RAM clear then goes on paced, paused or running, with the
     // CPU held until it is done (main.cpp).
     menuRequestReset(g_resetRequest, kind);
-    if (kind == kResetHard) dumpCancelReset();      // a dump of two machine states is no dump
+    dumpCancel("machine reset");       // a dump of two machine states is no dump
     close();
 }
 
@@ -477,9 +476,7 @@ DumpView dumpIdleView()
     bool hd6309;
     emuMachineNow(&blocks, &hd6309);
     v.ramKB = blocks * 8;
-    char coco[40];
-    snprintf(coco, sizeof coco, "%s/coco", kSdMountPath);
-    v.card = exists(coco);
+    v.card = exists(kSdMountPath);
     if (v.card) dbgDumpName(dumpFileExists, v.name);
     return v;
 }
@@ -636,7 +633,13 @@ void dumpStart()
     if (allOpen) return dumpFail("4 images open at most: eject one");
     char dir[48];
     snprintf(dir, sizeof dir, "%s/coco/dumps", kSdMountPath);
-    if (!exists(dir) && mkdir(dir, 0777) != 0 && errno != EEXIST) return dumpFail("Cannot make /coco/dumps/");
+    if (!exists(dir)) {
+        // The settings files do the same for /coco; mkdir is not recursive.
+        char coco[40];
+        snprintf(coco, sizeof coco, "%s/coco", kSdMountPath);
+        if (!exists(coco) && mkdir(coco, 0777) != 0 && errno != EEXIST) return dumpFail("Cannot make /coco/");
+        if (mkdir(dir, 0777) != 0 && errno != EEXIST) return dumpFail("Cannot make /coco/dumps/");
+    }
     if (!s_dump.view.name[0]) return dumpFail("DUMP001-DUMP999 are all taken");
     s_dump.raw = static_cast<uint8_t*>(heap_caps_malloc(kDumpStep + kDumpStep / 8, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     constexpr uint32_t k8 = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
@@ -654,16 +657,9 @@ void dumpStart()
     if (dumpOpen(0)) s_model.debug().setDump(s_dump.view);
 }
 
-void dumpCancel()
-{
-    if (!s_dump.active) return;
-    s_dump.out.abandon(s_dump.tmp);
-    dumpFree();
-    dumpEnd(DumpPhase::Cancelled, nullptr);
-}
-
-// A hard reset mid-dump: the file being written and a finished CPU file both go.
-void dumpCancelReset()
+// The one cancel (Esc, F3, a menu or API reset, soft or hard): the file being written goes and
+// a finished CPU file with it, so the card never keeps half a dump. why is null for "Cancelled."
+void dumpCancel(const char* why)
 {
     if (!s_dump.active) return;
     char cpu[sizeof s_dump.path];
@@ -671,7 +667,7 @@ void dumpCancelReset()
     dbgDumpDiscard(s_dump.out, s_dump.tmp, s_dump.view.file ? cpu : nullptr);
     s_dump.view.kb[0] = s_dump.view.kb[1] = -1;
     dumpFree();
-    dumpEnd(DumpPhase::Cancelled, "machine reset");
+    dumpEnd(DumpPhase::Cancelled, why);
 }
 
 // One step: kDumpStep bytes of memory read on core 1 and written as text.
@@ -684,12 +680,12 @@ void dumpStep()
         memset(unread, 0, kDumpStep / 8);
         PeekCtx c{uint16_t(j.pos), kDumpStep, j.raw, unread};
         if (!onCore1(peekOnCore1, &c)) return dumpFail("The machine did not answer");
-        if (j.watch.hit(emuResetCount(), emuResetPending())) return dumpCancelReset();
+        if (j.watch.hit(emuResetCount(), emuResetPending())) return dumpCancel("machine reset");
         ok = j.out.lines(j.pos, j.raw, unread, kDumpStep, 4);
     } else {
         BlockCtx c{j.pos >> 13, j.blocks, j.raw, false};
         if (!onCore1(blockOnCore1, &c)) return dumpFail("The machine did not answer");
-        if (j.watch.hit(emuResetCount(), emuResetPending()) || !c.ok) return dumpCancelReset();
+        if (j.watch.hit(emuResetCount(), emuResetPending()) || !c.ok) return dumpCancel("machine reset");
         ok = j.out.lines(j.pos, j.raw, nullptr, kDumpStep, dbgRamDigits(j.size));
     }
     if (!ok) return dumpFail("Cannot write the card: card full?");
@@ -700,7 +696,7 @@ void dumpStep()
         return;
     }
     const long kb = long((j.out.size() + 1023) / 1024);
-    if (j.watch.hit(emuResetCount(), emuResetPending())) return dumpCancelReset();
+    if (j.watch.hit(emuResetCount(), emuResetPending())) return dumpCancel("machine reset");
     if (!j.out.commit(j.tmp, j.path))
         return dumpFail(j.out.renameFailed() ? "Rename failed" : "Cannot write the card: card full?");
     j.view.kb[j.view.file] = kb;
@@ -910,7 +906,7 @@ static void apply(MenuAct act)
         dumpStart();
         break;
     case MenuAct::DumpCancel:
-        dumpCancel();
+        dumpCancel(nullptr);
         break;
     }
     // Fresh numbers when the key opened the DriveWire screen (menuPoll keeps them so there).

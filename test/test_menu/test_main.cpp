@@ -5504,7 +5504,7 @@ void test_dump_reset_watch_and_discard()
     TEST_ASSERT_TRUE(f.open(tmp.c_str(), buf, sizeof buf));
     dbgDumpDiscard(f, tmp.c_str(), nullptr);
     TEST_ASSERT_FALSE(fileThere(tmp));
-    // Cancelled with a reason shows it.
+    // Cancelled with a reason shows it (every cancel removes the dump's files: dumpCancel in menu.cpp).
     MenuModel m;
     openTile(m, MenuTile::Debug);
     m.key(MenuKey::Left, true);

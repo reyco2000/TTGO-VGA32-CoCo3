@@ -118,6 +118,10 @@ A hard reset clears the RAM first, paced so the picture keeps its PSRAM time, wi
 held: about 0.15 s at 512 KB and 0.6 to 0.8 s at 2 MB, paused or running. The reply waits
 for that (up to 2 s, then 504), so memory, register and inject writes after it stay.
 
+A reset (soft or hard, by any route) while the menu's Debug > Dump page is writing a dump
+cancels that dump and removes its files, the finished CPU file included; the page shows
+"Cancelled: machine reset".
+
 While a reset is under way (asked for from the menu, say, or a 504 reply's), `POST
 /api/mem`, `POST /api/registers` and `POST /api/inject` answer 503 `{"error":"reset in
 progress"}` and change nothing. Reads still answer, with RAM part cleared.

@@ -23,7 +23,7 @@ std::atomic<uint8_t> s_pauseMask{0};
 std::atomic<uint32_t> s_runBlocks{kBlockCount};
 std::atomic<bool> s_run6309{false};
 uint64_t s_cpuCycles;
-std::atomic<uint32_t> s_hardResets{0};  // serviceReset's hard resets: a dump's reset watch
+std::atomic<uint32_t> s_resets{0};  // serviceReset's resets, soft and hard: a dump's reset watch
 std::atomic<bool> s_resetBusy{false};   // serviceReset between taking a request and finishing it
 std::atomic<bool> s_clearing{false};    // a hard reset's RAM clear under way (set by serviceReset, cleared by runClear)
 } // namespace
@@ -63,7 +63,7 @@ void emuMachineNow(uint32_t* blocks, bool* hd6309)
 
 uint64_t emuCpuCycles() { return s_cpuCycles; }
 
-uint32_t emuResetCount() { return s_hardResets.load(std::memory_order_acquire); }
+uint32_t emuResetCount() { return s_resets.load(std::memory_order_acquire); }
 
 // seq_cst all: busy is set before the exchange that takes a request; clearing is set before
 // busy drops, and drops only once the hard reset's RAM is all zero.
@@ -332,7 +332,7 @@ void serviceReset()
     g_machine.setCpuModel(g_cpuModel.load(std::memory_order_relaxed));
     const int64_t r0 = esp_timer_get_time();
     // Before the reset: a reader on core 1 never sees the new count with the old state.
-    if (request == kResetHard) s_hardResets.fetch_add(1, std::memory_order_release);
+    s_resets.fetch_add(1, std::memory_order_release);
     g_machine.reset(request == kResetHard, Coco3::ClearMode::Spread);
     s_resetUs.store(uint32_t(esp_timer_get_time() - r0), std::memory_order_relaxed);
     s_reset6309.store(g_machine.cpu.model() == CpuModel::HD6309, std::memory_order_relaxed);

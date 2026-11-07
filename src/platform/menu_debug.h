@@ -266,17 +266,17 @@ private:
     bool renameFailed_ = false;
 };
 
-// A hard reset during a dump (from the menu, F3's Reset tile, /api/reset, anything that bumps
-// the machine's reset count) leaves the dump's files from two machine states: it cancels.
-// start is the count when the dump began; hardPending is a hard reset asked for and not yet
-// taken by core 1.
+// A reset during a dump (soft or hard, from the menu, /api/reset, /api/machine, Ctrl+F12:
+// anything core 1 services) would leave files from two machine states: the dump cancels.
+// start is the reset count when the dump began; hardPending is a reset asked for or under way
+// and not yet done.
 struct DbgResetWatch {
     uint32_t start = 0;
     bool hit(uint32_t now, bool hardPending) const { return now != start || hardPending; }
 };
 
-// The reset's cancel: the file being written goes, and the finished CPU file (cpuFinal, or
-// null when there is none) with it, so the card never holds a CPU/RAM pair of two states.
+// Every cancel's cleanup (Esc, F3, any reset): the file being written goes, and the finished CPU file (cpuFinal, or
+// null when there is none) with it, so the card never keeps half a dump.
 inline void dbgDumpDiscard(HexDumpFile& f, const char* tmpPath, const char* cpuFinal)
 {
     f.abandon(tmpPath);
