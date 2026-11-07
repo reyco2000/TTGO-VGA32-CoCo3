@@ -24,6 +24,7 @@ std::atomic<uint32_t> s_runBlocks{kBlockCount};
 std::atomic<bool> s_run6309{false};
 uint64_t s_cpuCycles;
 std::atomic<bool> s_resetBusy{false};   // serviceReset between taking a request and finishing it
+std::atomic<bool> s_clearing{false};    // a hard reset's RAM clear under way (set by serviceReset, cleared by runClear)
 } // namespace
 
 void pauseHold(PauseOwner who, bool on)
@@ -61,8 +62,12 @@ void emuMachineNow(uint32_t* blocks, bool* hd6309)
 
 uint64_t emuCpuCycles() { return s_cpuCycles; }
 
-// seq_cst both: busy is set before the exchange that takes a request, cleared once it is done.
-bool emuResetPending() { return g_resetRequest.load() != kResetNone || s_resetBusy.load(); }
+// seq_cst all: busy is set before the exchange that takes a request; clearing is set before
+// busy drops, and drops only once the hard reset's RAM is all zero.
+bool emuResetPending()
+{
+    return g_resetRequest.load() != kResetNone || s_resetBusy.load() || s_clearing.load();
+}
 
 namespace {
 
@@ -75,8 +80,8 @@ constexpr int kSysCore = 0, kEmuCore = 1;
 constexpr uint32_t kSysStack = 8192, kEmuStack = 4096;
 constexpr UBaseType_t kSysPriority = 1, kEmuPriority = configMAX_PRIORITIES - 1;
 
-// Core 1 times each reset, core 0 logs it. The hard reset's clear isn't in it: the machine
-// does that over the next frames (Coco3::ClearMode::Spread).
+// Core 1 times each reset, core 0 logs it. The hard reset's clear isn't in it: emuTask does
+// that afterwards, paced (runClear), running or paused (Coco3::ClearMode::Spread).
 std::atomic<uint32_t> s_resetUs{0}, s_resetBlocks{0};
 std::atomic<bool> s_reset6309{false};
 
@@ -318,8 +323,8 @@ void serviceReset()
     s_resetBusy.store(true);
     const int request = g_resetRequest.exchange(kResetNone);
     // A new RAM size or CPU only comes with a hard reset, which clears the RAM in
-    // this task's slack, paced (ClearPacer), with the CPU held: one 2 MB memset here
-    // starved the VGA interrupt of PSRAM (Task 27). 2 MB takes about 0.6 s.
+    // this task's slack or pause loop, paced (runClear), with the CPU held: one 2 MB
+    // memset here starved the VGA interrupt of PSRAM (Task 27). 2 MB takes about 0.6 s.
     g_machine.setRamBlocks(g_ramBlocks.load(std::memory_order_relaxed));
     g_machine.setCpuModel(g_cpuModel.load(std::memory_order_relaxed));
     const int64_t r0 = esp_timer_get_time();
@@ -329,8 +334,24 @@ void serviceReset()
     s_resetBlocks.store(g_machine.mem.blockCount(), std::memory_order_release);
     s_runBlocks.store(g_machine.mem.blockCount(), std::memory_order_relaxed);
     s_run6309.store(g_machine.cpu.model() == CpuModel::HD6309, std::memory_order_relaxed);
+    // Before busy drops, so emuResetPending never reads false between the two.
+    if (g_machine.clearRemaining()) s_clearing.store(true);
     s_resetBusy.store(false);
 }
+
+// Core 1: the hard reset's clear, in ClearPacer's chunks with gaps, until it is done or the
+// deadline; now() at the end. emuResetPending turns false once the last chunk is out.
+int64_t runClear(int64_t deadline)
+{
+    static ClearPacer pacer;
+    const int64_t t = pacer.run(g_machine, deadline, [] { return int64_t(esp_timer_get_time()); });
+    if (!g_machine.clearRemaining()) s_clearing.store(false);
+    return t;
+}
+
+// The pause loop's share of a tick for the clear: the rest of the tick is the yield. At
+// ClearPacer's duty, 2 MB takes about 0.8 s paused.
+constexpr int64_t kPauseClearUs = 4000;
 
 } // namespace
 
@@ -350,11 +371,13 @@ void emuTask(void*)
                 g_paused.store(true);
                 while (g_pauseRequest.load(std::memory_order_acquire)) {
                     // A reset asked for while paused happens now, as TTGO's in place: the
-                    // machine stays paused (g_paused untouched), and a hard reset's clear
-                    // goes on after the resume, with the CPU held, as on the running path.
+                    // machine stays paused (g_paused untouched). A hard reset's clear goes
+                    // on here too, paced, a few ms a tick, then the yield, so a reset's
+                    // reply (requestReset waits for the clear) never needs a resume.
                     serviceReset();
                     diskCore1Service();
                     debugCore1Service();
+                    if (g_machine.clearRemaining()) runClear(esp_timer_get_time() + kPauseClearUs);
                     vTaskDelay(1);
                 }
                 g_paused.store(false);
@@ -392,8 +415,7 @@ void emuTask(void*)
         int64_t t2;
         if (g_machine.clearRemaining()) {
             // The slack is the clear's, in chunks with gaps; no sleep until it's done.
-            static ClearPacer pacer;
-            t2 = pacer.run(g_machine, next, [] { return int64_t(esp_timer_get_time()); });
+            t2 = runClear(next);
         } else {
             if (remain > 2 * kTickUs) vTaskDelay(TickType_t(remain / kTickUs - 1));   // lets core 1's idle task run
             t2 = esp_timer_get_time();

@@ -88,7 +88,9 @@ void close()
 
 void reset(int kind)
 {
-    // Takes effect on the machine's next frame, which is the resume.
+    // emuTask takes it at its next pause tick, the menu's pause still held, or else at its
+    // next frame; a hard reset's RAM clear then goes on paced, paused or running, with the
+    // CPU held until it is done (main.cpp).
     menuRequestReset(g_resetRequest, kind);
     close();
 }

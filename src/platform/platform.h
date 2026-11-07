@@ -47,8 +47,9 @@ bool pauseHeld(PauseOwner who);
 void emuMachineNow(uint32_t* blocks, bool* hd6309);
 // Core 1 only (a debugRunOnCore1 function): the CPU cycles run since boot, at the last frame's end.
 uint64_t emuCpuCycles();
-// Any core: a reset asked for (menuRequestReset) is not yet done. Once false, emuMachineNow
-// and the machine (a hard reset's clear aside, which runs after a resume) have it.
+// Any core: a reset asked for (menuRequestReset) is not yet done. A hard reset is done once its
+// RAM clear is (emuTask runs it paced, paused or running: about 0.6 s at 2 MB). Once false,
+// emuMachineNow and the machine have it, RAM included.
 bool emuResetPending();
 
 // --- task_pin.cpp -----------------------------------------------------------
@@ -209,7 +210,9 @@ bool sdConfigWrite(const char* name, const char* text);
 // ssid= and password= (netCfgWifi; None without a file). The password is never printed: the
 // caller wipes *wifi once wifiBegin has it. Save from the menu (inputTask): false on any
 // failure, and then the saved value stays as it was; a file there that can't be read (over
-// kNetCfgMax, say) is a failure too, not replaced. Blocks that task on the card.
+// kNetCfgMax, say) is a failure too, not replaced. Blocks that task on the card. Every save
+// and networkConfigReadWifi take one lock around the file's read-modify-write (made by
+// load), so a save from the httpd task (/api/bus) and one from the menu never lose either.
 // *dw and *dwCfg get the DriveWire keys (netCfgDw; Off without a file) and a line on Serial
 // when drivewire=on.
 bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg, NetDw* dw, DwCfg* dwCfg);
@@ -399,12 +402,14 @@ uint8_t* vgaPixelBuffer();
 // live memory). vgaRenderFrame renders the front frame's 240 lines into out (640*240 bytes,
 // raw device pixels) with a line buffer and render scratch of its own, never the
 // interrupt's; false if the pixel layout is not known (no 64 distinct colour indexes) or
-// its buffer (920 bytes, PSRAM first, taken at the first shot and kept) can't be had.
-// vgaRenderLine: the same, one line (the fallback path).
+// its buffer (920 bytes, PSRAM first, taken at the first shot) can't be had.
+// vgaRenderLine: the same, one line (the fallback path). vgaShotDone: after the shot's last
+// line, from the same task: frees that buffer if it had to come from internal RAM (kept in PSRAM).
 // The menu and the text overlays are not in it. vgaRawToIndex: a raw pixel's colour bits,
 // 0..63; vgaPngPalette: the RGB of each such index.
 bool vgaRenderFrame(uint8_t* out);
 bool vgaRenderLine(int line, uint8_t* out640);
+void vgaShotDone();
 void vgaPngPalette(uint8_t rgb[64][3]);
 uint8_t vgaRawToIndex(uint8_t raw);
 // Colours of the given monitor; the picture may tear for a frame. RGB at start.

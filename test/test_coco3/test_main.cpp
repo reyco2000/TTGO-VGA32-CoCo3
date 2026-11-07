@@ -1473,6 +1473,44 @@ static int pacedFrames(uint32_t blocks)
 void test_pacer_clears_512k_in_about_a_sixth_of_a_second() { TEST_ASSERT_INT_WITHIN(2, 10, pacedFrames(64)); }
 void test_pacer_clears_2m_in_about_two_thirds_of_a_second() { TEST_ASSERT_INT_WITHIN(4, 38, pacedFrames(256)); }
 
+// The pause loop's clear (main.cpp, Task 45 I1): no frames, each tick the pacer gets 4 ms
+// (kPauseClearUs) and then the task yields to the next 1 ms tick. Returns the wall time in us.
+// The debug API's hard reset waits up to 2 s for it.
+static int64_t pausedClearUs(uint32_t blocks)
+{
+    spreadReset(blocks);
+    ClearPacer pacer;
+    PacerClock c;
+    c.seen = g_m.clearRemaining();
+    auto now = [&c] { return c(); };
+    int ticks = 0;
+    while (g_m.clearRemaining() && ticks < 10000) {
+        const int64_t t = pacer.run(g_m, c.t + 4000, now);
+        c.t = std::max(c.t, t);
+        c.t = (c.t / 1000 + 1) * 1000;                  // vTaskDelay(1): to the next tick
+        ticks++;
+    }
+    TEST_ASSERT_EQUAL_UINT32(0, g_m.clearRemaining());
+    TEST_ASSERT_EQUAL(size_t(blocks) * 0x2000, countByte(blocks, 0x00));
+    // Each chunk still small and gapped, as when running.
+    for (size_t i = 1; i < c.chunks.size(); i++) {
+        TEST_ASSERT_TRUE(c.chunks[i].bytes <= ClearPacer::kChunkBytes);
+        TEST_ASSERT_TRUE(c.chunks[i].start - c.chunks[i - 1].end >= ClearPacer::kGapUs);
+    }
+    g_m.runFrame();                                     // the resume: the CPU runs only now
+    TEST_ASSERT_EQUAL_HEX8(1, g_blocks[0x38][0x400]);
+    return c.t;
+}
+
+void test_paused_clear_of_2m_ends_well_inside_the_api_wait()
+{
+    const int64_t us = pausedClearUs(256);
+    TEST_ASSERT_TRUE(us > 400000);                      // paced, not one burst
+    TEST_ASSERT_TRUE(us < 1200000);                     // requestReset waits 2 s
+}
+
+void test_paused_clear_of_512k() { TEST_ASSERT_TRUE(pausedClearUs(64) < 300000); }
+
 // The CPU through FF90/FFA1: 0x41 is 0x01 at 512K, its own block at 2 MB.
 void test_cpu_high_mmu_bits_by_ram_size()
 {
@@ -1691,6 +1729,8 @@ int main(int, char**)
     RUN_TEST(test_pacer_makes_progress_past_the_deadline_and_keeps_the_gap);
     RUN_TEST(test_pacer_clears_512k_in_about_a_sixth_of_a_second);
     RUN_TEST(test_pacer_clears_2m_in_about_two_thirds_of_a_second);
+    RUN_TEST(test_paused_clear_of_2m_ends_well_inside_the_api_wait);
+    RUN_TEST(test_paused_clear_of_512k);
     RUN_TEST(test_cpu_high_mmu_bits_by_ram_size);
     RUN_TEST(test_2m_constant_page_is_block_0x3f);
     RUN_TEST(test_2m_frame_records_the_ff9b_bank);

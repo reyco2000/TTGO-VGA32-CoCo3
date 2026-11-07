@@ -68,13 +68,15 @@ uint8_t* s_pixelBuffer;
 uint16_t s_menuPairLut[256];
 
 // The screenshot's (vgaRenderFrame, vgaRenderLine): a task on core 0, which the interrupt
-// preempts, so nothing renderLine writes is shared with it. Taken at the first shot and
-// kept, PSRAM first: only a task reads it, and tasks stop while the flash cache is off.
+// preempts, so nothing renderLine writes is shared with it. Taken at the first shot, PSRAM
+// first: only a task reads it, and tasks stop while the flash cache is off. Kept when in
+// PSRAM; internal RAM, the fallback, is given back after each shot (vgaShotDone).
 struct Shot {
     alignas(4) uint8_t line[kWidth];
     RenderScratch scratch;
 };
 Shot* s_shot;
+bool s_shotInternal;
 // From vgaBegin: each device pixel's colour bits (vgaRawToIndex) to its RRGGBB, and whether
 // those 64 indexes are distinct (then a picture can be told apart: s_layoutOk).
 uint8_t s_indexRgb[64];
@@ -355,6 +357,7 @@ bool vgaRenderLine(int line, uint8_t* out640)
     if (!s_layoutOk || line < 0 || line >= kVisibleRows) return false;
     if (!s_shot) {
         void* p = heap_caps_calloc(1, sizeof(Shot), MALLOC_CAP_SPIRAM);
+        s_shotInternal = !p;
         if (!p) p = heap_caps_calloc(1, sizeof(Shot), MALLOC_CAP_8BIT);
         if (!p) return false;
         s_shot = static_cast<Shot*>(p);
@@ -373,6 +376,14 @@ bool vgaRenderLine(int line, uint8_t* out640)
     renderLine(ls, g_machine.mem, s_shot->line, s_lut64, s_shot->scratch);
     memcpy(out640, s_shot->line, kWidth);
     return true;
+}
+
+void vgaShotDone()
+{
+    if (!s_shot || !s_shotInternal) return;
+    heap_caps_free(s_shot);
+    s_shot = nullptr;
+    s_shotInternal = false;
 }
 
 bool vgaRenderFrame(uint8_t* out)

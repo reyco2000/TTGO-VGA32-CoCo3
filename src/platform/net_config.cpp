@@ -1,19 +1,33 @@
 // license:BSD-3-Clause
 // copyright-holders:reyco
 // /sdcard/coco/network.cfg (net_config.h has the format), read and written by sd_config.cpp.
-// Load runs once on sysTask at boot, before inputTask exists; save runs on inputTask from the
-// menu. The buffers are taken from the heap for the call and given back, so they cost no
-// static DRAM, which WiFi needs; they are zeroed first, as they held the password.
+// Load runs once on sysTask at boot, before inputTask exists. The saves run on inputTask (the
+// menu's WiFi, Network and Debug Server rows) and on the debug server's httpd task (/api/bus):
+// each is a read-modify-write of the whole file through one network.cfg.tmp, so all of them,
+// and networkConfigReadWifi, take s_lock around it, and no update is lost. The buffers are
+// taken from the heap for the call and given back, so they cost no static DRAM, which WiFi
+// needs; they are zeroed first, as they held the password.
 #include <Arduino.h>
 #include <cstdlib>
+#include "freertos/semphr.h"
 #include "platform/net_config.h"
 #include "platform/platform.h"
 
 namespace {
 
-// Written once by load, before inputTask starts; after that the saved ones only by inputTask.
+// Written once by load, before inputTask starts; after that s_saved, s_debug and s_savedSsid
+// by inputTask's saves only (/api/bus's changes none of them), and read there by the menu.
 bool s_running = false, s_saved = false, s_debug = false;
 char s_savedSsid[kWifiSsidMax + 1];     // the file's ssid=, "" for none or a bad one
+
+// Made by load, on sysTask before any other task that saves exists. Static: no heap.
+StaticSemaphore_t s_lockMem;
+SemaphoreHandle_t s_lock;
+
+struct CfgLock {
+    CfgLock() { if (s_lock) xSemaphoreTake(s_lock, portMAX_DELAY); }
+    ~CfgLock() { if (s_lock) xSemaphoreGive(s_lock); }
+};
 
 // Zeroes, then frees: the buffers held the password.
 void wipeFree(char* p, size_t n)
@@ -45,6 +59,7 @@ void logDw(const char* used, DwCfg cfg, const NetDw& dw)
 
 bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg, NetDw* dw, DwCfg* dwCfg)
 {
+    if (!s_lock) s_lock = xSemaphoreCreateMutexStatic(&s_lockMem);
     s_running = s_saved = s_debug = false;
     *cfg = netCfgWifi(nullptr, wifi);
     *dwCfg = netCfgDw(nullptr, dw);
@@ -94,6 +109,7 @@ bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg, NetDw* dw, DwCfg* dwCfg)
 
 bool networkConfigSave(bool on)
 {
+    CfgLock lock;
     char* const old = static_cast<char*>(malloc(kNetCfgMax + 1));
     char* const out = static_cast<char*>(malloc(kNetCfgMax + kNetCfgSlack));
     bool ok = old && out;
@@ -114,6 +130,7 @@ bool networkConfigSave(bool on)
 
 bool networkConfigSaveWifi(const char* ssid, const char* pass, char* why, size_t whyLen)
 {
+    CfgLock lock;
     const bool set = ssid && ssid[0];
     snprintf(why, whyLen, "%s", "");
     char* const old = static_cast<char*>(malloc(kNetCfgMax + 1));
@@ -143,6 +160,7 @@ bool networkConfigSaveWifi(const char* ssid, const char* pass, char* why, size_t
 
 bool networkConfigSaveDebug(bool on)
 {
+    CfgLock lock;
     char* const old = static_cast<char*>(malloc(kNetCfgMax + 1));
     char* const out = static_cast<char*>(malloc(kNetCfgMax + kNetCfgDebugSlack));
     bool ok = old && out;
@@ -161,6 +179,7 @@ bool networkConfigSaveDebug(bool on)
 
 bool networkConfigSaveDw(bool on, const NetDw& dw, char* why, size_t whyLen)
 {
+    CfgLock lock;
     snprintf(why, whyLen, "%s", "");
     char* const old = static_cast<char*>(malloc(kNetCfgMax + 1));
     char* const out = static_cast<char*>(malloc(kNetCfgMax + kNetCfgDwSlack));
@@ -186,6 +205,7 @@ bool networkConfigSaveDw(bool on, const NetDw& dw, char* why, size_t whyLen)
 
 WifiCfg networkConfigReadWifi(NetWifi* wifi)
 {
+    CfgLock lock;
     WifiCfg cfg = netCfgWifi(nullptr, wifi);
     char* const buf = static_cast<char*>(malloc(kNetCfgMax + 1));
     if (!buf) return cfg;

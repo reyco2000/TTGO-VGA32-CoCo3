@@ -33,9 +33,15 @@ constexpr uint32_t kStack = 4096;               // srv_stack_free in /api/status
 constexpr UBaseType_t kPriority = 0;            // below dwTask's 1
 constexpr BaseType_t kCore = 0;
 constexpr uint16_t kMaxSockets = 1;
+// Clients that wait to be accepted while the one socket is busy (or its LRU purge is under
+// way): a bigger listen queue costs no RAM until it is used (Task 45 final review, M1).
+constexpr int kBacklog = 3;
 // 45b's 12 routes, 45d's screenshot, key, disk and bus (6) and 45e's becker, with room.
 constexpr uint16_t kMaxUriHandlers = 24;
 constexpr uint32_t kCore1TimeoutMs = 1000;      // then 504, as TTGO's
+// A reset's reply waits for it to be done, a hard reset's paced RAM clear included (2 MB,
+// about 0.6 s running, 0.8 s paused); a soft one may wait behind a clear under way.
+constexpr uint32_t kResetWaitMs = 2000;
 constexpr uint32_t kPauseWaitMs = 500;
 constexpr uint32_t kMachineType = 4;            // TTGO's number for the CoCo 3
 constexpr const char* kMachineName = "CoCo 3";
@@ -84,8 +90,17 @@ struct Lock {
 
 // --- replies ----------------------------------------------------------------------------
 
+#ifdef VGA_STATS
+// The status the running handler sent, for its Serial line (hLogged); nullptr for none yet.
+const char* s_reqStatus;
+#define NOTE_STATUS(s) (s_reqStatus = (s))
+#else
+#define NOTE_STATUS(s) ((void)0)
+#endif
+
 esp_err_t sendJson(httpd_req_t* req, const char* status, const char* body, size_t len)
 {
+    NOTE_STATUS(status);
     httpd_resp_set_status(req, status);
     httpd_resp_set_type(req, HTTPD_TYPE_JSON);
     return httpd_resp_send(req, body, ssize_t(len));
@@ -99,6 +114,7 @@ esp_err_t sendErr(httpd_req_t* req, const char* status, const char* msg)
     return sendJson(req, status, b, j.size());
 }
 
+constexpr const char* kHttp503 = "503 Service Unavailable";
 constexpr const char* kHttp504 = "504 Gateway Timeout";
 
 esp_err_t sendOut(httpd_req_t* req, const DbgJson& j)
@@ -108,6 +124,13 @@ esp_err_t sendOut(httpd_req_t* req, const DbgJson& j)
 }
 
 esp_err_t sendTimeout(httpd_req_t* req) { return sendErr(req, kHttp504, "rpc timeout"); }
+
+// The server is to stop (turned off, or WiFi gone): httpd_stop waits for this handler, so a
+// stream or a body read ends at the next piece instead of holding it up.
+bool serverWanted()
+{
+    return s_enabled.load(std::memory_order_relaxed) && wifiState() == WifiState::Connected;
+}
 
 // The query string and the form body into s_work, as *a. False once it has sent a 400.
 bool readArgs(httpd_req_t* req, DbgArgs* a)
@@ -131,7 +154,8 @@ bool readArgs(httpd_req_t* req, DbgArgs* a)
         size_t got = 0;
         for (int timeouts = 0; got < len;) {
             const int r = httpd_req_recv(req, w.body + got, len - got);
-            if (r == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 3) continue;
+            // httpd's recv waits 5 s: retried, but not once a stop waits for this handler.
+            if (r == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 3 && serverWanted()) continue;
             if (r <= 0) {
                 sendErr(req, HTTPD_400, "body cut short");
                 return false;
@@ -187,14 +211,16 @@ void apiResume()
     waitPaused(false, kPauseWaitMs);
 }
 
-// A reset asked for here, done: emuTask takes it at its next frame or pause tick, so a request
-// after this reply sees the machine reset, paused or not. False if it was not taken in time.
+// A reset asked for here, done: emuTask takes it at its next frame or pause tick and, for a
+// hard one, clears the RAM paced in its slack or pause loop; emuResetPending stays true until
+// that is over. So a request after this reply sees the machine reset, its RAM clear, paused or
+// not. False if it was not done in time.
 bool requestReset(int kind)
 {
     menuRequestReset(g_resetRequest, kind);
     const uint32_t t0 = millis();
     while (emuResetPending()) {
-        if (millis() - t0 >= kCore1TimeoutMs) return false;
+        if (millis() - t0 >= kResetWaitMs) return false;
         vTaskDelay(1);
     }
     return true;
@@ -210,6 +236,27 @@ void machineJson(DbgJson& j, uint32_t blocks, bool hd6309)
     j.key("coco3_ram_kb").u(blocks * 8);
 }
 
+// --- DriveWire summary -------------------------------------------------------------------
+
+// What /api/bus and /api/status's bus_* fields both say, read once, so the two agree.
+struct BusSummary {
+    bool on;                // the Becker port is fitted this boot (TTGO's mode 1, External)
+    const char* modeName;   // TTGO's dw_bus_mode_str: "Off" or "External"
+    char link[48];          // TTGO's dw_bus_link_str: "Off" when off, else the client's state
+    const char* cartRom;    // the cartridge ROM loaded at boot (HDB-DOS, or disk11.rom), "none" if none
+    DwStats k;
+};
+
+void busSummary(BusSummary* b)
+{
+    b->on = dwState() != DwState::Off;
+    b->modeName = b->on ? "External" : "Off";
+    dwStatusText(b->link, sizeof b->link);
+    const char* const cart = cartRomLoaded();
+    b->cartRom = cart && cart[0] ? cart : "none";
+    dwStats(&b->k);
+}
+
 // --- handlers ---------------------------------------------------------------------------
 
 esp_err_t hStatus(httpd_req_t* req)
@@ -222,6 +269,11 @@ esp_err_t hStatus(httpd_req_t* req)
     j.open('{');
     machineJson(j, blocks, hd6309);
     j.key("paused").b(paused).key("firmware").s(FIRMWARE_VERSION).key("api").u(kApiVersion);
+    // TTGO's bus summary: /api/bus's mode_name, link, cart_rom, to_coco and from_coco.
+    BusSummary bus;
+    busSummary(&bus);
+    j.key("bus_mode").s(bus.modeName).key("bus_link").s(bus.link).key("cart_rom").s(bus.cartRom);
+    j.key("bus_to_coco").u(bus.k.cocoRead).key("bus_from_coco").u(bus.k.cocoWrote);
     // int_* counts the IRAM heap too, which only 32-bit accesses can use; int8_* is what
     // malloc can have.
     j.key("int_free").u(heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
@@ -262,9 +314,18 @@ esp_err_t hResume(httpd_req_t* req)
     return sendOut(req, j);
 }
 
+// Core 1: a reset is asked for or a hard reset's RAM clear is under way (emuTask takes a
+// request before the slot), so a write now would be undone or zeroed: refused (503).
+bool resetInProgress()
+{
+    return g_machine.clearRemaining() || g_resetRequest.load(std::memory_order_relaxed) != kResetNone;
+}
+
+constexpr const char* kResetBusy = "reset in progress";
+
 struct RegCtx {
     DbgRegWrite w;
-    bool write = false, refused = false, hd6309 = false;
+    bool write = false, refused = false, busy = false, hd6309 = false;
     Regs6809 r{};
     uint64_t cycles = 0;
 };
@@ -274,7 +335,9 @@ void regsOnCore1(void* p)
     RegCtx& c = *static_cast<RegCtx*>(p);
     c.hd6309 = g_machine.cpu.model() == CpuModel::HD6309;
     if (c.write) {
-        if (c.w.has6309() && !c.hd6309) {
+        if (resetInProgress()) {
+            c.busy = true;
+        } else if (c.w.has6309() && !c.hd6309) {
             c.refused = true;
         } else {
             dbgRegApply(c.w, g_machine.cpu.r);
@@ -288,6 +351,7 @@ void regsOnCore1(void* p)
 esp_err_t regsReply(httpd_req_t* req, RegCtx& c)
 {
     if (!debugRunOnCore1(regsOnCore1, &c, kCore1TimeoutMs)) return sendTimeout(req);
+    if (c.busy) return sendErr(req, kHttp503, kResetBusy);
     if (c.refused) return sendErr(req, HTTPD_400, "e, f, w, v and md need the 6309");
     DbgJson j(s_work->out, kOutMax);
     dbgRegsJson(c.r, c.hd6309, c.cycles, j);
@@ -325,6 +389,7 @@ struct MemCtx {
     bool setPc = false;
     uint16_t pc = 0;
     bool inRange = false;
+    bool busy = false;      // a write refused: resetInProgress
 };
 
 void memOnCore1(void* p)
@@ -333,6 +398,10 @@ void memOnCore1(void* p)
     const uint32_t limit = c.phys ? g_machine.mem.blockCount() * 8192 : 0x10000;
     c.inRange = dbgMemRange(c.addr, c.len, limit);
     if (!c.inRange) return;
+    if (c.write && resetInProgress()) {
+        c.busy = true;
+        return;
+    }
     if (c.phys) {
         uint32_t a = c.addr, n = c.len;
         uint8_t* b = c.buf;
@@ -399,6 +468,10 @@ esp_err_t memRun(httpd_req_t* req, MemCtx& c)
         sendErr(req, HTTPD_400, "range");
         return ESP_FAIL;
     }
+    if (c.busy) {
+        sendErr(req, kHttp503, kResetBusy);
+        return ESP_FAIL;
+    }
     return ESP_OK;
 }
 
@@ -453,10 +526,12 @@ esp_err_t hInject(httpd_req_t* req)
     if (memRun(req, c) != ESP_OK) return ESP_OK;
     const bool resume = a.flag("resume");
     if (resume) apiResume();
+    // What the machine does now: with the menu open it stays paused (its hold), so not resumed.
+    const bool resumed = resume && !g_paused.load(std::memory_order_acquire);
     char b[96];
     DbgJson j(b, sizeof b);
     j.open('{').key("addr").u(addr).key("written").u(uint32_t(n)).key("pc_set").b(c.setPc);
-    j.key("resumed").b(resume).close('}');
+    j.key("resumed").b(resumed).close('}');
     return sendOut(req, j);
 }
 
@@ -465,7 +540,8 @@ esp_err_t hReset(httpd_req_t* req)
     DbgArgs a;
     if (!readArgs(req, &a)) return ESP_OK;
     const bool hard = a.flag("hard");
-    // In place, paused or not (emuTask's pause loop takes it too), as TTGO's.
+    // In place, paused or not (emuTask's pause loop takes it too), as TTGO's; a hard reset
+    // replies once its RAM is clear.
     if (!requestReset(hard ? kResetHard : kResetSoft)) return sendTimeout(req);
     char b[48];
     DbgJson j(b, sizeof b);
@@ -548,13 +624,6 @@ struct ShotSink {
 #endif
 };
 
-// The server is to stop (turned off, or WiFi gone): httpd_stop waits for this handler, so a
-// stream ends at the next piece instead of holding it up.
-bool serverWanted()
-{
-    return s_enabled.load(std::memory_order_relaxed) && wifiState() == WifiState::Connected;
-}
-
 // All of p, within the guard's bounds (httpd's own httpd_send_all gives up on any error).
 bool sendAll(httpd_req_t* req, DbgSendGuard& g, const char* p, size_t n)
 {
@@ -616,6 +685,10 @@ esp_err_t hScreenshot(httpd_req_t* req)
 #endif
     // renderLine reads live memory: the machine stays still while the frame is rendered,
     // and only that long when the buffer is there.
+    // The render buffer back if it came from internal RAM, on every way out (M8).
+    struct ShotDone {
+        ~ShotDone() { vgaShotDone(); }
+    } shotDone;
     const bool wasHeld = pauseHeld(PauseOwner::Api);
     if (!wasHeld) apiPause();
     if (!g_paused.load(std::memory_order_acquire)) {
@@ -627,6 +700,7 @@ esp_err_t hScreenshot(httpd_req_t* req)
     bool ok = true;
     if (frame) {
         ok = vgaRenderFrame(frame);
+        vgaShotDone();          // the frame is out: internal RAM back before the long send
         if (!wasHeld) apiResume();
     }
     // Without the buffer (2 MB mode, little PSRAM left) it stays paused and goes row by row.
@@ -648,6 +722,7 @@ esp_err_t hScreenshot(httpd_req_t* req)
                             "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: %u\r\n\r\n", unsigned(size));
     ShotSink sink{req, DbgSendGuard(millis(), kShotLimitMs, kShotTimeouts)};
     PngIndexed png;
+    NOTE_STATUS(HTTPD_200);
     bool sent = sendAll(req, sink.guard, hdr, size_t(hl)) && png.begin(kShotW, kShotH, rgb, 64, shotPut, &sink);
     for (int y = 0; sent && y < kShotH; y++) {
         const uint8_t* raw = frame ? frame + size_t(y) * kShotW : line;
@@ -805,19 +880,15 @@ void dwCountersJson(DbgJson& j, const DwStats& k)
 
 esp_err_t hGetBus(httpd_req_t* req)
 {
-    const DwState st = dwState();
     const NetDw& cfg = dwConfig();
-    DwStats k;
-    dwStats(&k);
-    char link[48];
-    dwStatusText(link, sizeof link);
-    const bool on = st != DwState::Off;
+    BusSummary bus;
+    busSummary(&bus);
     DbgJson j(s_work->out, kOutMax);
-    j.open('{').key("mode").u(on ? 1 : 0).key("mode_name").s(on ? "External" : "Off");
+    j.open('{').key("mode").u(bus.on ? 1 : 0).key("mode_name").s(bus.modeName);
     j.key("host").s(cfg.host).key("port").u(cfg.port).key("rom_timeout").b(cfg.romTimeout);
-    j.key("cart_rom").s(on ? dwRomFile(cfg.romTimeout) : "none");
-    j.key("link").s(link).key("link_up").b(st == DwState::Connected);
-    dwCountersJson(j, k);
+    j.key("cart_rom").s(bus.cartRom);
+    j.key("link").s(bus.link).key("link_up").b(dwState() == DwState::Connected);
+    dwCountersJson(j, bus.k);
     j.close('}');
     return sendOut(req, j);
 }
@@ -910,6 +981,7 @@ esp_err_t hGetBecker(httpd_req_t* req)
 
     static const char hdr[] = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n";
     ChunkOut o{req, DbgSendGuard(millis(), kBeckerLimitMs, kShotTimeouts)};
+    NOTE_STATUS(HTTPD_200);
     o.failed = !sendAll(req, o.guard, hdr, sizeof hdr - 1);
     o.put(j.c_str(), j.size());
     o.str("[");
@@ -984,6 +1056,9 @@ esp_err_t hPostBus(httpd_req_t* req)
 esp_err_t hNotFound(httpd_req_t* req, httpd_err_code_t)
 {
     sendErr(req, HTTPD_404, "not found");
+#ifdef VGA_STATS
+    Serial.printf("debug: %s %.96s 404\n", req->method == HTTP_POST ? "POST" : "GET", req->uri);
+#endif
     return ESP_OK;
 }
 
@@ -992,6 +1067,24 @@ struct Route {
     httpd_method_t method;
     esp_err_t (*fn)(httpd_req_t*);
 };
+
+#ifdef VGA_STATS
+// One Serial line a request: method, URI, status, and the handler's time. A slow reply can
+// then be told apart from one that never reached httpd (Task 45 final review, M1).
+esp_err_t hLogged(httpd_req_t* req)
+{
+    const Route& r = *static_cast<const Route*>(req->user_ctx);
+    s_reqStatus = nullptr;
+    const uint32_t t0 = millis();
+    const esp_err_t e = r.fn(req);
+    const uint32_t ms = millis() - t0;
+    // Only the code ("200 OK" is "200"); a stream cut after its headers says so.
+    const char* const st = s_reqStatus ? s_reqStatus : "---";
+    Serial.printf("debug: %s %.96s %.3s%s %u ms\n", r.method == HTTP_POST ? "POST" : "GET", req->uri, st,
+                  e == ESP_OK ? "" : " (cut)", unsigned(ms));
+    return e;
+}
+#endif
 
 const Route kRoutes[] = {
     {"/api/status", HTTP_GET, hStatus},
@@ -1042,7 +1135,7 @@ bool start()
     cfg.core_id = kCore;
     cfg.max_open_sockets = kMaxSockets;
     cfg.max_uri_handlers = kMaxUriHandlers;
-    cfg.backlog_conn = kMaxSockets;
+    cfg.backlog_conn = kBacklog;
     cfg.lru_purge_enable = true;
     s_running.store(true, std::memory_order_relaxed);
     const esp_err_t e = httpd_start(&s_server, &cfg);
@@ -1058,7 +1151,12 @@ bool start()
         httpd_uri_t u = {};
         u.uri = r.uri;
         u.method = r.method;
+#ifdef VGA_STATS
+        u.handler = hLogged;
+        u.user_ctx = const_cast<Route*>(&r);
+#else
         u.handler = r.fn;
+#endif
         const esp_err_t er = httpd_register_uri_handler(s_server, &u);
         if (er != ESP_OK) Serial.printf("debug: route %s not registered: %s\n", r.uri, esp_err_to_name(er));
     }

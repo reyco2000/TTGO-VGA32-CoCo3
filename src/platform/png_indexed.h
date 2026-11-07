@@ -60,17 +60,13 @@ public:
                                   3,      // indexed colour
                                   0, 0, 0};
         chunk("IHDR", ihdr, 13);
-        uint8_t plte[256 * 3];
-        for (unsigned i = 0; i < colors; i++) {
-            plte[i * 3] = rgb[i][0];
-            plte[i * 3 + 1] = rgb[i][1];
-            plte[i * 3 + 2] = rgb[i][2];
-        }
-        chunk("PLTE", plte, size_t(colors) * 3);
+        // Only the colours given (3 bytes each: 192 B for 64), straight from rgb, which is
+        // already packed RGB: no copy on the caller's stack (httpd's is 4 KB).
+        chunk("PLTE", &rgb[0][0], size_t(colors) * 3);
         return !failed_;
     }
 
-    // w indexes, filter type 0.
+    // w indexes, filter type 0, each below the colours given to begin.
     bool row(const uint8_t* idx)
     {
         if (!sink_ || failed_ || y_ >= h_) return false;

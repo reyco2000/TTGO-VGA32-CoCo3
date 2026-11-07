@@ -23,8 +23,9 @@ It needs Network On and a WiFi connection. The row shows:
 | `On (failed)` | the server could not start (no memory) |
 | `http://<ip>` | running; use this address |
 
-The server takes one connection at a time (a new client replaces an idle one). While on it
-costs about 8 KB of internal RAM; about 22 KB stays free. Off, it costs nothing.
+The server takes one connection at a time (a new client replaces an idle one, and up to three
+more wait to be accepted). While on it costs about 8 KB of internal RAM; about 22 KB stays
+free. Off, it costs nothing.
 
 ## Routes
 
@@ -36,7 +37,13 @@ H=http://192.168.8.190
 ```
 
 Every error is JSON, `{"error":"..."}`, with HTTP 400 (bad argument), 404 (unknown route or
-wrong method), 503 (key queue full) or 504 (core 1 did not answer in 1 s).
+wrong method), 500 (the board could not build the reply: "reply too big", "pixel layout not
+known", "cannot read network.cfg", "no memory for the copy"), 503 (key queue full, or "reset
+in progress": see `/api/reset`) or 504 (core 1 did not answer in 1 s, or a reset not done in
+2 s).
+
+In a `VGA_STATS` build each request also writes one line on Serial, such as
+`debug: GET /api/status 200 12 ms`.
 
 ### GET /api/status
 
@@ -47,7 +54,9 @@ curl $H/api/status
 ```
 
 Fields: `machine_type` (4), `machine` ("CoCo 3"), `cpu` ("6809"/"6309"), `coco3_ram_kb`,
-`paused`, `firmware`, `api`, `int_free`, `int_min`, `int_largest`, `int8_free`, `int8_min`,
+`paused`, `firmware`, `api`, TTGO's bus summary (`bus_mode` "Off"/"External", `bus_link`,
+`cart_rom`, `bus_to_coco`, `bus_from_coco`: the same values as `/api/bus`'s `mode_name`,
+`link`, `cart_rom`, `to_coco` and `from_coco`), `int_free`, `int_min`, `int_largest`, `int8_free`, `int8_min`,
 `int8_largest`, `fps`, `srv_stack_free`, `osd_state` (1 while the menu is open).
 
 ### POST /api/pause, POST /api/resume
@@ -94,7 +103,8 @@ Write code and optionally set PC and resume.
 curl -X POST "$H/api/inject?addr=0x2600&data=20FE&pc=0x2600&resume=1"
 ```
 
-Reply: `addr written pc_set resumed`.
+Reply: `addr written pc_set resumed`. `resumed` is whether the machine runs now: with the
+menu open it stays paused, and `resumed` is false.
 
 ### POST /api/reset
 
@@ -103,7 +113,14 @@ curl -X POST $H/api/reset              # soft reset
 curl -X POST "$H/api/reset?hard=1"     # hard reset
 ```
 
-Reply: `{"reset":true,"hard":false}`. It works while paused and takes effect at once.
+Reply: `{"reset":true,"hard":false}`. It works while paused and is done when the reply comes.
+A hard reset clears the RAM first, paced so the picture keeps its PSRAM time, with the CPU
+held: about 0.15 s at 512 KB and 0.6 to 0.8 s at 2 MB, paused or running. The reply waits
+for that (up to 2 s, then 504), so memory, register and inject writes after it stay.
+
+While a reset is under way (asked for from the menu, say, or a 504 reply's), `POST
+/api/mem`, `POST /api/registers` and `POST /api/inject` answer 503 `{"error":"reset in
+progress"}` and change nothing. Reads still answer, with RAM part cleared.
 
 ### GET /api/machine, POST /api/machine
 
@@ -113,7 +130,8 @@ curl -X POST "$H/api/machine?type=4&cpu=6309&ram=2048"
 ```
 
 CoCo 3 only, so `type` must be 4. `cpu` is 6809 or 6309, `ram` is 512 or 2048 (KB). A change
-does a hard reset in place, not a reboot, and the reply says `"rebooting":false`.
+does a hard reset in place, not a reboot, and the reply says `"rebooting":false`. As with
+`/api/reset?hard=1`, the reply comes once the RAM is clear.
 
 ### GET /api/nvram
 
@@ -188,7 +206,8 @@ reboots the board, as TTGO does. Reply: `{"rebooting":true,"mode":1}`.
 
 GET fields: `mode mode_name host port rom_timeout cart_rom link link_up` and the counters
 `to_coco from_coco connects max_reply_ms to_server from_server underruns tx_dropped resyncs
-resync_discarded`.
+resync_discarded`. `cart_rom` is the cartridge ROM loaded at boot, as on TTGO: the HDB-DOS
+file with DriveWire on, `disk11.rom` otherwise.
 
 ### GET /api/becker
 
@@ -225,7 +244,7 @@ with DriveWire enabled.
 - CoCo 3 only. `POST /api/machine` changes `cpu` and `ram` with a hard reset, not a reboot.
 - `/api/key` reaches the CoCo keyboard when the menu is shut, and the menu when it is open.
 - The core-1 routes (registers, memory, inject) answer with the menu open. TTGO gives 504.
-- A reset while paused takes effect at once.
+- A reset while paused takes effect at once, and a hard reset replies once the RAM is clear.
 - `/api/nvram` returns `network.cfg`, not NVS.
 - Disks: two floppies, `hd0`/`hd1`, mounts not remembered at boot.
 - `/api/becker` is new.

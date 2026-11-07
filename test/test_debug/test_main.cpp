@@ -434,6 +434,43 @@ void test_png()
     TEST_ASSERT_EQUAL_UINT(0, pngIndexedSize(3, 2, 257));
 }
 
+// The screenshot's shape: 64 colours make a 192 B PLTE (not 256 entries), the file is
+// exactly pngIndexedSize, and every chunk's CRC holds.
+void test_png_palette_is_only_the_colours_given()
+{
+    uint8_t pal[64][3];
+    for (int i = 0; i < 64; i++) {
+        pal[i][0] = uint8_t(((i >> 4) & 3) * 85);
+        pal[i][1] = uint8_t(((i >> 2) & 3) * 85);
+        pal[i][2] = uint8_t((i & 3) * 85);
+    }
+    constexpr uint16_t w = 640, h = 4;
+    uint8_t row[w];
+    for (int x = 0; x < w; x++) row[x] = uint8_t(x & 63);
+    std::vector<uint8_t> f;
+    PngIndexed png;
+    TEST_ASSERT_TRUE(png.begin(w, h, pal, 64, sinkVec, &f));
+    for (int y = 0; y < h; y++) TEST_ASSERT_TRUE(png.row(row));
+    TEST_ASSERT_TRUE(png.end());
+    TEST_ASSERT_EQUAL_UINT(pngIndexedSize(w, h, 64), f.size());
+    // The PLTE follows the signature and IHDR (8 + 25).
+    const size_t p = 8 + 25;
+    TEST_ASSERT_EQUAL_UINT32(192, be32(&f[p]));
+    TEST_ASSERT_EQUAL_MEMORY("PLTE", &f[p + 4], 4);
+    TEST_ASSERT_EQUAL_MEMORY(pal, &f[p + 8], 192);
+    TEST_ASSERT_EQUAL_HEX32(dbgCrc32(0, &f[p + 4], 4 + 192), be32(&f[p + 8 + 192]));
+    TEST_ASSERT_EQUAL_MEMORY("IDAT", &f[p + 12 + 192 + 4], 4);   // next chunk straight after
+    // One colour: a 3 B PLTE.
+    std::vector<uint8_t> g;
+    const uint8_t one[1][3] = {{9, 8, 7}};
+    const uint8_t z = 0;
+    TEST_ASSERT_TRUE(png.begin(1, 1, one, 1, sinkVec, &g));
+    TEST_ASSERT_TRUE(png.row(&z) && png.end());
+    TEST_ASSERT_EQUAL_UINT(pngIndexedSize(1, 1, 1), g.size());
+    TEST_ASSERT_EQUAL_UINT32(3, be32(&g[p]));
+    TEST_ASSERT_EQUAL_MEMORY(one, &g[p + 8], 3);
+}
+
 static bool sinkFail(void*, const uint8_t*, size_t) { return false; }
 
 void test_png_sink_failure_is_reported()
@@ -694,6 +731,7 @@ int main()
     RUN_TEST(test_crc_adler);
     RUN_TEST(test_png);
     RUN_TEST(test_png_sink_failure_is_reported);
+    RUN_TEST(test_png_palette_is_only_the_colours_given);
     RUN_TEST(test_form_has_and_args);
     RUN_TEST(test_reg_write);
     RUN_TEST(test_regs_json);
