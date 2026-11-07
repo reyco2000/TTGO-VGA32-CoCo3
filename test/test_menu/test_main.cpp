@@ -5834,6 +5834,33 @@ void test_cart_file_names_and_list()
 
 static std::string cartValue(MenuModel& m) { return rowValue(m, int(CartRow::Name), "Cartridge"); }
 
+// Task 55b: with a pak that runs, the Disks screen says the floppies are not seen, on opening and
+// after a mount; with none (or one that did not load) the status stays empty.
+void test_disks_screen_says_a_pak_has_no_fdc()
+{
+    touch(g_root, "R.DSK");
+    MenuModel m;
+    openTile(m, MenuTile::Disks);
+    render(m);
+    TEST_ASSERT_FALSE(shown("Pak in slot"));
+    m.setCart("/coco/carts/game.ccc", "/coco/carts/game.ccc", false);    // did not load
+    render(m);
+    TEST_ASSERT_FALSE(shown("Pak in slot"));
+    m.setCart("/coco/carts/game.ccc", "/coco/carts/game.ccc", true);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Pak in slot: no FDC"));
+    m.key(MenuKey::Esc, true);                                           // out and in again
+    openTile(m, MenuTile::Disks);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Pak in slot: no FDC"));
+    browse(m, "/");
+    TEST_ASSERT_TRUE(enterOn(m, "R.DSK") == MenuAct::Mount);
+    m.hideList();                                                        // after a mount
+    render(m);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Disks);
+    TEST_ASSERT_TRUE(shown("Pak in slot: no FDC"));
+}
+
 void test_cartridge_screen_rows_and_the_name()
 {
     MenuModel m;
@@ -6326,6 +6353,7 @@ int main(int, char**)
     RUN_TEST(test_cart_config_parse);
     RUN_TEST(test_cart_config_serialize_keeps_the_other_lines);
     RUN_TEST(test_cart_file_names_and_list);
+    RUN_TEST(test_disks_screen_says_a_pak_has_no_fdc);
     RUN_TEST(test_cartridge_screen_rows_and_the_name);
     RUN_TEST(test_cartridge_name_at_its_widest_fits_the_row);
     RUN_TEST(test_cartridge_browser_starts_in_coco_carts_or_the_root);

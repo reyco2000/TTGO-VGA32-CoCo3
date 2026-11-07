@@ -828,7 +828,10 @@ public:
     // What the status line shows: the last message, or on the file list its note.
     const char* statusText() const
     {
-        if (status_[0] || screen_ != MenuScreen::Browser) return status_;
+        if (status_[0]) return status_;
+        // A pak in the slot has no FDC: the floppies mount but the CoCo cannot see them.
+        if (screen_ == MenuScreen::Disks && cartBootOk_) return "Pak in slot: no FDC";
+        if (screen_ != MenuScreen::Browser) return status_;
         const int n = list_.size();
         const bool empty = n == 0 || (n == 1 && list_.kind(0) == FolderList::Kind::Up);
         return list_.full() ? "List full: not every disk is shown"

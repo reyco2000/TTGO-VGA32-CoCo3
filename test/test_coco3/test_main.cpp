@@ -1067,6 +1067,33 @@ void test_banked_pak_bank_at_ff40_and_reset_to_bank_0()
     TEST_ASSERT_EQUAL_HEX8(pakByte(0x4000), g_m.read(0x8000));
 }
 
+// Code in bank 0 of a 128K pak switches to bank 1 with STA $FF40 and the next fetch, at the next
+// address, is bank 1's code (the CPU, not g_m.read). A reset is bank 0 again.
+void test_banked_pak_code_switches_bank_on_the_cpu()
+{
+    memset(g_pakImg, 0x12, sizeof g_pakImg);
+    const uint8_t b0[] = {0x86, 0x04, 0xB7, 0xFF, 0x90,         // LDA #4; STA $FF90 (SCS on)
+                          0x86, 0x01, 0xB7, 0xFF, 0x40,         // LDA #1; STA $FF40 (bank 1)
+                          0x20, 0xFE};                          // bank 0 at $C00A: BRA * (never reached)
+    const uint8_t b1[] = {0x86, 0x77, 0xB7, 0x01, 0x00,         // bank 1 at $C00A: LDA #$77; STA $0100
+                          0x20, 0xFE};                          // BRA *
+    memcpy(g_pakImg, b0, sizeof b0);
+    memcpy(g_pakImg + 0x4000 + 0x0A, b1, sizeof b1);
+    put(0x0000, {0x7E, 0xC0, 0x00});                            // the reset vector is the ROM's: JMP $C000
+    g_m.attachPak(g_pakImg, kPakBankRegion, PakKind::Banked);
+    g_m.loadRoms(g_rom, nullptr);
+    g_m.reset(true);
+    g_m.write(0x0100, 0);
+    for (int f = 0; f < 2; f++) g_m.runFrame();
+    TEST_ASSERT_EQUAL_HEX8(0x77, g_m.read(0x0100));             // bank 1's code ran
+    TEST_ASSERT_EQUAL_HEX8(0x86, g_m.read(0xC00A));             // and $C000.. is bank 1 now
+    g_m.reset(false);                                           // device_reset: bank 0
+    TEST_ASSERT_EQUAL_HEX8(0x20, g_m.read(0xC00A));
+    g_m.write(0x0100, 0);
+    for (int f = 0; f < 2; f++) g_m.runFrame();
+    TEST_ASSERT_EQUAL_HEX8(0x77, g_m.read(0x0100));             // the same switch again from bank 0
+}
+
 // $FF40 written with an empty slot (no FDC, no pak): nothing happens.
 void test_ff40_write_with_no_pak_does_nothing()
 {
@@ -1977,6 +2004,7 @@ int main(int, char**)
     RUN_TEST(test_detect_program_says_6809);
     RUN_TEST(test_detect_program_says_6309);
     RUN_TEST(test_banked_pak_bank_at_ff40_and_reset_to_bank_0);
+    RUN_TEST(test_banked_pak_code_switches_bank_on_the_cpu);
     RUN_TEST(test_ff40_write_with_no_pak_does_nothing);
     RUN_TEST(test_pak_takes_the_slot_from_the_fdc);
     RUN_TEST(test_becker_port_beside_a_banked_pak);

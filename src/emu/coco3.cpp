@@ -59,7 +59,9 @@ void Coco3::attachPak(const uint8_t* image, uint32_t size, PakKind kind)
 // CB1 and the GIME's EI0 (coco3_m.cpp). Here the flips are all at the write, not 5 timer
 // callbacks after it: a zero-delay timer ends MAME's timeslice, so they fire once the writing
 // instruction is done, and the PIA's and the GIME's flags are the same when the next one
-// looks. Nothing runs per cycle.
+// looks. Nothing runs per cycle. One instruction that writes twice (STD $FF22) gives 6 flips in
+// MAME, whose two chains share q_count, and 10 here; both are even, so the final level, the
+// CB1 flag and EI0 come out the same.
 void Coco3::twiddleCart()
 {
     for (int q = 0; q < 5; q++) {
