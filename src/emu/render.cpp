@@ -381,6 +381,7 @@ EMU_HOT void renderVdgGraphics(const LineState& ls, const Memory& mem, uint8_t* 
 } // namespace
 
 void setArtifactMode(uint8_t mode) { s_artifactMode.store(mode, std::memory_order_relaxed); }
+uint8_t artifactMode() { return s_artifactMode.load(std::memory_order_relaxed); }
 
 void setArtifactColorSpace(const uint32_t* rgb64, const uint8_t* raw64)
 {

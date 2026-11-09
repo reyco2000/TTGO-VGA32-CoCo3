@@ -106,7 +106,15 @@ volatile uint32_t s_lineDone[kVisibleLines];
 // Calls per second were clean at 28000 and had started to fall at 29000, so this is
 // the last clean point, not a known limit.
 constexpr uint32_t kCallbackLimit = 28000;
+static_assert(kEntryBins == kDbgVgaEntryBins, "/api/video's entryHist");
+// The last completed second (vgaPrintStats), for /api/video. Both are core 0 tasks: sysTask
+// writes it, the HTTP task reads it, so a seqlock, which keeps the interrupt out of it:
+// odd while being written. DRAM, never read by the interrupt.
+DbgVgaStats s_snap;
+std::atomic<uint32_t> s_snapSeq{0};
 #endif
+
+std::atomic<uint8_t> s_monitor{uint8_t(MonitorType::RGB)};    // the last vgaSetMonitor, for /api/video
 
 const uint8_t* rawColor(uint8_t rgb) { return &s_raw[rgb & 0x3F]; }
 
@@ -266,7 +274,13 @@ IRAM_ATTR void drawScanline(void*, uint8_t* dest, int scanLine)
 void vgaSetMonitor(MonitorType monitor)
 {
     buildLut(monitor, s_lut64, rawColor);
+    s_monitor.store(uint8_t(monitor), std::memory_order_relaxed);
 }
+
+MonitorType vgaMonitor() { return MonitorType(s_monitor.load(std::memory_order_relaxed)); }
+
+// A copy taken while a monitor change may rewrite it: then a mix of the two, for one reply.
+void vgaLut(uint8_t out[64]) { memcpy(out, s_lut64, sizeof s_lut64); }
 
 void vgaBegin()
 {
@@ -407,37 +421,82 @@ void vgaPrintStats()
     s_stats.overrun = 0;
     s_stats.cacheOff = 0;
     portENABLE_INTERRUPTS();
-    Serial.printf("vga core=%d calls=%u avgCycles=%u maxCallback=%u late=%u overrun=%u cacheOff=%u core0Pct=%u\n", core,
-                  unsigned(calls), unsigned(calls ? sum / calls : 0), unsigned(max), unsigned(late), unsigned(overrun),
-                  unsigned(cacheOff), unsigned(uint64_t(sum) * 100 / getCpuFrequencyMhz() / 1000000));
+    const uint32_t avg = calls ? sum / calls : 0;
+    const uint32_t core0Pct = unsigned(uint64_t(sum) * 100 / getCpuFrequencyMhz() / 1000000);
 
-    // Copied with interrupts on: a sample moving meanwhile is one line's worth of noise.
+    // The snapshot is written here first, odd seq around it, and the serial lines are then
+    // printed from it: only this task writes it. The interrupt's tables are copied with
+    // interrupts on: a sample moving meanwhile is one line's worth of noise.
+    DbgVgaStats& n = s_snap;
+    const uint32_t seq = s_snapSeq.load(std::memory_order_relaxed);
+    s_snapSeq.store(seq + 1, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    n.ms = millis();
+    n.core = core;
+    n.calls = calls;
+    n.avgCycles = avg;
+    n.maxCallback = max;
+    n.late = late;
+    n.overrun = overrun;
+    n.cacheOff = cacheOff;
+    n.core0Pct = core0Pct;
     uint32_t worst[2] = {0, 0};
     int at[2] = {0, 0};
-    static uint32_t done[kVisibleLines];
     for (int i = 0; i < kVisibleLines; i++) {
-        done[i] = s_lineDone[i];
+        n.done[i] = s_lineDone[i];
         s_lineDone[i] = 0;
-        if (done[i] > worst[i & 1]) {
-            worst[i & 1] = done[i];
+        if (n.done[i] > worst[i & 1]) {
+            worst[i & 1] = n.done[i];
             at[i & 1] = i;
         }
     }
+    n.firstDone = worst[0];
+    n.firstLine = at[0];
+    n.secondDone = worst[1];
+    n.secondLine = at[1];
+    for (int i = 0; i < kEntryBins; i++) {
+        n.entryHist[i] = s_entryHist[i];
+        s_entryHist[i] = 0;
+    }
+    n.lateLine = late ? s_stats.lateLine : -1;
+    n.lateEntryDescs = late ? s_stats.lateEntryDescs : 0;
+    n.lateDescs = late ? s_stats.lateDescs : 0;
+    n.lateCycles = late ? s_stats.lateCycles : 0;
+    n.seq = (seq + 2) / 2;
+    s_snapSeq.store(seq + 2, std::memory_order_release);
+
+    Serial.printf("vga core=%d calls=%u avgCycles=%u maxCallback=%u late=%u overrun=%u cacheOff=%u core0Pct=%u\n", core,
+                  unsigned(calls), unsigned(avg), unsigned(max), unsigned(late), unsigned(overrun), unsigned(cacheOff),
+                  unsigned(core0Pct));
+    const uint32_t* const done = n.done;
     Serial.printf("vga lines firstDone=%u@%d secondDone=%u@%d", unsigned(worst[0]), at[0], unsigned(worst[1]), at[1]);
     // Lines that cost well over the average, cycles of their own.
     for (int i = 0; i < kVisibleLines; i++) {
         const uint32_t own = (i & 1) ? done[i] - done[i - 1] : done[i];
-        if (calls && done[i] && own < 1000000 && own > sum / calls * 3 / 2) Serial.printf(" %d:%u", i, unsigned(own));
+        if (calls && done[i] && own < 1000000 && own > avg * 3 / 2) Serial.printf(" %d:%u", i, unsigned(own));
     }
     Serial.println();
     Serial.print("vga entryDescs");
-    for (int i = 0; i < kEntryBins; i++) {
-        const uint32_t n = s_entryHist[i];
-        s_entryHist[i] = 0;
-        if (n) Serial.printf(" %d:%u", i, unsigned(n));
-    }
+    for (int i = 0; i < kEntryBins; i++)
+        if (n.entryHist[i]) Serial.printf(" %d:%u", i, unsigned(n.entryHist[i]));
     Serial.println();
-    if (late) Serial.printf("vga late line=%d entryDescs=%u descs=%u cycles=%u\n", s_stats.lateLine,
-                            unsigned(s_stats.lateEntryDescs), unsigned(s_stats.lateDescs), unsigned(s_stats.lateCycles));
+    if (late) Serial.printf("vga late line=%d entryDescs=%u descs=%u cycles=%u\n", int(n.lateLine),
+                            unsigned(n.lateEntryDescs), unsigned(n.lateDescs), unsigned(n.lateCycles));
+}
+
+// The HTTP task. A reader preempted by the writer, or reading while it writes, tries again.
+bool vgaStatsSnapshot(DbgVgaStats* out)
+{
+    for (int tries = 0; tries < 8; tries++) {
+        const uint32_t a = s_snapSeq.load(std::memory_order_acquire);
+        if (a == 0) return false;               // no second completed yet
+        if (!(a & 1)) {
+            memcpy(out, &s_snap, sizeof *out);
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (s_snapSeq.load(std::memory_order_relaxed) == a) return true;
+        }
+        vTaskDelay(1);
+    }
+    return false;
 }
 #endif

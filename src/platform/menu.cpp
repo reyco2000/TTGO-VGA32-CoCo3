@@ -450,17 +450,6 @@ bool onCore1(DbgSlot::Fn fn, void* ctx)
     }
 }
 
-void stateOnCore1(void* p)
-{
-    DebugState& s = *static_cast<DebugState*>(p);
-    s.r = g_machine.cpu.r;
-    s.hd6309 = g_machine.cpu.model() == CpuModel::HD6309;
-    memcpy(s.gime, g_machine.gime.regs(), sizeof s.gime);
-    memcpy(s.mmu, g_machine.gime.mmu(), sizeof s.mmu);
-    memcpy(s.palette, g_machine.gime.palette(), sizeof s.palette);
-    s.cycles = emuCpuCycles();
-}
-
 // n bytes (a multiple of 16) of the CPU's view from addr, with no side effects (Coco3::peek):
 // the I/O page $FF00-$FFDF is left unread, its bits set in unread (zeroed by the caller).
 struct PeekCtx {
@@ -495,7 +484,7 @@ void blockOnCore1(void* p)
 
 bool readState(DebugState* s)
 {
-    if (onCore1(stateOnCore1, s)) return true;
+    if (onCore1(menuStateOnCore1, s)) return true;
     s_model.debug().setNote("The machine did not answer");
     return false;
 }
@@ -767,6 +756,18 @@ void dumpStep()
 }
 
 } // namespace
+
+// The Status page's snapshot; /api/video takes its GIME registers and palette from it too.
+void menuStateOnCore1(void* p)
+{
+    DebugState& s = *static_cast<DebugState*>(p);
+    s.r = g_machine.cpu.r;
+    s.hd6309 = g_machine.cpu.model() == CpuModel::HD6309;
+    memcpy(s.gime, g_machine.gime.regs(), sizeof s.gime);
+    memcpy(s.mmu, g_machine.gime.mmu(), sizeof s.mmu);
+    memcpy(s.palette, g_machine.gime.palette(), sizeof s.palette);
+    s.cycles = emuCpuCycles();
+}
 
 // What a key left to do, and the repaint.
 static void apply(MenuAct act);

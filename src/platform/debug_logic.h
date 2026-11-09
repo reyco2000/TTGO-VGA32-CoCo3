@@ -12,6 +12,7 @@
 #include <cstring>
 #include "emu/cpu6809.h"
 #include "emu/trace_ring.h"
+#include "emu/video_state.h"
 #include "platform/net_config.h"
 
 // "123" or "0x7B" (any case of x), the whole string, no sign, no overflow.
@@ -793,4 +794,104 @@ inline bool dbgHidToKey(uint8_t hid, DbgKey* out)
     out->vk = vk;
     out->shift = false;
     return true;
+}
+
+// --- /api/video (Task 56a) ----------------------------------------------------------------
+
+// What /api/video says of the GIME and the colours: the register shadow and the palette (read
+// on core 1), the legacy latch, the monitor and artifact settings, and the 64 device pixels
+// renderLine draws with (vga_out.cpp's s_lut64).
+struct DbgVideoState {
+    uint8_t gime[16] = {};      // $FF90-$FF9F, as written (the GIME's registers are write-only)
+    uint8_t palette[16] = {};   // $FFB0-$FFBF, 6 bits each
+    bool legacy = false;        // FF90 bit 7 as latched for the frame (Gime::legacyLatched)
+    bool composite = false;     // the monitor: RGB or Composite
+    uint8_t artifact = 0;       // 0 off, 1 phase A, 2 phase B (setArtifactMode)
+    uint8_t lut[64] = {};       // each 6-bit GIME colour's device pixel
+};
+
+// The front-buffer lines /api/video shows: the top, the first and last text rows of a
+// 24-row screen and around them, the middle, the bottom.
+constexpr int kDbgVideoLines[] = {0, 22, 23, 120, 222, 223, 239};
+
+// One LineState: its fields, and borderPixel, the device pixel its border is drawn with.
+inline void dbgLineJson(const emu::LineState& ls, int line, const uint8_t* lut, DbgJson& j)
+{
+    j.open('{').key("line").i(line).key("addr").u(ls.addr).key("ff98").u(ls.ff98).key("ff99").u(ls.ff99);
+    j.key("ff9a").u(ls.ff9a).key("ff9f").u(ls.ff9f).key("border").b(ls.border).key("cocoCompat").b(ls.cocoCompat);
+    j.key("vdgMode").u(ls.vdgMode).key("bank").u(ls.bank).key("borderPixel").u(lut[ls.ff9a & 0x3F]);
+    j.close('}');
+}
+
+// The keys gime, palette, legacy, monitor, artifact, lut and lines into an open object.
+// frame is a front buffer of kVisibleLines lines.
+inline void dbgVideoJson(const DbgVideoState& v, const emu::LineState* frame, DbgJson& j)
+{
+    char hex[2 * sizeof v.lut + 1];
+    dbgHexEncode(v.gime, sizeof v.gime, hex, sizeof hex);
+    j.key("gime").s(hex).key("palette").open('[');
+    for (uint8_t c : v.palette) j.u(c);
+    j.close(']').key("legacy").b(v.legacy).key("monitor").s(v.composite ? "Composite" : "RGB");
+    j.key("artifact").u(v.artifact);
+    dbgHexEncode(v.lut, sizeof v.lut, hex, sizeof hex);
+    j.key("lut").s(hex).key("lines").open('[');
+    for (int line : kDbgVideoLines) dbgLineJson(frame[line], line, v.lut, j);
+    j.close(']');
+}
+
+// VGA_STATS builds: one completed second of vga_out.cpp's counters, the serial lines'
+// figures, taken by vgaPrintStats as it clears them. seq counts the seconds (0: none yet), ms
+// is millis() then.
+constexpr int kDbgVgaEntryBins = 16;
+constexpr int kDbgVgaWorstLines = 10;
+struct DbgVgaStats {
+    uint32_t seq, ms;
+    int32_t core;
+    uint32_t calls, avgCycles, maxCallback, late, overrun, cacheOff, core0Pct;
+    uint32_t entryHist[kDbgVgaEntryBins];
+    uint32_t done[emu::kVisibleLines];      // worst cycles from callback entry to each line's end
+    uint32_t firstDone, secondDone;         // the worst of the even (first) and odd (second) lines
+    int32_t firstLine, secondLine;
+    int32_t lateLine;                       // the last late one, of this second; -1 if none
+    uint32_t lateEntryDescs, lateDescs, lateCycles;
+};
+
+// The k lines with the largest done[] (k <= kDbgVgaWorstLines), largest first, the lower
+// line first on a tie; lines at 0 (not drawn) left out. Returns how many.
+inline int dbgVgaWorstLines(const uint32_t* done, int n, int k, int* lines)
+{
+    int m = 0;
+    for (int i = 0; i < n; i++) {
+        if (!done[i]) continue;
+        int at = m < k ? m++ : k;
+        if (at == k) {
+            if (done[i] <= done[lines[k - 1]]) continue;
+            at = k - 1;
+        }
+        while (at > 0 && done[lines[at - 1]] < done[i]) {
+            lines[at] = lines[at - 1];
+            at--;
+        }
+        lines[at] = i;
+    }
+    return m;
+}
+
+// The stats object; ageMs is nowMs - s.ms.
+inline void dbgVgaStatsJson(const DbgVgaStats& s, uint32_t nowMs, DbgJson& j)
+{
+    j.open('{').key("seq").u(s.seq).key("ms").u(s.ms).key("ageMs").u(nowMs - s.ms).key("core").i(s.core);
+    j.key("calls").u(s.calls).key("avgCycles").u(s.avgCycles).key("maxCallback").u(s.maxCallback);
+    j.key("late").u(s.late).key("overrun").u(s.overrun).key("cacheOff").u(s.cacheOff).key("core0Pct").u(s.core0Pct);
+    j.key("entryHist").open('[');
+    for (uint32_t n : s.entryHist) j.u(n);
+    j.close(']').key("worstLines").open('[');
+    int lines[kDbgVgaWorstLines];
+    const int m = dbgVgaWorstLines(s.done, emu::kVisibleLines, kDbgVgaWorstLines, lines);
+    for (int i = 0; i < m; i++) j.open('[').i(lines[i]).u(s.done[lines[i]]).close(']');
+    j.close(']');
+    j.key("firstDone").u(s.firstDone).key("firstDoneLine").i(s.firstLine);
+    j.key("secondDone").u(s.secondDone).key("secondDoneLine").i(s.secondLine);
+    j.key("lateLine").i(s.lateLine).key("lateEntryDescs").u(s.lateEntryDescs).key("lateDescs").u(s.lateDescs);
+    j.key("lateCycles").u(s.lateCycles).close('}');
 }

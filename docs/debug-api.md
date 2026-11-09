@@ -273,6 +273,50 @@ with DriveWire enabled.
 - With `clear=1`, events pushed between the copy and the clear are dropped.
 - A recv drained after a CoCo reset shows as a recv but never reaches the CoCo.
 
+### GET /api/video
+
+The GIME's video state, the colours, and (in a `VGA_STATS` build) the VGA callback's counters.
+The GIME's registers are write-only and a read at `$FF00+` acts on the chips, so this is the
+way to see them.
+
+```
+curl $H/api/video
+```
+
+Fields:
+
+- `gime`: the shadow of `$FF90-$FF9F`, what was last written, as 32 hex digits.
+- `palette`: `$FFB0-$FFBF`, 16 values 0-63.
+- `legacy`: FF90 bit 7 as latched for the frame (VDG-compatible video).
+- `monitor`: `"RGB"` or `"Composite"`. `artifact`: 0 off, 1 phase A, 2 phase B.
+- `lut`: the 64 device pixels the picture is drawn with, one per 6-bit GIME colour, as 128 hex
+  digits. Bits 0-1 are red, 2-3 green, 4-5 blue (FabGL's RGB222), 6-7 the sync levels. On a
+  composite monitor several GIME colours collapse to the same pixel.
+- `lines`: the front buffer's state of lines 0, 22, 23, 120, 222, 223 and 239: `line`,
+  `addr` (physical, before the FF9F offset), `ff98`, `ff99`, `ff9a` (the border as a 6-bit
+  colour), `ff9f`, `border` (the whole line is border), `cocoCompat`, `vdgMode`, `bank`, and
+  `borderPixel`, the `lut` pixel of `ff9a & 0x3F` that the border is drawn with.
+- `stats`: `null` without `VGA_STATS`. Otherwise the last completed second of counters, the
+  ones the serial `vga ...` lines print each second: `seq` (seconds counted since boot), `ms`
+  (`millis()` when it closed), `ageMs`, `core`, `calls`, `avgCycles`, `maxCallback`, `late`,
+  `overrun`, `cacheOff`, `core0Pct`, `entryHist` (16 bins of the entry delay, the serial
+  `entryDescs` with the zeros), `worstLines` (the 10 lines with the most cycles from callback
+  entry to the line's end, as `[line, cycles]`, worst first), `firstDone`/`firstDoneLine`
+  and `secondDone`/`secondDoneLine` (the worst even and odd line), and `lateLine` (-1 with no
+  late one in that second), `lateEntryDescs`, `lateDescs`, `lateCycles`. Also `null` in the
+  first second after boot, before one has completed.
+
+Reading it does not pause the CoCo and does not clear the serial counters.
+
+- The GIME shadow and the palette come from core 1 between frames, through the same request
+  slot as `/api/registers` (504 if it does not answer in 1 s).
+- `lines` is read from the front buffer with no pause. Core 1 may publish the next frame and
+  start writing over it meanwhile, so lines from two frames, or a half-rewritten line, can
+  show. The picture tolerates the same thing. `lut` can mix two monitors if the menu changes
+  the monitor during the read.
+- `stats` is the second the serial printer last closed, not a live count. Two reads less than
+  a second apart can return the same `seq`.
+
 ## Differences from TTGO
 
 - CoCo 3 only. `POST /api/machine` changes `cpu` and `ram` with a hard reset, not a reboot.
@@ -285,7 +329,7 @@ with DriveWire enabled.
 - `/api/nvram` returns `network.cfg`, not NVS.
 - Disks: two floppies, `hd0`/`hd1` (also `drive=2`/`drive=3`, never floppies 2 and 3), mounts
   not remembered at boot.
-- `/api/becker` is new.
+- `/api/becker` and `/api/video` are new.
 
 ## MCP bridge
 

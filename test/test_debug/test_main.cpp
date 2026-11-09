@@ -730,6 +730,110 @@ void test_chunk_frame()
     TEST_ASSERT_EQUAL_MEMORY("x\r\n", p + len - 3, 3);
 }
 
+// /api/video (Task 56a): the GIME shadow, the palette, the settings, the LUT and the 7 lines.
+void test_video_json()
+{
+    static emu::LineState frame[emu::kVisibleLines];
+    memset(frame, 0, sizeof frame);
+    frame[23].addr = 0x6C000;
+    frame[23].ff98 = 0x80;
+    frame[23].ff99 = 0x1E;
+    frame[23].ff9a = 0x47;      // bits 7-6 not part of the border pixel's index
+    frame[23].ff9f = 3;
+    frame[23].vdgMode = 0xF2;
+    frame[23].bank = 1;
+    frame[23].border = true;
+    frame[239].cocoCompat = true;
+    DbgVideoState v;
+    for (int i = 0; i < 16; i++) v.gime[i] = uint8_t(0x90 + i);
+    for (int i = 0; i < 16; i++) v.palette[i] = uint8_t(i * 4);
+    for (int i = 0; i < 64; i++) v.lut[i] = uint8_t(0xC0 | i);
+    v.legacy = true;
+    v.composite = true;
+    v.artifact = 2;
+    static char buf[2048];
+    DbgJson j(buf, sizeof buf);
+    j.open('{');
+    dbgVideoJson(v, frame, j);
+    j.close('}');
+    TEST_ASSERT_TRUE(j.ok());
+    TEST_ASSERT_NOT_NULL(strstr(buf, "{\"gime\":\"909192939495969798999a9b9c9d9e9f\",\"palette\":[0,4,8,12,16,20,24,28,32,"
+                                     "36,40,44,48,52,56,60],\"legacy\":true,\"monitor\":\"Composite\",\"artifact\":2,"
+                                     "\"lut\":\"c0c1c2"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "fdfeff\",\"lines\":[{\"line\":0,"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "{\"line\":23,\"addr\":442368,\"ff98\":128,\"ff99\":30,\"ff9a\":71,\"ff9f\":3,"
+                                     "\"border\":true,\"cocoCompat\":false,\"vdgMode\":242,\"bank\":1,\"borderPixel\":199}"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "{\"line\":239,\"addr\":0,\"ff98\":0,\"ff99\":0,\"ff9a\":0,\"ff9f\":0,"
+                                     "\"border\":false,\"cocoCompat\":true,\"vdgMode\":0,\"bank\":0,\"borderPixel\":192}]}"));
+    int lines = 0;
+    for (const char* p = buf; (p = strstr(p, "\"line\":")); p++) lines++;
+    TEST_ASSERT_EQUAL(7, lines);
+    v.composite = false;
+    DbgJson k(buf, sizeof buf);
+    k.open('{');
+    dbgVideoJson(v, frame, k);
+    k.close('}');
+    TEST_ASSERT_TRUE(k.ok());
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\"monitor\":\"RGB\""));
+}
+
+void test_vga_worst_lines()
+{
+    uint32_t done[emu::kVisibleLines] = {};
+    int lines[kDbgVgaWorstLines];
+    TEST_ASSERT_EQUAL(0, dbgVgaWorstLines(done, emu::kVisibleLines, kDbgVgaWorstLines, lines));
+    done[5] = 100;
+    done[9] = 300;
+    done[2] = 300;
+    TEST_ASSERT_EQUAL(3, dbgVgaWorstLines(done, emu::kVisibleLines, kDbgVgaWorstLines, lines));
+    TEST_ASSERT_EQUAL(2, lines[0]);     // the tie: the lower line first
+    TEST_ASSERT_EQUAL(9, lines[1]);
+    TEST_ASSERT_EQUAL(5, lines[2]);
+    for (int i = 0; i < emu::kVisibleLines; i++) done[i] = uint32_t(1000 + (i * 37) % 240);
+    TEST_ASSERT_EQUAL(10, dbgVgaWorstLines(done, emu::kVisibleLines, kDbgVgaWorstLines, lines));
+    // (i * 37) % 240 takes each value once (37 and 240 coprime): 239 down to 230.
+    for (int r = 0; r < 10; r++) TEST_ASSERT_EQUAL_UINT32(1000 + 239 - r, done[lines[r]]);
+}
+
+void test_vga_stats_json()
+{
+    static DbgVgaStats s;
+    memset(&s, 0, sizeof s);
+    s.seq = 7;
+    s.ms = 5000;
+    s.core = 0;
+    s.calls = 14540;
+    s.avgCycles = 9000;
+    s.maxCallback = 27000;
+    s.late = 2;
+    s.overrun = 1;
+    s.cacheOff = 4;
+    s.core0Pct = 54;
+    s.entryHist[0] = 14000;
+    s.entryHist[15] = 3;
+    s.done[100] = 20000;
+    s.done[101] = 26000;
+    s.firstDone = 20000;
+    s.firstLine = 100;
+    s.secondDone = 26000;
+    s.secondLine = 101;
+    s.lateLine = 101;
+    s.lateEntryDescs = 3;
+    s.lateDescs = 12;
+    s.lateCycles = 26500;
+    static char buf[1024];
+    DbgJson j(buf, sizeof buf);
+    dbgVgaStatsJson(s, 5250, j);
+    TEST_ASSERT_TRUE(j.ok());
+    TEST_ASSERT_EQUAL_STRING("{\"seq\":7,\"ms\":5000,\"ageMs\":250,\"core\":0,\"calls\":14540,\"avgCycles\":9000,"
+                             "\"maxCallback\":27000,\"late\":2,\"overrun\":1,\"cacheOff\":4,\"core0Pct\":54,"
+                             "\"entryHist\":[14000,0,0,0,0,0,0,0,0,0,0,0,0,0,0,3],"
+                             "\"worstLines\":[[101,26000],[100,20000]],\"firstDone\":20000,\"firstDoneLine\":100,"
+                             "\"secondDone\":26000,\"secondDoneLine\":101,\"lateLine\":101,\"lateEntryDescs\":3,"
+                             "\"lateDescs\":12,\"lateCycles\":26500}",
+                             buf);
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -759,5 +863,8 @@ int main()
     RUN_TEST(test_send_guard_progress_and_timeouts);
     RUN_TEST(test_send_guard_progress_resets_timeouts);
     RUN_TEST(test_send_guard_error_zero_and_limits);
+    RUN_TEST(test_video_json);
+    RUN_TEST(test_vga_worst_lines);
+    RUN_TEST(test_vga_stats_json);
     return UNITY_END();
 }

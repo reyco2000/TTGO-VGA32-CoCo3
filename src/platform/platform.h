@@ -124,6 +124,9 @@ void menuRawKey(uint16_t id, uint16_t vk, bool bindable, const char* name, const
 bool menuWantsText();
 void menuTextKey(TextKey key, uint8_t ascii, bool first);
 bool menuActive();
+// A debugRunOnCore1 function, ctx a DebugState (menu_debug.h): the CPU registers, the GIME's
+// FF90-FF9F, the MMU and the palette, as the Debug screen's Status page shows them.
+void menuStateOnCore1(void* ctx);
 // Now and then while the menu is open (inputTask's loop calls it every pass): repaints the
 // Network screen's WiFi row (and Setup's Network summary) when the state has changed. Cheap when shut or too soon.
 // While the Debug screen's RAM dump runs, every pass writes one step of it (8K of memory) to the card.
@@ -464,8 +467,17 @@ void vgaPngPalette(uint8_t rgb[64][3]);
 uint8_t vgaRawToIndex(uint8_t raw);
 // Colours of the given monitor; the picture may tear for a frame. RGB at start.
 void vgaSetMonitor(emu::MonitorType monitor);
+// For /api/video, any core-0 task: the monitor of the last vgaSetMonitor, and a copy of the
+// 64 device pixels renderLine draws with (torn if a monitor change rewrites them meanwhile).
+emu::MonitorType vgaMonitor();
+void vgaLut(uint8_t out[64]);
 #ifdef VGA_STATS
-void vgaPrintStats();           // one line to Serial per second's worth of counters
+// sysTask, once a second: prints the counters to Serial and clears them, after storing them
+// as the last completed second.
+void vgaPrintStats();
+// That second, from another core-0 task (seqlock; never the interrupt's path). False if none
+// has completed yet, or the writer kept it busy for 8 ticks.
+bool vgaStatsSnapshot(DbgVgaStats* out);
 #endif
 
 // --- perf.cpp ---------------------------------------------------------------
