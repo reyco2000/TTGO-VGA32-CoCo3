@@ -478,6 +478,15 @@ void vgaPrintStats();
 // That second, from another core-0 task (seqlock; never the interrupt's path). False if none
 // has completed yet, or the writer kept it busy for 8 ticks.
 bool vgaStatsSnapshot(DbgVgaStats* out);
+// Task 56c, diagnostic. The experiment switch, from a core-0 task (POST /api/video?exp=N): 0
+// normal, 1 each line's bytes copied to internal RAM and rendered from there, 2 interrupt
+// levels 2-3 masked around the render, 3 the line's bytes touched and a solid line drawn.
+// False for N > 3, or for 1 when the internal heap has no room for its buffer (about 1.3 KB,
+// taken at the first 1 and kept).
+bool vgaSetExperiment(uint32_t exp);
+uint32_t vgaExperiment();
+// Core 1 writes it, 1 just before runFrame and 0 just after; the VGA callback reads it at entry.
+extern volatile uint32_t g_core1Busy;
 #endif
 
 // --- perf.cpp ---------------------------------------------------------------

@@ -304,7 +304,57 @@ Fields:
   entry to the line's end, as `[line, cycles]`, worst first), `firstDone`/`firstDoneLine`
   and `secondDone`/`secondDoneLine` (the worst even and odd line), and `lateLine` (-1 with no
   late one in that second), `lateEntryDescs`, `lateDescs`, `lateCycles`. Also `null` in the
-  first second after boot, before one has completed.
+  first second after boot, before one has completed. Then the diagnostic fields below (Task
+  56c).
+
+The diagnostic fields in `stats` (`VGA_STATS` only):
+
+- `exp`: the experiment switch (`POST /api/video`) when the second closed.
+- `lineCost`: the 10 lines with the largest render cost of their own, as `[line, fetch,
+  pixel]` in CPU cycles (240 MHz), worst first, both from the same sample. `fetch` is the
+  first touch of the bytes the line reads from video RAM (a byte in each 32-byte cache line),
+  or with `exp=1` their copy into internal RAM. `pixel` is `renderLine` after that (with
+  `exp=3`, a solid fill). The overlay, the halfword swap and the stats are not in either.
+  Each half saturates at 65535.
+- `core1BusyPct` and `core1BusyLines`: how often core 1 was inside `runFrame` when the
+  callback for a line was entered, over all lines and per 8-line band (30 bands, lines 0-7
+  first), in percent. -1 is a band with no line drawn in that second. Core 1 sets a flag just
+  before `runFrame` and clears it just after; the services, a hard reset's RAM clear and the
+  pacer's wait count as not busy.
+- `ints`: core 0's interrupts as Xtensa bit masks, hex. `enable` is INTENABLE, read by the
+  task that closes the second, and `aboveL1` the enabled ones above level 1, the only ones that
+  can preempt the callback (a level-1 interrupt). `entryAnd` and `entryOr` are the INTERRUPT
+  (pending) register at callback entry, ANDed and ORed over the second: the callback's own
+  bit is in `entryAnd`. `exitOr` is the pending register at callback exit, ORed. `newPending`
+  counts callbacks that ended with a bit pending that was not pending at their entry, that is
+  an interrupt the callback held back.
+
+### POST /api/video (VGA_STATS only, diagnostic)
+
+Sets the VGA callback's experiment switch, to separate where a slow line's time goes. It is
+off (0) at boot and stays as set until the next POST or reboot. The plain build has no such
+route (404).
+
+```
+curl -X POST "$H/api/video?exp=1"
+{"exp":1}
+```
+
+- `exp=0`: normal. The callback touches the line's bytes first (timed as `fetch`), then
+  renders from the cache (`pixel`).
+- `exp=1`: the line's bytes are copied into an internal-RAM buffer (`fetch`), and the line is
+  rendered from that buffer (`pixel`). `pixel` is then the render cost without PSRAM. The
+  first `exp=1` takes about 1.3 KB of internal heap, kept until reboot; 500 if it is not there.
+- `exp=2`: as 0, with interrupt levels 2 and 3 also masked on core 0 from callback entry to the
+  second line's end (the callback runs at level 1, so level-1 interrupts are already held off).
+  Level 4 and up (the interrupt watchdog) still run. It holds those levels off for at most one
+  callback, about 125 us.
+- `exp=3`: the line's bytes are touched (`fetch`), then the line is filled with its border
+  colour (`pixel`). The picture shows solid bands. `fetch` is then the fetch cost alone.
+- Anything else is 400.
+
+The picture is normal with 0, 1 and 2. A `stats` read covers the second that closed last, so
+wait two seconds after a switch before reading.
 
 Reading it does not pause the CoCo and does not clear the serial counters.
 

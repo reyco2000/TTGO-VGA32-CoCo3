@@ -1112,6 +1112,25 @@ esp_err_t hGetVideo(httpd_req_t* req)
     return sendOut(req, j);
 }
 
+#ifdef VGA_STATS
+// Task 56c, diagnostic: exp=N sets the VGA callback's experiment switch (vgaSetExperiment).
+esp_err_t hPostVideo(httpd_req_t* req)
+{
+    DbgArgs a;
+    if (!readArgs(req, &a)) return ESP_OK;
+    uint32_t exp = 0;
+    const DbgArg r = a.u32("exp", &exp);
+    if (r == DbgArg::Absent) return sendErr(req, HTTPD_400, "missing exp (0-3)");
+    if (r == DbgArg::Bad || exp > 3) return sendErr(req, HTTPD_400, "bad exp (0-3)");
+    if (!vgaSetExperiment(exp)) return sendErr(req, HTTPD_500, "no internal RAM for exp=1");
+    Serial.printf("debug: VGA experiment %u\n", unsigned(exp));
+    char b[32];
+    DbgJson j(b, sizeof b);
+    j.open('{').key("exp").u(vgaExperiment()).close('}');
+    return sendOut(req, j);
+}
+#endif
+
 // Unknown routes and wrong methods: TTGO's WebServer answers both with 404.
 esp_err_t hNotFound(httpd_req_t* req, httpd_err_code_t)
 {
@@ -1167,6 +1186,9 @@ const Route kRoutes[] = {
     {"/api/bus", HTTP_POST, hPostBus},
     {"/api/becker", HTTP_GET, hGetBecker},
     {"/api/video", HTTP_GET, hGetVideo},
+#ifdef VGA_STATS
+    {"/api/video", HTTP_POST, hPostVideo},
+#endif
 };
 static_assert(sizeof kRoutes / sizeof kRoutes[0] <= kMaxUriHandlers, "kMaxUriHandlers");
 

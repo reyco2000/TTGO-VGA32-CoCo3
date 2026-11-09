@@ -25,7 +25,9 @@
 #include "platform/menu_canvas.h"
 #include "platform/platform.h"
 #ifdef VGA_STATS
+#include <new>
 #include "soc/i2s_struct.h"
+#include "xtensa/config/core-isa.h"
 #endif
 
 using namespace emu;
@@ -112,6 +114,25 @@ static_assert(kEntryBins == kDbgVgaEntryBins, "/api/video's entryHist");
 // odd while being written. DRAM, never read by the interrupt.
 DbgVgaStats s_snap;
 std::atomic<uint32_t> s_snapSeq{0};
+
+// Task 56c, all internal RAM. Each line's worst render cost of the second, fetch << 16 | pixel
+// (renderTimed); how often it was drawn and how often core 1 was inside runFrame at the entry
+// of its callback (g_core1Busy). Drawn about 60 times a second, so a byte each.
+volatile uint32_t s_lineCost[kVisibleLines];
+volatile uint8_t s_lineSeen[kVisibleLines], s_lineBusy[kVisibleLines];
+volatile uint32_t s_touchSink;          // keeps the touch's loads
+// Core 0's pending interrupts (Xtensa INTERRUPT) at callback entry, ANDed and ORed, at exit
+// ORed, and the callbacks that left with one pending it did not find on entry.
+volatile uint32_t s_intEntryAnd = ~0u, s_intEntryOr, s_intExitOr, s_intNewPending;
+// The experiment switch (vgaSetExperiment); 0 is normal. exp=1's internal copy of the line and
+// a Memory whose block 0 is that copy, taken from the internal heap at the first exp=1 and
+// kept: the interrupt may be reading it at any time once set.
+volatile uint8_t s_exp;
+struct ExpRam {
+    Memory mem;
+    alignas(4) uint8_t line[RenderScratch::kLineWindow + 3];
+};
+ExpRam* volatile s_expRam;
 #endif
 
 std::atomic<uint8_t> s_monitor{uint8_t(MonitorType::RGB)};    // the last vgaSetMonitor, for /api/video
@@ -165,6 +186,74 @@ IRAM_ATTR void noteLine(int line, uint32_t cycles)
 {
     if (line < kVisibleLines && cycles > s_lineDone[line]) s_lineDone[line] = cycles;
 }
+
+// Task 56c: the n (> 0) bytes renderLine will read from ls.addr, as lineBytes finds them: one
+// block, or the end of one and the start of the next. touch reads a byte in each 32-byte cache
+// line and the last one, so renderLine then finds them all in the cache; copy takes them all.
+IRAM_ATTR uint32_t lineFetch(const LineState& ls, uint32_t n, uint8_t* copy)
+{
+    const Memory& mem = g_machine.mem;
+    const uint32_t bank = uint32_t(ls.bank) << 6;
+    const uint32_t inBlock = ls.addr & 0x1FFF;
+    const uint32_t head = inBlock + n <= 0x2000 ? n : 0x2000 - inBlock;
+    const uint8_t* a = mem.blockPtr((ls.addr >> 13) | bank) + inBlock;
+    const uint8_t* b = mem.blockPtr(((ls.addr >> 13) + 1) | bank);
+    if (copy) {
+        memcpy(copy, a, head);
+        if (n > head) memcpy(copy + head, b, n - head);
+        return 0;
+    }
+    uint32_t sum = a[head - 1];
+    for (uint32_t i = 0; i < head; i += 32) sum += a[i];
+    if (n > head) {
+        sum += b[n - head - 1];
+        for (uint32_t i = 0; i < n - head; i += 32) sum += b[i];
+    }
+    return sum;
+}
+
+// renderLine split in two timed parts, the line fetch and the pixel work, by the experiment
+// switch: 0 the touch, then renderLine from the cache; 1 the copy into internal RAM, then
+// renderLine from there (s_expRam); 3 the touch, then a solid line in the border colour.
+// The worst sample of each line by fetch + pixel goes into s_lineCost.
+IRAM_ATTR void renderTimed(const LineState& ls, int line)
+{
+    const uint32_t exp = s_exp;
+    ExpRam* const x = s_expRam;
+    const uint32_t n = dbgLineFetchBytes(ls);
+    const uint32_t t0 = ESP.getCycleCount();
+    if (exp == 1 && x) {
+        if (n) lineFetch(ls, n, x->line);
+    } else if (n) {
+        s_touchSink = lineFetch(ls, n, nullptr);
+    }
+    const uint32_t t1 = ESP.getCycleCount();
+    if (exp == 1 && x) {
+        LineState own = ls;
+        own.addr = 0;               // x->mem's block 0 is x->line
+        own.bank = 0;
+        renderLine(own, x->mem, s_out640, s_lut64, s_scratch);
+    } else if (exp == 3) {
+        const uint32_t w = s_lut64[ls.ff9a & 0x3F] * 0x01010101u;
+        uint32_t* p = reinterpret_cast<uint32_t*>(s_out640);
+        for (int i = 0; i < kWidth / 4; i++) p[i] = w;
+    } else {
+        renderLine(ls, g_machine.mem, s_out640, s_lut64, s_scratch);
+    }
+    const uint32_t t2 = ESP.getCycleCount();
+    if (line < kVisibleLines) {
+        const uint32_t c = dbgVgaPackCost(t1 - t0, t2 - t1);
+        if (dbgVgaCostSum(c) > dbgVgaCostSum(s_lineCost[line])) s_lineCost[line] = c;
+    }
+}
+
+// Xtensa INTERRUPT: the pending interrupts of this core.
+IRAM_ATTR inline uint32_t pendingInts()
+{
+    uint32_t v;
+    __asm__ volatile("rsr.interrupt %0" : "=a"(v));
+    return v;
+}
 #endif
 
 // One CoCo line to the buffer its two VGA lines share.
@@ -189,9 +278,17 @@ IRAM_ATTR void drawLine(const LineState* frame, int line, uint8_t* dest)
     ls.rowInChar = own.rowInChar;
     ls.border = own.border;
     ls.blink = own.blink;
+#ifdef VGA_STATS
+    renderTimed(ls, line);
+#else
     renderLine(ls, g_machine.mem, s_out640, s_lut64, s_scratch);
+#endif
+#else
+#ifdef VGA_STATS
+    renderTimed(frame[line], line);
 #else
     renderLine(frame[line], g_machine.mem, s_out640, s_lut64, s_scratch);
+#endif
 #endif
 
     if (cells) drawOverlay(cells, line, s_out640);
@@ -237,6 +334,13 @@ IRAM_ATTR void drawScanline(void*, uint8_t* dest, int scanLine)
         const int i = bin < kEntryBins ? int(bin) : kEntryBins - 1;
         s_entryHist[i] = s_entryHist[i] + 1;
     }
+    const uint32_t entryPending = pendingInts();
+    s_intEntryAnd = s_intEntryAnd & entryPending;
+    s_intEntryOr = s_intEntryOr | entryPending;
+    const uint32_t busy = g_core1Busy;
+    // exp=2: levels 2-3 masked too (the callback runs at level 1), up to the second line's end.
+    const bool masked = s_exp == 2;
+    const uint32_t savedLevel = masked ? portSET_INTERRUPT_MASK_FROM_ISR() : 0;
 #endif
 
     // Per callback: core 1 rewrites the back buffer right after publishing, so a
@@ -256,6 +360,14 @@ IRAM_ATTR void drawScanline(void*, uint8_t* dest, int scanLine)
 #ifdef VGA_STATS
     countLate(scanLine, eofDesc, kDescsToSecondLine, entryDesc, t0);
     noteLine(line + 1, ESP.getCycleCount() - t0);
+    if (masked) portCLEAR_INTERRUPT_MASK_FROM_ISR(savedLevel);
+    for (int l = line; l < line + 2 && l < kVisibleLines; l++) {
+        s_lineSeen[l] = uint8_t(s_lineSeen[l] + 1);
+        if (busy) s_lineBusy[l] = uint8_t(s_lineBusy[l] + 1);
+    }
+    const uint32_t exitPending = pendingInts();
+    s_intExitOr = s_intExitOr | exitPending;
+    if (exitPending & ~entryPending) s_intNewPending = s_intNewPending + 1;
 #endif
 #ifdef VGA_STATS
     const uint32_t dt = ESP.getCycleCount() - t0;
@@ -408,6 +520,24 @@ bool vgaRenderFrame(uint8_t* out)
 }
 
 #ifdef VGA_STATS
+volatile uint32_t g_core1Busy;
+
+bool vgaSetExperiment(uint32_t exp)
+{
+    if (exp > 3) return false;
+    if (exp == 1 && !s_expRam) {
+        void* p = heap_caps_malloc(sizeof(ExpRam), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (!p) return false;
+        ExpRam* const x = new (p) ExpRam();
+        x->mem.attachBlock(0, x->line);
+        s_expRam = x;           // set once, before s_exp says 1
+    }
+    s_exp = uint8_t(exp);
+    return true;
+}
+
+uint32_t vgaExperiment() { return s_exp; }
+
 void vgaPrintStats()
 {
     portDISABLE_INTERRUPTS();
@@ -420,7 +550,16 @@ void vgaPrintStats()
     s_stats.late = 0;
     s_stats.overrun = 0;
     s_stats.cacheOff = 0;
+    const uint32_t entryAnd = calls ? s_intEntryAnd : 0, entryOr = s_intEntryOr, exitOr = s_intExitOr;
+    const uint32_t newPending = s_intNewPending;
+    s_intEntryAnd = ~0u;
+    s_intEntryOr = 0;
+    s_intExitOr = 0;
+    s_intNewPending = 0;
     portENABLE_INTERRUPTS();
+    // sysTask is on core 0: this is core 0's INTENABLE.
+    uint32_t intEnable;
+    __asm__ volatile("rsr.intenable %0" : "=a"(intEnable));
     const uint32_t avg = calls ? sum / calls : 0;
     const uint32_t core0Pct = unsigned(uint64_t(sum) * 100 / getCpuFrequencyMhz() / 1000000);
 
@@ -462,6 +601,21 @@ void vgaPrintStats()
     n.lateEntryDescs = late ? s_stats.lateEntryDescs : 0;
     n.lateDescs = late ? s_stats.lateDescs : 0;
     n.lateCycles = late ? s_stats.lateCycles : 0;
+    n.exp = s_exp;
+    dbgVgaWorstCosts(const_cast<const uint32_t*>(s_lineCost), kVisibleLines, n);
+    n.busyPct = dbgVgaBusyBands(const_cast<const uint8_t*>(s_lineBusy), const_cast<const uint8_t*>(s_lineSeen),
+                                kVisibleLines, n.busyBand);
+    for (int i = 0; i < kVisibleLines; i++) {
+        s_lineCost[i] = 0;
+        s_lineSeen[i] = 0;
+        s_lineBusy[i] = 0;
+    }
+    n.intEnable = intEnable;
+    n.intAboveL1 = intEnable & ~uint32_t(XCHAL_INTLEVEL1_MASK);
+    n.intEntryAnd = entryAnd;
+    n.intEntryOr = entryOr;
+    n.intExitOr = exitOr;
+    n.intNewPending = newPending;
     n.seq = (seq + 2) / 2;
     s_snapSeq.store(seq + 2, std::memory_order_release);
 
@@ -482,6 +636,13 @@ void vgaPrintStats()
     Serial.println();
     if (late) Serial.printf("vga late line=%d entryDescs=%u descs=%u cycles=%u\n", int(n.lateLine),
                             unsigned(n.lateEntryDescs), unsigned(n.lateDescs), unsigned(n.lateCycles));
+    // Task 56c: the switch, core 1's busy share, the interrupts, the 3 worst lines' fetch/pixel.
+    Serial.printf("vga exp=%u core1Busy=%u%% ints en=%08X aboveL1=%08X entryOr=%08X exitOr=%08X new=%u cost",
+                  unsigned(n.exp), unsigned(n.busyPct), unsigned(intEnable), unsigned(n.intAboveL1),
+                  unsigned(entryOr), unsigned(exitOr), unsigned(newPending));
+    for (int r = 0; r < n.costLines && r < 3; r++)
+        Serial.printf(" %d:%u/%u", int(n.costLine[r]), unsigned(n.costFetch[r]), unsigned(n.costPixel[r]));
+    Serial.println();
 }
 
 // The HTTP task. A reader preempted by the writer, or reading while it writes, tries again.
