@@ -523,8 +523,18 @@ it slower. Task 56d gives every (bpp, xscale) pair a mode can produce a loop wit
 per pixel: a per-line table of whole output words (16 entries at most, only those the mode
 uses), one or more aligned word stores per input byte. The output is byte-identical to
 the old loop (host tests against a copy of it). On the host, a gshell line went from
-about 237 to 52 ns. Board, gshell RGB, after 56d: worst-line pixel work, overruns/s and
-`maxCallback` *to be filled by the controller*.
+about 237 to 52 ns. Board, gshell RGB, VGA_STATS 236b07f, Network On (2026-11-09):
+
+| | before (6c60593) | after 56d |
+|---|---|---|
+| overruns/s | ~610-650 | 0 |
+| `maxCallback` | 29.5-31.6k | 12.8-14.0k |
+| `avgCycles` | ~11k | ~5.1k |
+| `core0Pct` | 67-70 | 28-32 |
+| worst-line pixel work | 11.5-13.4k | 2.6-3.8k |
+
+The owner saw no flicker in gshell after 56d. The 28000-cycle limit is no longer reached in
+gshell.
 
 ## WiFi (Task 43a)
 
