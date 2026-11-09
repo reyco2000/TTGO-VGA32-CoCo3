@@ -228,24 +228,43 @@ EMU_HOT void renderGimeText(const LineState& ls, const Memory& mem, uint8_t* out
     }
 }
 
-// MAME emit_graphics(), from the 256-byte window that record_scanline_res() reads.
-EMU_INLINE void emitGraphics(const LineState& ls, const Memory& mem, uint8_t* out, uint32_t offset,
-                             int bytes, int bpp, int xscale, const uint8_t* colors, RenderScratch& sc)
+// Bits bits of each byte, highest first, pick a whole word of t, stored Reps times. No
+// branch but the one per byte.
+template <int Bits, int Reps>
+EMU_INLINE void emitWords(Word* p, const uint8_t* line, uint32_t offset, int bytes, const uint32_t* t)
 {
-    const int perByte = 8 / bpp;
-    const uint8_t mask = uint8_t((1 << bpp) - 1);
+    constexpr int kChunks = 8 / Bits;
+    constexpr uint32_t kMask = (1u << Bits) - 1;
+    for (int i = 0; i < bytes; i++, p += kChunks * Reps) {
+        const uint32_t data = line[(offset + i) & 0xFF];
+#pragma GCC unroll 8
+        for (int j = 0; j < kChunks; j++) {
+            const uint32_t v = t[(data >> (8 - Bits * (j + 1))) & kMask];
+#pragma GCC unroll 4
+            for (int k = 0; k < Reps; k++) p[j * Reps + k] = v;
+        }
+    }
+}
+
+// MAME emit_graphics(), from the 256-byte window that record_scanline_res() reads.
+// The (bpp, xscale) pairs there are, from renderGimeGraphics and renderVdgGraphics:
+//   bpp 1: x1 x2 x4        bpp 2: x1 x2 x4 x8        bpp 4: x2 x4 x8 x16
+// Each has a loop with no branch per pixel. Not inlined: two callers, one copy in IRAM.
+EMU_HOT __attribute__((noinline)) void emitGraphics(const LineState& ls, const Memory& mem, uint8_t* out,
+                                                    uint32_t offset, int bytes, int bpp, int xscale,
+                                                    const uint8_t* colors, RenderScratch& sc)
+{
     Word* p = reinterpret_cast<Word*>(out);
 
-    // One pixel as it goes into a word, or as a whole word or more.
+    // One pixel as it goes into a word, or as a whole word.
     const uint32_t scale = xscale == 1 ? 0x01u : xscale == 2 ? 0x0101u : 0x01010101u;
-    const int step = xscale >= 4 ? 32 : xscale * 8;
-    const int wordsPerPixel = xscale >= 4 ? xscale / 4 : 1;
     uint32_t rep[16];
     for (int i = 0; i < (1 << bpp); i++) rep[i] = colors[i] * scale;
 
     const uint8_t* line = lineBytes(mem, ls, offset ? kLineWindow : uint32_t(bytes), sc);
 
-    // The two that take 160 bytes a line, where the time goes: a byte is a word.
+    // A byte is a word (160 bytes a line): from rep directly, as a 256-entry table
+    // would cost more to build than the line.
     if (bpp == 4 && xscale == 2) {
         for (int i = 0; i < bytes; i++) {
             const uint8_t data = line[(offset + i) & 0xFF];
@@ -261,25 +280,33 @@ EMU_INLINE void emitGraphics(const LineState& ls, const Memory& mem, uint8_t* ou
         return;
     }
 
-    uint32_t acc = 0;
-    int shift = 0;
-    for (int i = 0; i < bytes; i++) {
-        uint8_t data = line[(offset + i) & 0xFF];
-        for (int j = 0; j < perByte; j++) {
-            data = uint8_t((data << bpp) | (data >> (8 - bpp)));    // next pixel to the low bits
-            const uint32_t v = rep[data & mask];
-            if (step == 32) {
-                for (int k = 0; k < wordsPerPixel; k++) *p++ = v;
-            } else {
-                acc |= v << shift;
-                shift += step;
-                if (shift == 32) {
-                    *p++ = acc;
-                    acc = 0;
-                    shift = 0;
-                }
-            }
+    // The rest: a table of whole words, one per 1, 2 or 4 bits of a byte. Below x4 a
+    // pixel is less than a word, so two entries go side by side until one fills a word:
+    // bpp 1 x1 twice (2 -> 4 -> 16 entries), bpp 1 x2 and bpp 2 x2 (gshell) once (to 4 and
+    // 16). Only the entries the mode uses are built. From x8 a pixel is 2 or 4 words.
+    uint32_t pair[16];
+    const uint32_t* t = rep;
+    int bits = bpp;
+    for (int width = xscale * 8; width < 32; width *= 2) {
+        uint32_t* const u = t == rep ? pair : rep;
+        const uint32_t n = 1u << bits;
+        for (uint32_t hi = 0; hi < n; hi++) {
+            const uint32_t left = t[hi];
+            for (uint32_t lo = 0; lo < n; lo++) u[hi << bits | lo] = left | t[lo] << width;
         }
+        t = u;
+        bits *= 2;
+    }
+    const int reps = xscale >= 8 ? xscale / 4 : 1;
+    if (bits == 4) {
+        if (reps == 1) emitWords<4, 1>(p, line, offset, bytes, t);
+        else if (reps == 2) emitWords<4, 2>(p, line, offset, bytes, t);
+        else emitWords<4, 4>(p, line, offset, bytes, t);
+    } else if (bits == 2) {
+        if (reps == 1) emitWords<2, 1>(p, line, offset, bytes, t);
+        else emitWords<2, 2>(p, line, offset, bytes, t);
+    } else {
+        emitWords<1, 1>(p, line, offset, bytes, t);
     }
 }
 

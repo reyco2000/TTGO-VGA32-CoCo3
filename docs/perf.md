@@ -503,6 +503,29 @@ Serial says which at boot: `memory layout: network off, internal free=... larges
 free=... psram free=...`. A change from the menu is saved at once and applies at the next
 boot; a hard reset keeps the layout. WiFi: next section.
 
+### The real cause: a slow pixel loop (Tasks 56c, 56d)
+
+gshell's screen is FF99 = 0x35: 80 bytes a line, 2 bits per pixel, each pixel doubled
+(320x200x4), not one of the 160-byte modes assumed above. `emitGraphics` had fast paths
+only for bpp 4 x2 and bpp 2 x1; bpp 2 x2 went through the generic loop, which shifts,
+accumulates and branches per pixel. Task 56c's VGA_STATS split of the worst lines (gshell,
+RGB, `t56/exp-56c.jsonl`), in cycles of [fetch, pixel work]:
+
+| 56c experiment | Fetch | Pixel work | Overruns/s |
+|---|---|---|---|
+| none | 0.6-2k | 11.5-13.4k | ~630 |
+| line copied to internal RAM first | ~0.95k | ~12.2k | ~600 |
+| interrupt levels 2-3 masked around the render | ~1k | ~12.5k | ~650 |
+| fetch only, then a border fill | 1.4-2.3k | 359 | 0 |
+
+So PSRAM and interrupts were not it: the pixel loop was. Core 1's frame burst only made
+it slower. Task 56d gives every (bpp, xscale) pair a mode can produce a loop with no branch
+per pixel: a per-line table of whole output words (16 entries at most, only those the mode
+uses), one or more aligned word stores per input byte. The output is byte-identical to
+the old loop (host tests against a copy of it). On the host, a gshell line went from
+about 237 to 52 ns. Board, gshell RGB, after 56d: worst-line pixel work, overruns/s and
+`maxCallback` *to be filled by the controller*.
+
 ## WiFi (Task 43a)
 
 With Network On and an `ssid=` in `network.cfg`, `wifi_sta.cpp` starts the station in sysTask
