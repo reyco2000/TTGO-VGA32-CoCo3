@@ -12,6 +12,7 @@
 #include <cstring>
 #include "emu/cpu6809.h"
 #include "emu/trace_ring.h"
+#include "emu/video_state.h"
 #include "platform/net_config.h"
 
 // "123" or "0x7B" (any case of x), the whole string, no sign, no overflow.
@@ -793,4 +794,207 @@ inline bool dbgHidToKey(uint8_t hid, DbgKey* out)
     out->vk = vk;
     out->shift = false;
     return true;
+}
+
+// --- /api/video (Task 56a) ----------------------------------------------------------------
+
+// What /api/video says of the GIME and the colours: the register shadow and the palette (read
+// on core 1), the legacy latch, the monitor and artifact settings, and the 64 device pixels
+// renderLine draws with (vga_out.cpp's s_lut64).
+struct DbgVideoState {
+    uint8_t gime[16] = {};      // $FF90-$FF9F, as written (the GIME's registers are write-only)
+    uint8_t palette[16] = {};   // $FFB0-$FFBF, 6 bits each
+    bool legacy = false;        // FF90 bit 7 as latched for the frame (Gime::legacyLatched)
+    bool composite = false;     // the monitor: RGB or Composite
+    uint8_t artifact = 0;       // 0 off, 1 phase A, 2 phase B (setArtifactMode)
+    uint8_t lut[64] = {};       // each 6-bit GIME colour's device pixel
+};
+
+// The front-buffer lines /api/video shows: the top, the first and last text rows of a
+// 24-row screen and around them, the middle, the bottom.
+constexpr int kDbgVideoLines[] = {0, 22, 23, 120, 222, 223, 239};
+
+// One LineState: its fields, and borderPixel, the device pixel its border is drawn with.
+inline void dbgLineJson(const emu::LineState& ls, int line, const uint8_t* lut, DbgJson& j)
+{
+    j.open('{').key("line").i(line).key("addr").u(ls.addr).key("ff98").u(ls.ff98).key("ff99").u(ls.ff99);
+    j.key("ff9a").u(ls.ff9a).key("ff9f").u(ls.ff9f).key("border").b(ls.border).key("cocoCompat").b(ls.cocoCompat);
+    j.key("vdgMode").u(ls.vdgMode).key("bank").u(ls.bank).key("borderPixel").u(lut[ls.ff9a & 0x3F]);
+    j.close('}');
+}
+
+// The keys gime, palette, legacy, monitor, artifact, lut and lines into an open object.
+// frame is a front buffer of kVisibleLines lines.
+inline void dbgVideoJson(const DbgVideoState& v, const emu::LineState* frame, DbgJson& j)
+{
+    char hex[2 * sizeof v.lut + 1];
+    dbgHexEncode(v.gime, sizeof v.gime, hex, sizeof hex);
+    j.key("gime").s(hex).key("palette").open('[');
+    for (uint8_t c : v.palette) j.u(c);
+    j.close(']').key("legacy").b(v.legacy).key("monitor").s(v.composite ? "Composite" : "RGB");
+    j.key("artifact").u(v.artifact);
+    dbgHexEncode(v.lut, sizeof v.lut, hex, sizeof hex);
+    j.key("lut").s(hex).key("lines").open('[');
+    for (int line : kDbgVideoLines) dbgLineJson(frame[line], line, v.lut, j);
+    j.close(']');
+}
+
+// VGA_STATS builds: one completed second of vga_out.cpp's counters, the serial lines'
+// figures, taken by vgaPrintStats as it clears them. seq counts the seconds (0: none yet), ms
+// is millis() then.
+constexpr int kDbgVgaEntryBins = 16;
+constexpr int kDbgVgaWorstLines = 10;
+constexpr int kDbgVgaBandLines = 8;
+constexpr int kDbgVgaBands = emu::kVisibleLines / kDbgVgaBandLines;
+constexpr uint8_t kDbgVgaBandNone = 0xFF;
+struct DbgVgaStats {
+    uint32_t seq, ms;
+    int32_t core;
+    uint32_t calls, avgCycles, maxCallback, late, overrun, cacheOff, core0Pct;
+    uint32_t entryHist[kDbgVgaEntryBins];
+    uint32_t done[emu::kVisibleLines];      // worst cycles from callback entry to each line's end
+    uint32_t firstDone, secondDone;         // the worst of the even (first) and odd (second) lines
+    int32_t firstLine, secondLine;
+    int32_t lateLine;                       // the last late one, of this second; -1 if none
+    uint32_t lateEntryDescs, lateDescs, lateCycles;
+    // Task 56c. The experiment switch (POST /api/video?exp=N) at the end of the second.
+    uint32_t exp;
+    // The worst lines by their own render cost, fetch (the first touch of the line's bytes, or
+    // their copy with exp=1) plus pixel work (renderLine, or the solid fill with exp=3), both
+    // from the same sample: costLines of them, worst first.
+    int32_t costLines;
+    int32_t costLine[kDbgVgaWorstLines];
+    uint32_t costFetch[kDbgVgaWorstLines], costPixel[kDbgVgaWorstLines];
+    // Core 1 inside runFrame at callback entry: per 8-line band, the percent of the band's
+    // drawn lines (kDbgVgaBandNone: none drawn), and over all lines.
+    uint8_t busyBand[kDbgVgaBands];
+    uint32_t busyPct;
+    // Core 0's interrupts as Xtensa INTENABLE and INTERRUPT bit masks: enabled (read by sysTask)
+    // and those of them above level 1, which alone can preempt the level-1 callback; pending at
+    // entry in every callback (AND: the callback's own) and in any (OR), pending at exit (OR),
+    // and the callbacks that ended with one pending that was not pending at their entry.
+    uint32_t intEnable, intAboveL1, intEntryAnd, intEntryOr, intExitOr, intNewPending;
+};
+
+// The k (<= kDbgVgaWorstLines) of n lines with the largest key(i), largest first, the lower
+// line first on a tie; lines whose key is 0 (not drawn) left out. Returns how many.
+template <class Key>
+inline int dbgWorstBy(int n, int k, int* lines, Key key)
+{
+    int m = 0;
+    for (int i = 0; i < n; i++) {
+        const uint32_t v = key(i);
+        if (!v) continue;
+        int at = m < k ? m++ : k;
+        if (at == k) {
+            if (v <= key(lines[k - 1])) continue;
+            at = k - 1;
+        }
+        while (at > 0 && key(lines[at - 1]) < v) {
+            lines[at] = lines[at - 1];
+            at--;
+        }
+        lines[at] = i;
+    }
+    return m;
+}
+
+// The k lines with the largest done[].
+inline int dbgVgaWorstLines(const uint32_t* done, int n, int k, int* lines)
+{
+    return dbgWorstBy(n, k, lines, [done](int i) { return done[i]; });
+}
+
+// A line's cost as the callback keeps it: fetch cycles in the high half, pixel cycles in the
+// low half, each saturated at 0xFFFF. In the interrupt: always inlined.
+__attribute__((always_inline)) inline uint32_t dbgVgaPackCost(uint32_t fetch, uint32_t pixel)
+{
+    return (fetch > 0xFFFF ? 0xFFFFu : fetch) << 16 | (pixel > 0xFFFF ? 0xFFFFu : pixel);
+}
+__attribute__((always_inline)) inline uint32_t dbgVgaCostSum(uint32_t packed) { return (packed >> 16) + (packed & 0xFFFF); }
+
+// The worst lines of n packed costs (by fetch + pixel) into s's cost fields.
+inline void dbgVgaWorstCosts(const uint32_t* packed, int n, DbgVgaStats& s)
+{
+    int lines[kDbgVgaWorstLines];
+    s.costLines = dbgWorstBy(n, kDbgVgaWorstLines, lines, [packed](int i) { return dbgVgaCostSum(packed[i]); });
+    for (int r = 0; r < s.costLines; r++) {
+        s.costLine[r] = lines[r];
+        s.costFetch[r] = packed[lines[r]] >> 16;
+        s.costPixel[r] = packed[lines[r]] & 0xFFFF;
+    }
+}
+
+// Per kDbgVgaBandLines-line band, busy*100/seen over the band's lines (kDbgVgaBandNone when
+// none was drawn), into band[n / kDbgVgaBandLines]; returns the percent over all n lines.
+inline uint32_t dbgVgaBusyBands(const uint8_t* busy, const uint8_t* seen, int n, uint8_t* band)
+{
+    uint32_t allBusy = 0, allSeen = 0;
+    for (int b = 0; b < n / kDbgVgaBandLines; b++) {
+        uint32_t bb = 0, ss = 0;
+        for (int i = b * kDbgVgaBandLines; i < (b + 1) * kDbgVgaBandLines; i++) {
+            bb += busy[i];
+            ss += seen[i];
+        }
+        band[b] = ss ? uint8_t(bb * 100 / ss) : kDbgVgaBandNone;
+        allBusy += bb;
+        allSeen += ss;
+    }
+    return allSeen ? allBusy * 100 / allSeen : 0;
+}
+
+// The bytes renderLine reads from video RAM for a line, from ls.addr with the bank ORed in:
+// what the callback touches (exp 0 and 3) or copies (exp 1) first. As render.cpp's lineBytes
+// callers: 0 for a border line, the 257-byte window with a horizontal offset (GIME modes),
+// else what the mode shows. In the interrupt: always inlined.
+__attribute__((always_inline)) inline uint32_t dbgLineFetchBytes(const emu::LineState& ls)
+{
+    if (ls.border) return 0;
+    if (ls.cocoCompat) {
+        if (!(ls.vdgMode & 0x80)) return 32;        // VDG text
+        const uint8_t gm = (ls.vdgMode >> 4) & 7;
+        const bool sized = gm == 0 || ((gm & 1) && gm != 7);
+        return (sized && (ls.vdgMode & 1)) ? 16 : 32;
+    }
+    if (ls.ff9f & 0x7F) return 257;                 // RenderScratch::kLineWindow
+    const bool wide = ls.ff99 & 0x04;
+    if (ls.ff98 & 0x80) return uint32_t(wide ? 20 : 16) << ((ls.ff99 >> 3) & 3);
+    const bool hires = ls.ff99 & 0x10;
+    const uint32_t cols = hires ? (wide ? 80 : 64) : (wide ? 40 : 32);
+    return (ls.ff99 & 0x01) ? cols * 2 : cols;
+}
+
+// The stats object; ageMs is nowMs - s.ms.
+inline void dbgVgaStatsJson(const DbgVgaStats& s, uint32_t nowMs, DbgJson& j)
+{
+    j.open('{').key("seq").u(s.seq).key("ms").u(s.ms).key("ageMs").u(nowMs - s.ms).key("core").i(s.core);
+    j.key("calls").u(s.calls).key("avgCycles").u(s.avgCycles).key("maxCallback").u(s.maxCallback);
+    j.key("late").u(s.late).key("overrun").u(s.overrun).key("cacheOff").u(s.cacheOff).key("core0Pct").u(s.core0Pct);
+    j.key("entryHist").open('[');
+    for (uint32_t n : s.entryHist) j.u(n);
+    j.close(']').key("worstLines").open('[');
+    int lines[kDbgVgaWorstLines];
+    const int m = dbgVgaWorstLines(s.done, emu::kVisibleLines, kDbgVgaWorstLines, lines);
+    for (int i = 0; i < m; i++) j.open('[').i(lines[i]).u(s.done[lines[i]]).close(']');
+    j.close(']');
+    j.key("firstDone").u(s.firstDone).key("firstDoneLine").i(s.firstLine);
+    j.key("secondDone").u(s.secondDone).key("secondDoneLine").i(s.secondLine);
+    j.key("lateLine").i(s.lateLine).key("lateEntryDescs").u(s.lateEntryDescs).key("lateDescs").u(s.lateDescs);
+    j.key("lateCycles").u(s.lateCycles);
+    j.key("exp").u(s.exp).key("lineCost").open('[');
+    for (int r = 0; r < s.costLines; r++) j.open('[').i(s.costLine[r]).u(s.costFetch[r]).u(s.costPixel[r]).close(']');
+    j.close(']').key("core1BusyPct").u(s.busyPct).key("core1BusyLines").open('[');
+    for (uint8_t b : s.busyBand) j.i(b == kDbgVgaBandNone ? -1 : int32_t(b));
+    j.close(']').key("ints").open('{');
+    const struct {
+        const char* k;
+        uint32_t v;
+    } masks[] = {{"enable", s.intEnable}, {"aboveL1", s.intAboveL1}, {"entryAnd", s.intEntryAnd},
+                 {"entryOr", s.intEntryOr}, {"exitOr", s.intExitOr}};
+    for (const auto& m : masks) {
+        char hex[11];
+        snprintf(hex, sizeof hex, "0x%08X", unsigned(m.v));
+        j.key(m.k).s(hex);
+    }
+    j.key("newPending").u(s.intNewPending).close('}').close('}');
 }

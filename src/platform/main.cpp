@@ -411,8 +411,12 @@ void emuTask(void*)
 
 #ifdef VGA_STATS
         perfNoteFill(g_machine.audio.size());
+        g_core1Busy = 1;            // Task 56c: the frame run, for the VGA callback
 #endif
         g_machine.runFrame();
+#ifdef VGA_STATS
+        g_core1Busy = 0;            // the rest is the services, the clear or the wait
+#endif
         s_cpuCycles += g_machine.cpuCyclesLastFrame;
 #ifdef VGA_STATS
         perfNoteFill(g_machine.audio.size());

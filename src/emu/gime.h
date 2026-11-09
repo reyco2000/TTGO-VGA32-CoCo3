@@ -65,10 +65,12 @@ public:
     // (coco_state::floating_bus_read), so the machine supplies it.
     void setFloatingBus(uint8_t v) { floating_ = v; }
 
+    // FF90 bit 7 as latched for this frame: the video trace and /api/video (on core 1).
+    bool legacyLatched() const { return legacy_; }
+
 #ifdef GIME_TRACE
     // For the video trace (emu/video_trace.h) only.
     uint16_t samBits() const { return sam_; }
-    bool legacyLatched() const { return legacy_; }
     uint32_t traceVideoBase() const { return videoBase(); }
 #endif
 

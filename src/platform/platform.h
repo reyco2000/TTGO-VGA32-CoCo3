@@ -124,6 +124,9 @@ void menuRawKey(uint16_t id, uint16_t vk, bool bindable, const char* name, const
 bool menuWantsText();
 void menuTextKey(TextKey key, uint8_t ascii, bool first);
 bool menuActive();
+// A debugRunOnCore1 function, ctx a DebugState (menu_debug.h): the CPU registers, the GIME's
+// FF90-FF9F, the MMU and the palette, as the Debug screen's Status page shows them.
+void menuStateOnCore1(void* ctx);
 // Now and then while the menu is open (inputTask's loop calls it every pass): repaints the
 // Network screen's WiFi row (and Setup's Network summary) when the state has changed. Cheap when shut or too soon.
 // While the Debug screen's RAM dump runs, every pass writes one step of it (8K of memory) to the card.
@@ -464,8 +467,26 @@ void vgaPngPalette(uint8_t rgb[64][3]);
 uint8_t vgaRawToIndex(uint8_t raw);
 // Colours of the given monitor; the picture may tear for a frame. RGB at start.
 void vgaSetMonitor(emu::MonitorType monitor);
+// For /api/video, any core-0 task: the monitor of the last vgaSetMonitor, and a copy of the
+// 64 device pixels renderLine draws with (torn if a monitor change rewrites them meanwhile).
+emu::MonitorType vgaMonitor();
+void vgaLut(uint8_t out[64]);
 #ifdef VGA_STATS
-void vgaPrintStats();           // one line to Serial per second's worth of counters
+// sysTask, once a second: prints the counters to Serial and clears them, after storing them
+// as the last completed second.
+void vgaPrintStats();
+// That second, from another core-0 task (seqlock; never the interrupt's path). False if none
+// has completed yet, or the writer kept it busy for 8 ticks.
+bool vgaStatsSnapshot(DbgVgaStats* out);
+// Task 56c, diagnostic. The experiment switch, from a core-0 task (POST /api/video?exp=N): 0
+// normal, 1 each line's bytes copied to internal RAM and rendered from there, 2 interrupt
+// levels 2-3 masked around the render, 3 the line's bytes touched and a solid line drawn.
+// False for N > 3, or for 1 when the internal heap has no room for its buffer (about 1.3 KB,
+// taken at the first 1 and kept).
+bool vgaSetExperiment(uint32_t exp);
+uint32_t vgaExperiment();
+// Core 1 writes it, 1 just before runFrame and 0 just after; the VGA callback reads it at entry.
+extern volatile uint32_t g_core1Busy;
 #endif
 
 // --- perf.cpp ---------------------------------------------------------------

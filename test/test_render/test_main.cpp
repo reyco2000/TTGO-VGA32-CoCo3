@@ -10,6 +10,7 @@
 #include "emu/font_gime.h"
 #include "emu/palette.h"
 #include "emu/render.h"
+#include "platform/debug_logic.h"
 
 using namespace emu;
 
@@ -514,6 +515,157 @@ void test_hscroll_wraps_at_256()
     }
 }
 
+// The reference for the fast paths: emitGraphics' generic per-pixel loop as it was
+// before Task 56d (c6af133), reading the window from g_blocks through the identity
+// block map these tests attach (bank 0, 512K).
+static void refEmitGraphics(uint32_t addr, uint8_t* out, uint32_t offset, int bytes, int bpp, int xscale,
+                            const uint8_t* colors)
+{
+    const int perByte = 8 / bpp;
+    const uint8_t mask = uint8_t((1 << bpp) - 1);
+    uint32_t* p = reinterpret_cast<uint32_t*>(out);
+    const uint32_t scale = xscale == 1 ? 0x01u : xscale == 2 ? 0x0101u : 0x01010101u;
+    const int step = xscale >= 4 ? 32 : xscale * 8;
+    const int wordsPerPixel = xscale >= 4 ? xscale / 4 : 1;
+    uint32_t rep[16];
+    for (int i = 0; i < (1 << bpp); i++) rep[i] = colors[i] * scale;
+    uint32_t acc = 0;
+    int shift = 0;
+    for (int i = 0; i < bytes; i++) {
+        const uint32_t a = addr + ((offset + i) & 0xFF);
+        uint8_t data = g_blocks[(a >> 13) & 63][a & 0x1FFF];   // 512K: setUp's 64 blocks
+        for (int j = 0; j < perByte; j++) {
+            data = uint8_t((data << bpp) | (data >> (8 - bpp)));
+            const uint32_t v = rep[data & mask];
+            if (step == 32) {
+                for (int k = 0; k < wordsPerPixel; k++) *p++ = v;
+            } else {
+                acc |= v << shift;
+                shift += step;
+                if (shift == 32) {
+                    *p++ = acc;
+                    acc = 0;
+                    shift = 0;
+                }
+            }
+        }
+    }
+}
+
+static uint32_t g_rng = 0x12345678u;
+static uint32_t rnd()
+{
+    g_rng ^= g_rng << 13;
+    g_rng ^= g_rng >> 17;
+    g_rng ^= g_rng << 5;
+    return g_rng;
+}
+
+// Random line data around ls.addr, a random palette and a random 64-entry LUT.
+static void randomise(LineState& ls, uint8_t* lut)
+{
+    for (int i = 0; i < 64; i++) lut[i] = uint8_t(rnd());
+    for (int i = 0; i < 16; i++) ls.palette[i] = uint8_t(rnd());
+    ls.ff9a = uint8_t(rnd());
+    for (uint32_t i = 0; i < 0x200; i++) {
+        const uint32_t a = ls.addr + i;
+        g_blocks[(a >> 13) & 63][a & 0x1FFF] = uint8_t(rnd());
+    }
+}
+
+static void expectGimeGraphics(const LineState& ls, const uint8_t* lut, const char* what)
+{
+    alignas(4) uint8_t want[640];
+    memset(want, 0xEE, sizeof want);
+    const bool wide = ls.ff99 & 0x04;
+    const unsigned res = (ls.ff99 >> 3) & 3;
+    const unsigned depth = ls.ff99 & 3;
+    const int bytes = (wide ? 20 : 16) << res;
+    const int bpp = depth >= 2 ? 4 : (depth == 1 || res == 3) ? 2 : 1;
+    const int xscale = (32 >> res) / (8 / bpp);
+    uint8_t colors[16];
+    for (int i = 0; i < (1 << bpp); i++) colors[i] = lut[ls.palette[i] & 0x3F];
+    if (!wide) {
+        memset(want, lut[ls.ff9a & 0x3F], 64);
+        memset(want + 576, lut[ls.ff9a & 0x3F], 64);
+    }
+    refEmitGraphics(ls.addr, wide ? want : want + 64, uint32_t(ls.ff9f & 0x7F) * 2, bytes, bpp, xscale, colors);
+    memset(g_out, 0xEE, sizeof g_out);
+    renderLine(ls, g_mem, g_out, lut, g_scratch);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY_MESSAGE(want, g_out, 640, what);
+}
+
+// Every GIME graphics mode, against the reference: wide/narrow, res 0-3, depth 0-3,
+// offsets 0, mid and the 256-byte wrap, random data, palette and LUT, and lines that
+// cross a block.
+void test_gfx_fast_paths_match_reference()
+{
+    static const uint8_t offsets[] = {0x00, 0x01, 0x05, 0x40, 0x7F, 0x85, 0xFF};
+    static const uint32_t addrs[] = {kText, kText + 0x2000 - 37, 0x7E000u + 0x1F80};
+    uint8_t lut[64];
+    char what[64];
+    for (uint32_t addr : addrs) {
+        for (int m = 0; m < 32; m++) {
+            for (uint8_t off : offsets) {
+                for (int trial = 0; trial < 3; trial++) {
+                    LineState ls = baseLine();
+                    ls.addr = addr;
+                    ls.ff98 = 0x80;
+                    ls.ff99 = uint8_t((rnd() & 0x60) | m);
+                    ls.ff9f = off;
+                    randomise(ls, lut);
+                    snprintf(what, sizeof what, "ff99 %02X ff9f %02X addr %05X", ls.ff99, off, unsigned(addr));
+                    expectGimeGraphics(ls, lut, what);
+                }
+            }
+        }
+    }
+}
+
+// gshell: FF99 0x35, 80 bytes a line, 2 bits per pixel, x2 (320x200x4).
+void test_gfx_gshell_0x35_matches_reference()
+{
+    uint8_t lut[64];
+    for (uint8_t off : {0x00, 0x10, 0x7F}) {
+        for (int trial = 0; trial < 8; trial++) {
+            LineState ls = baseLine();
+            ls.ff98 = 0x80;
+            ls.ff99 = 0x35;
+            ls.ff9f = off;
+            randomise(ls, lut);
+            expectGimeGraphics(ls, lut, "gshell 0x35");
+        }
+    }
+}
+
+// The VDG graphics modes (no artifacting) go through the same emitter.
+void test_vdg_gfx_fast_paths_match_reference()
+{
+    uint8_t lut[64];
+    setArtifactMode(0);
+    for (int gm = 0; gm < 8; gm++) {
+        for (int v = 0; v < 4; v++) {
+            const bool css = v & 1, v0 = v & 2;
+            LineState ls = baseLine();
+            ls.cocoCompat = true;
+            ls.vdgMode = uint8_t(0x80 | (gm << 4) | (css ? 0x08 : 0) | (v0 ? 1 : 0));
+            randomise(ls, lut);
+            const bool sized = gm == 0 || ((gm & 1) && gm != 7);
+            const int bytes = (sized && v0) ? 16 : 32;
+            const int bpp = (gm & 1) ? 1 : 2;
+            const int base = bpp == 1 ? (css ? 10 : 8) : (css ? 4 : 0);
+            uint8_t colors[4];
+            for (int i = 0; i < (1 << bpp); i++) colors[i] = lut[ls.palette[base + i] & 0x3F];
+            alignas(4) uint8_t want[640];
+            memset(want, lut[ls.ff9a & 0x3F], sizeof want);
+            refEmitGraphics(ls.addr, want + 64, 0, bytes, bpp, (512 / bytes) / (8 / bpp), colors);
+            renderLine(ls, g_mem, g_out, lut, g_scratch);
+            TEST_ASSERT_EQUAL_HEX8_ARRAY(want, g_out, 640);
+        }
+    }
+    setArtifactMode(1);
+}
+
 // --- VDG graphics ----------------------------------------------------------
 
 static LineState pmodeLine(uint8_t vdgMode)
@@ -729,10 +881,159 @@ void test_build_lut_composite_uses_mame_table()
     TEST_ASSERT_EQUAL_HEX8(dev(0, 0, 0), lut[0]);
     TEST_ASSERT_EQUAL_HEX8(dev(0, 1, 0), lut[1]);       // 0x004C00
     TEST_ASSERT_EQUAL_HEX8(dev(0, 2, 0), lut[0x12]);    // 0x288F00
-    TEST_ASSERT_EQUAL_HEX8(dev(1, 1, 1), lut[32]);      // 0x747474
+    TEST_ASSERT_EQUAL_HEX8(dev(2, 2, 2), lut[32]);      // 0x747474: the ramp keeps 0x2d2d2d at (1,1,1)
     TEST_ASSERT_EQUAL_HEX8(dev(3, 3, 3), lut[63]);
     TEST_ASSERT_EQUAL_HEX32(0x288F00, gimeColorComposite(0x12));
     TEST_ASSERT_EQUAL_HEX32(0xFFFFFF, gimeColorComposite(63));
+}
+
+// Rec.601 luma in thousandths, of a 0xRRGGBB colour or an RRGGBB cell.
+static int32_t lumaOf(uint32_t rgb) { return 299 * int32_t((rgb >> 16) & 0xFF) + 587 * int32_t((rgb >> 8) & 0xFF) + 114 * int32_t(rgb & 0xFF); }
+static uint32_t cellRgb(uint8_t cell) { return uint32_t((cell >> 4) & 3) * 0x550000u + uint32_t((cell >> 2) & 3) * 0x5500u + uint32_t(cell & 3) * 0x55u; }
+static uint32_t dist2(uint32_t a, uint32_t b)
+{
+    uint32_t d = 0;
+    for (int s = 0; s <= 16; s += 8) {
+        const int32_t x = int32_t((a >> s) & 0xFF) - int32_t((b >> s) & 0xFF);
+        d += uint32_t(x * x);
+    }
+    return d;
+}
+
+// The cell each composite colour goes to, through buildLut and the scrambled device.
+static void compositeLutCells(uint8_t* cells)
+{
+    initDevice();
+    uint8_t lut[64];
+    buildLut(MonitorType::Composite, lut, deviceColor);
+    for (int c = 0; c < 64; c++) cells[c] = uint8_t(lut[c] ^ 0xA5);
+}
+
+void test_composite_cells_are_what_buildlut_uses()
+{
+    uint8_t viaLut[64], direct[64];
+    compositeLutCells(viaLut);
+    compositeCells(direct);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(direct, viaLut, 64);
+}
+
+void test_composite_grey_ramp_is_four_greys_in_luma_order()
+{
+    uint8_t cells[64];
+    compositeLutCells(cells);
+    TEST_ASSERT_EQUAL_HEX8(0x00, cells[0]);
+    TEST_ASSERT_EQUAL_HEX8(0x15, cells[16]);    // 0x2d2d2d -> 0x555555
+    TEST_ASSERT_EQUAL_HEX8(0x2A, cells[32]);    // 0x747474 -> 0xAAAAAA
+    TEST_ASSERT_EQUAL_HEX8(0x3F, cells[48]);
+    const int ramp[4] = {0, 16, 32, 48};
+    for (int i = 1; i < 4; i++) {
+        TEST_ASSERT_TRUE(lumaOf(gimeColorComposite(ramp[i - 1])) < lumaOf(gimeColorComposite(ramp[i])));
+        TEST_ASSERT_TRUE(lumaOf(cellRgb(cells[ramp[i - 1]])) < lumaOf(cellRgb(cells[ramp[i]])));
+    }
+}
+
+// 12% of 255 is the rule compositeCells keeps. Measured: the colours that do share
+// a cell are at most 13 levels (5%) apart in luma.
+void test_composite_colours_apart_in_luma_stay_apart()
+{
+    uint8_t cells[64];
+    compositeLutCells(cells);
+    int32_t widestShared = 0;
+    for (int a = 0; a < 64; a++)
+        for (int b = a + 1; b < 64; b++) {
+            int32_t d = lumaOf(gimeColorComposite(a)) - lumaOf(gimeColorComposite(b));
+            if (d < 0) d = -d;
+            if (d >= 30600) {
+                char msg[32];
+                snprintf(msg, sizeof msg, "colours %d and %d", a, b);
+                TEST_ASSERT_NOT_EQUAL_MESSAGE(cells[a], cells[b], msg);
+            }
+            if (cells[a] == cells[b] && d > widestShared) widestShared = d;
+        }
+    TEST_ASSERT_TRUE(widestShared <= 13000);
+}
+
+// The grey 0x747474 goes furthest, to 0xAAAAAA: 54 per channel, 94 in all. No
+// other colour is more than 75 from its cell.
+void test_composite_colours_stay_near()
+{
+    uint8_t cells[64];
+    compositeLutCells(cells);
+    for (int c = 0; c < 64; c++) {
+        const uint32_t d = dist2(gimeColorComposite(c), cellRgb(cells[c]));
+        TEST_ASSERT_TRUE_MESSAGE(d <= (c == 32 ? 94u * 94u : 75u * 75u), "too far from its composite colour");
+    }
+}
+
+// The exact count is pinned on purpose. When kFreeBonus or the mapping in palette.cpp changes,
+// update the number here to the new result (and docs/gime.md); do not remove the test.
+void test_composite_distinct_count()
+{
+    uint8_t cells[64];
+    compositeLutCells(cells);
+    bool oldSeen[64] = {}, newSeen[64] = {};
+    int before = 0, after = 0;
+    for (int c = 0; c < 64; c++) {
+        const uint8_t o = rgb222(gimeColorComposite(c));
+        if (!oldSeen[o]) { oldSeen[o] = true; before++; }
+        if (!newSeen[cells[c]]) { newSeen[cells[c]] = true; after++; }
+    }
+    TEST_ASSERT_EQUAL_INT(37, before);      // plain nearest colour
+    TEST_ASSERT_EQUAL_INT(46, after);
+}
+
+// dbgLineFetchBytes is how many bytes VGA_STATS experiment 1 copies to internal RAM before
+// renderLine. If renderLine read past it, the copy would be too small and exp 1 would show a
+// wrong picture. Poison every byte beyond the claimed count, two different ways, and the
+// line must come out the same. Every legacy VDG mode and every GIME FF98/FF99/FF9F mix.
+static void guardLine(const LineState& ls, const char* what)
+{
+    const uint32_t n = dbgLineFetchBytes(ls);
+    uint8_t want[640];
+    for (int pass = 0; pass < 2; pass++) {
+        for (uint32_t i = 0; i < 600; i++)
+            poke(kText + i, {uint8_t(i < n ? (i * 37 + 11) : (pass ? 0xA5 : 0x5A))});
+        render(ls);
+        if (pass == 0) memcpy(want, g_out, 640);
+        else TEST_ASSERT_EQUAL_MEMORY_MESSAGE(want, g_out, 640, what);
+    }
+}
+
+void test_line_fetch_bytes_cover_what_renderline_reads()
+{
+    initDevice();
+    char what[48];
+    for (int v = 0; v < 256; v++) {
+        LineState ls = baseLine();
+        ls.cocoCompat = true;
+        ls.vdgMode = uint8_t(v);
+        snprintf(what, sizeof what, "vdgMode %02X", v);
+        guardLine(ls, what);
+    }
+    for (int m : {0x03, 0x80, 0x00, 0x83}) {
+        for (int f9 = 0; f9 < 128; f9++) {
+            for (int off : {0x00, 0x81}) {
+                LineState ls = baseLine();
+                ls.ff98 = uint8_t(m);
+                ls.ff99 = uint8_t(f9);
+                ls.ff9f = uint8_t(off);
+                snprintf(what, sizeof what, "ff98 %02X ff99 %02X ff9f %02X", m, f9, off);
+                guardLine(ls, what);
+            }
+        }
+    }
+}
+
+void test_build_lut_rgb_is_the_old_lut()
+{
+    initDevice();
+    uint8_t lut[64];
+    buildLut(MonitorType::RGB, lut, deviceColor);
+    for (int c = 0; c < 64; c++) {
+        TEST_ASSERT_EQUAL_HEX8(*deviceColor(rgb222(gimeColorRgb(c))), lut[c]);
+        const int r = ((c >> 4) & 2) | ((c >> 2) & 1), g = ((c >> 3) & 2) | ((c >> 1) & 1), b = ((c >> 2) & 2) | (c & 1);
+        TEST_ASSERT_EQUAL_HEX8(dev(r, g, b), lut[c]);   // R1 G1 B1 R0 G0 B0, one to one
+    }
 }
 
 void test_artifact_mixes_in_the_monitors_colors()
@@ -1143,6 +1444,9 @@ int main()
     RUN_TEST(test_gfx_all_ff99_modes);
     RUN_TEST(test_hscroll_ff9f);
     RUN_TEST(test_hscroll_wraps_at_256);
+    RUN_TEST(test_gfx_fast_paths_match_reference);
+    RUN_TEST(test_gfx_gshell_0x35_matches_reference);
+    RUN_TEST(test_vdg_gfx_fast_paths_match_reference);
     RUN_TEST(test_pmode1_4color_vdg);
     RUN_TEST(test_vdg_graphics_all_modes);
     RUN_TEST(test_pmode4_artifact_phase_a);
@@ -1155,6 +1459,13 @@ int main()
     RUN_TEST(test_artifact_only_in_rg6);
     RUN_TEST(test_build_lut_rgb);
     RUN_TEST(test_build_lut_composite_uses_mame_table);
+    RUN_TEST(test_composite_cells_are_what_buildlut_uses);
+    RUN_TEST(test_composite_grey_ramp_is_four_greys_in_luma_order);
+    RUN_TEST(test_composite_colours_apart_in_luma_stay_apart);
+    RUN_TEST(test_composite_colours_stay_near);
+    RUN_TEST(test_composite_distinct_count);
+    RUN_TEST(test_line_fetch_bytes_cover_what_renderline_reads);
+    RUN_TEST(test_build_lut_rgb_is_the_old_lut);
     RUN_TEST(test_artifact_mixes_in_the_monitors_colors);
     RUN_TEST(test_legacy_address_rows_and_borders);
     RUN_TEST(test_legacy_border_colors);

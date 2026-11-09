@@ -21,6 +21,8 @@
 #include "esp_http_server.h"
 #include "esp_system.h"
 #include "freertos/semphr.h"
+#include "emu/render.h"
+#include "platform/menu_debug.h"
 #include "platform/platform.h"
 #include "platform/png_indexed.h"
 #include "platform/version.h"
@@ -36,7 +38,7 @@ constexpr uint16_t kMaxSockets = 1;
 // Clients that wait to be accepted while the one socket is busy (or its LRU purge is under
 // way): a bigger listen queue costs no RAM until it is used (Task 45 final review, M1).
 constexpr int kBacklog = 3;
-// 45b's 12 routes, 45d's screenshot, key, disk and bus (6) and 45e's becker, with room.
+// 45b's 12 routes, 45d's screenshot, key, disk and bus (6), 45e's becker and 56a's video, with room.
 constexpr uint16_t kMaxUriHandlers = 24;
 constexpr uint32_t kCore1TimeoutMs = 1000;      // then 504, as TTGO's
 // A reset's reply waits for it to be done, a hard reset's paced RAM clear included (2 MB,
@@ -69,6 +71,9 @@ struct Work {
     char val[kValMax + 1];          // a decoded value; the hex of a read
     uint8_t data[kDbgMaxXfer];
     char out[kOutMax];
+#ifdef VGA_STATS
+    DbgVgaStats vga;                // /api/video's copy of the last completed second
+#endif
 };
 static_assert(kBodyMax >= kNetCfgMax, "nvram reads the file into body");
 static_assert(kOutMax >= kShotChunk && kValMax >= kShotW, "the screenshot's send buffer and row");
@@ -1062,6 +1067,70 @@ esp_err_t hPostBus(httpd_req_t* req)
     esp_restart();
 }
 
+// --- video (Task 56a) ----------------------------------------------------------------------
+
+// The GIME's registers are write-only, and reads at $FF00+ act on the chips: the shadow and the
+// palette come from core 1 through the slot, as the Debug screen's Status page has them.
+struct VideoCtx {
+    DebugState st;
+    bool legacy = false;
+};
+
+void videoOnCore1(void* p)
+{
+    VideoCtx& c = *static_cast<VideoCtx*>(p);
+    menuStateOnCore1(&c.st);
+    c.legacy = g_machine.gime.legacyLatched();
+}
+
+esp_err_t hGetVideo(httpd_req_t* req)
+{
+    VideoCtx c;
+    if (!debugRunOnCore1(videoOnCore1, &c, kCore1TimeoutMs)) return sendTimeout(req);
+    DbgVideoState v;
+    memcpy(v.gime, c.st.gime, sizeof v.gime);
+    memcpy(v.palette, c.st.palette, sizeof v.palette);
+    v.legacy = c.legacy;
+    v.composite = vgaMonitor() == MonitorType::Composite;
+    v.artifact = artifactMode();
+    vgaLut(v.lut);
+    // The front buffer, read with no pause while core 1 may publish the next frame and start
+    // writing over it: a torn read (lines of two frames, or a line half rewritten) is accepted,
+    // as the picture accepts it.
+    const LineState* const frame = g_machine.video.frontLines();
+    DbgJson j(s_work->out, kOutMax);
+    j.open('{');
+    dbgVideoJson(v, frame, j);
+    j.key("stats");
+#ifdef VGA_STATS
+    if (vgaStatsSnapshot(&s_work->vga)) dbgVgaStatsJson(s_work->vga, millis(), j);
+    else j.raw("null");
+#else
+    j.raw("null");
+#endif
+    j.close('}');
+    return sendOut(req, j);
+}
+
+#ifdef VGA_STATS
+// Task 56c, diagnostic: exp=N sets the VGA callback's experiment switch (vgaSetExperiment).
+esp_err_t hPostVideo(httpd_req_t* req)
+{
+    DbgArgs a;
+    if (!readArgs(req, &a)) return ESP_OK;
+    uint32_t exp = 0;
+    const DbgArg r = a.u32("exp", &exp);
+    if (r == DbgArg::Absent) return sendErr(req, HTTPD_400, "missing exp (0-3)");
+    if (r == DbgArg::Bad || exp > 3) return sendErr(req, HTTPD_400, "bad exp (0-3)");
+    if (!vgaSetExperiment(exp)) return sendErr(req, HTTPD_500, "no internal RAM for exp=1");
+    Serial.printf("debug: VGA experiment %u\n", unsigned(exp));
+    char b[32];
+    DbgJson j(b, sizeof b);
+    j.open('{').key("exp").u(vgaExperiment()).close('}');
+    return sendOut(req, j);
+}
+#endif
+
 // Unknown routes and wrong methods: TTGO's WebServer answers both with 404.
 esp_err_t hNotFound(httpd_req_t* req, httpd_err_code_t)
 {
@@ -1116,6 +1185,10 @@ const Route kRoutes[] = {
     {"/api/bus", HTTP_GET, hGetBus},
     {"/api/bus", HTTP_POST, hPostBus},
     {"/api/becker", HTTP_GET, hGetBecker},
+    {"/api/video", HTTP_GET, hGetVideo},
+#ifdef VGA_STATS
+    {"/api/video", HTTP_POST, hPostVideo},
+#endif
 };
 static_assert(sizeof kRoutes / sizeof kRoutes[0] <= kMaxUriHandlers, "kMaxUriHandlers");
 

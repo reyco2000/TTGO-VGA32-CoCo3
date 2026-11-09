@@ -1,8 +1,9 @@
 # Debug HTTP API
 
 The board can serve a small HTTP/JSON API on port 80. You can read and write the CoCo's
-registers and memory, pause it, reset it, press keys, mount disks, take a screenshot and
-read a trace of the DriveWire (Becker) port. It uses the routes and field names of
+registers and memory, pause it, reset it, press keys, mount disks, take a screenshot, read
+the GIME's video registers, palette and the VGA timing counters (`/api/video`), and read a
+trace of the DriveWire (Becker) port. It uses the routes and field names of
 [TTGO-VGA32-COCO](https://github.com/reyco2000/TTGO-VGA32-COCO), so its MCP bridge works
 here too. The code is `src/platform/debug_server.cpp`.
 
@@ -273,6 +274,136 @@ with DriveWire enabled.
 - With `clear=1`, events pushed between the copy and the clear are dropped.
 - A recv drained after a CoCo reset shows as a recv but never reaches the CoCo.
 
+### GET /api/video
+
+The GIME's video state, the colours, and (in a `VGA_STATS` build) the VGA callback's counters.
+The GIME's registers are write-only and a read at `$FF00+` acts on the chips, so this is the
+way to see them.
+
+```
+curl $H/api/video
+```
+
+Fields:
+
+- `gime`: the shadow of `$FF90-$FF9F`, what was last written, as 32 hex digits.
+- `palette`: `$FFB0-$FFBF`, 16 values 0-63.
+- `legacy`: FF90 bit 7 as latched for the frame (VDG-compatible video).
+- `monitor`: `"RGB"` or `"Composite"`. `artifact`: 0 off, 1 phase A, 2 phase B.
+- `lut`: the 64 device pixels the picture is drawn with, one per 6-bit GIME colour, as 128 hex
+  digits. Bits 0-1 are red, 2-3 green, 4-5 blue (FabGL's RGB222), 6-7 the sync levels. On a
+  composite monitor several GIME colours share a pixel: 46 distinct, see `docs/gime.md`.
+- `lines`: the front buffer's state of lines 0, 22, 23, 120, 222, 223 and 239: `line`,
+  `addr` (physical, before the FF9F offset), `ff98`, `ff99`, `ff9a` (the border as a 6-bit
+  colour), `ff9f`, `border` (the whole line is border), `cocoCompat`, `vdgMode`, `bank`, and
+  `borderPixel`, the `lut` pixel of `ff9a & 0x3F` that the border is drawn with.
+- `stats`: `null` without `VGA_STATS`. Otherwise the last completed second of counters, the
+  ones the serial `vga ...` lines print each second: `seq` (seconds counted since boot), `ms`
+  (`millis()` when it closed), `ageMs`, `core`, `calls`, `avgCycles`, `maxCallback`, `late`,
+  `overrun`, `cacheOff`, `core0Pct`, `entryHist` (16 bins of the entry delay, the serial
+  `entryDescs` with the zeros), `worstLines` (the 10 lines with the most cycles from callback
+  entry to the line's end, as `[line, cycles]`, worst first), `firstDone`/`firstDoneLine`
+  and `secondDone`/`secondDoneLine` (the worst even and odd line), and `lateLine` (-1 with no
+  late one in that second), `lateEntryDescs`, `lateDescs`, `lateCycles`. Also `null` in the
+  first second after boot, before one has completed. Then the diagnostic fields below (Task
+  56c).
+
+Reading it does not pause the CoCo and does not clear the serial counters.
+
+- The GIME shadow and the palette come from core 1 between frames, through the same request
+  slot as `/api/registers` (504 if it does not answer in 1 s).
+- `lines` is read from the front buffer with no pause. Core 1 may publish the next frame and
+  start writing over it meanwhile, so lines from two frames, or a half-rewritten line, can
+  show. The picture tolerates the same thing. `lut` can mix two monitors if the menu changes
+  the monitor during the read.
+- `stats` is the second the serial printer last closed, not a live count. Two reads less than
+  a second apart can return the same `seq`.
+
+#### Example: what mode is on screen
+
+NitrOS-9 gshell, read on the board. Fields not shown are cut:
+
+```
+curl -s $H/api/video | jq '{gime, palette, legacy, monitor, l: .lines[2]}'
+{
+  "gime": "6c000900090000008035200000ec0000",
+  "palette": [0, 16, 32, 48, 22, 52, 41, 62, 48, 10, 0, 34, 22, 52, 41, 62],
+  "legacy": false,
+  "monitor": "RGB",
+  "l": {"line": 23, "addr": 483328, "ff98": 128, "ff99": 53, "ff9a": 32, "border": false}
+}
+```
+
+The `gime` string is two hex digits per register from `$FF90`: `$FF98` is bytes 8 (`80`) and
+`$FF99` is byte 9 (`35`). Decoded as MAME's `gime.cpp` does:
+
+| Register | Value | Meaning |
+|---|---|---|
+| FF98 | `$80` | bit 7: graphics (not text); bits 0-2: 1 line per row |
+| FF99 | `$35` | bits 5-6 `01`: 200 lines (top border 23, as on the board); bits 2-4 `101`: 80 bytes a row; bits 0-1 `01`: 4 colours → 320x200x4 |
+| FF9A | 32 | border colour, the same GIME colour as palette 2, the background |
+| palette | 0, 16, 32, 48 | the 4 colours in use: on composite a black-to-white grey ramp |
+
+`border` per line and `borderPixel` show where the top and bottom border are and what they
+are drawn with. `lut[ff9a]` gives the device pixel; on a composite monitor compare it with the
+`lut` entries of the palette colours to see whether two colours share a pixel.
+
+In a `VGA_STATS` build, `stats.overrun` (callbacks over 28000 cycles a second) and
+`stats.worstLines` say whether the screen is near the limit that shows as flicker:
+
+```
+curl -s $H/api/video | jq '.stats | {overrun, maxCallback, avgCycles, core0Pct, worstLines}'
+```
+
+The diagnostic fields in `stats` (`VGA_STATS` only):
+
+- `exp`: the experiment switch (`POST /api/video`) when the second closed.
+- `lineCost`: the 10 lines with the largest render cost of their own, as `[line, fetch,
+  pixel]` in CPU cycles (240 MHz), worst first, both from the same sample. `fetch` is the
+  first touch of the bytes the line reads from video RAM (a byte in each 32-byte cache line),
+  or with `exp=1` their copy into internal RAM. `pixel` is `renderLine` after that (with
+  `exp=3`, a solid fill). The overlay, the halfword swap and the stats are not in either.
+  Each half saturates at 65535.
+- `core1BusyPct` and `core1BusyLines`: how often core 1 was inside `runFrame` when the
+  callback for a line was entered, over all lines and per 8-line band (30 bands, lines 0-7
+  first), in percent. -1 is a band with no line drawn in that second. Core 1 sets a flag just
+  before `runFrame` and clears it just after; the services, a hard reset's RAM clear and the
+  pacer's wait count as not busy.
+- `ints`: core 0's interrupts as Xtensa bit masks, hex. `enable` is INTENABLE, read by the
+  task that closes the second, and `aboveL1` the enabled ones above level 1, the only ones that
+  can preempt the callback (a level-1 interrupt). `entryAnd` and `entryOr` are the INTERRUPT
+  (pending) register at callback entry, ANDed and ORed over the second: the callback's own
+  bit is in `entryAnd`. `exitOr` is the pending register at callback exit, ORed. `newPending`
+  counts callbacks that ended with a bit pending that was not pending at their entry, that is
+  an interrupt the callback held back.
+
+### POST /api/video (VGA_STATS only, diagnostic)
+
+Sets the VGA callback's experiment switch, to separate where a slow line's time goes. It is
+off (0) at boot and stays as set until the next POST or reboot. The plain build has no such
+route (404).
+
+```
+curl -X POST "$H/api/video?exp=1"
+{"exp":1}
+```
+
+- `exp=0`: normal. The callback touches the line's bytes first (timed as `fetch`), then
+  renders from the cache (`pixel`).
+- `exp=1`: the line's bytes are copied into an internal-RAM buffer (`fetch`), and the line is
+  rendered from that buffer (`pixel`). `pixel` is then the render cost without PSRAM. The
+  first `exp=1` takes about 1.3 KB of internal heap, kept until reboot; 500 if it is not there.
+- `exp=2`: as 0, with interrupt levels 2 and 3 also masked on core 0 from callback entry to the
+  second line's end (the callback runs at level 1, so level-1 interrupts are already held off).
+  Level 4 and up (the interrupt watchdog) still run. It holds those levels off for at most one
+  callback, about 125 us.
+- `exp=3`: the line's bytes are touched (`fetch`), then the line is filled with its border
+  colour (`pixel`). The picture shows solid bands. `fetch` is then the fetch cost alone.
+- Anything else is 400.
+
+The picture is normal with 0, 1 and 2. A `stats` read covers the second that closed last, so
+wait two seconds after a switch before reading.
+
 ## Differences from TTGO
 
 - CoCo 3 only. `POST /api/machine` changes `cpu` and `ram` with a hard reset, not a reboot.
@@ -285,7 +416,7 @@ with DriveWire enabled.
 - `/api/nvram` returns `network.cfg`, not NVS.
 - Disks: two floppies, `hd0`/`hd1` (also `drive=2`/`drive=3`, never floppies 2 and 3), mounts
   not remembered at boot.
-- `/api/becker` is new.
+- `/api/becker` and `/api/video` are new.
 
 ## MCP bridge
 

@@ -40,6 +40,7 @@ EMU_HOT void renderLine(const LineState& ls, const Memory& mem, uint8_t* out640,
 // PMODE 4 (legacy video only) NTSC artifact colours: 0 off, 1 phase A (MAME's
 // "Standard"), 2 phase B ("Reverse"). Safe to call while lines are rendering.
 void setArtifactMode(uint8_t mode);
+uint8_t artifactMode();     // the last setArtifactMode (renderInit: 1)
 
 // For buildLut: what the artifact mixer starts from. rgb64 is the 0xRRGGBB of
 // each GIME colour, raw64 the device pixel of each RRGGBB colour.
