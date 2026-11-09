@@ -79,8 +79,12 @@ on the screen (except as you type it on the WiFi screen).
 
 `debug=on|off` (default off) turns on the HTTP debug API; Setup > Network > Debug Server sets it. It
 needs `network=on` and a WiFi connection. See [docs/debug-api.md](docs/debug-api.md): with it
-you can read and write registers and memory, press keys, mount disks, take screenshots and
-trace the DriveWire port from a PC, with curl or an MCP bridge.
+you can read and write registers and memory, press keys, mount disks, take screenshots,
+check the video registers and trace the DriveWire port from a PC, with curl or an MCP bridge.
+`GET /api/video` returns the GIME video registers (`$FF90-$FF9F` as last written; the chip
+itself cannot be read back), the palette, the monitor and artifact setting, the colour table
+the VGA uses, and the mode and border of a few lines. A `VGA_STATS` build adds the VGA timing
+counters: overruns, the worst lines, and core 0 load.
 
 ### DriveWire
 

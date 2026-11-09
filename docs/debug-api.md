@@ -1,8 +1,9 @@
 # Debug HTTP API
 
 The board can serve a small HTTP/JSON API on port 80. You can read and write the CoCo's
-registers and memory, pause it, reset it, press keys, mount disks, take a screenshot and
-read a trace of the DriveWire (Becker) port. It uses the routes and field names of
+registers and memory, pause it, reset it, press keys, mount disks, take a screenshot, read
+the GIME's video registers, palette and the VGA timing counters (`/api/video`), and read a
+trace of the DriveWire (Becker) port. It uses the routes and field names of
 [TTGO-VGA32-COCO](https://github.com/reyco2000/TTGO-VGA32-COCO), so its MCP bridge works
 here too. The code is `src/platform/debug_server.cpp`.
 
@@ -307,6 +308,53 @@ Fields:
   first second after boot, before one has completed. Then the diagnostic fields below (Task
   56c).
 
+Reading it does not pause the CoCo and does not clear the serial counters.
+
+- The GIME shadow and the palette come from core 1 between frames, through the same request
+  slot as `/api/registers` (504 if it does not answer in 1 s).
+- `lines` is read from the front buffer with no pause. Core 1 may publish the next frame and
+  start writing over it meanwhile, so lines from two frames, or a half-rewritten line, can
+  show. The picture tolerates the same thing. `lut` can mix two monitors if the menu changes
+  the monitor during the read.
+- `stats` is the second the serial printer last closed, not a live count. Two reads less than
+  a second apart can return the same `seq`.
+
+#### Example: what mode is on screen
+
+NitrOS-9 gshell, read on the board. Fields not shown are cut:
+
+```
+curl -s $H/api/video | jq '{gime, palette, legacy, monitor, l: .lines[2]}'
+{
+  "gime": "6c000900090000008035200000ec0000",
+  "palette": [0, 16, 32, 48, 22, 52, 41, 62, 48, 10, 0, 34, 22, 52, 41, 62],
+  "legacy": false,
+  "monitor": "RGB",
+  "l": {"line": 23, "addr": 483328, "ff98": 128, "ff99": 53, "ff9a": 32, "border": false}
+}
+```
+
+The `gime` string is two hex digits per register from `$FF90`: `$FF98` is bytes 8 (`80`) and
+`$FF99` is byte 9 (`35`). Decoded as MAME's `gime.cpp` does:
+
+| Register | Value | Meaning |
+|---|---|---|
+| FF98 | `$80` | bit 7: graphics (not text); bits 0-2: 1 line per row |
+| FF99 | `$35` | bits 5-6 `01`: 200 lines (top border 23, as on the board); bits 2-4 `101`: 80 bytes a row; bits 0-1 `01`: 4 colours → 320x200x4 |
+| FF9A | 32 | border colour, the same GIME colour as palette 2, the background |
+| palette | 0, 16, 32, 48 | the 4 colours in use: on composite a black-to-white grey ramp |
+
+`border` per line and `borderPixel` show where the top and bottom border are and what they
+are drawn with. `lut[ff9a]` gives the device pixel; on a composite monitor compare it with the
+`lut` entries of the palette colours to see whether two colours share a pixel.
+
+In a `VGA_STATS` build, `stats.overrun` (callbacks over 28000 cycles a second) and
+`stats.worstLines` say whether the screen is near the limit that shows as flicker:
+
+```
+curl -s $H/api/video | jq '.stats | {overrun, maxCallback, avgCycles, core0Pct, worstLines}'
+```
+
 The diagnostic fields in `stats` (`VGA_STATS` only):
 
 - `exp`: the experiment switch (`POST /api/video`) when the second closed.
@@ -355,17 +403,6 @@ curl -X POST "$H/api/video?exp=1"
 
 The picture is normal with 0, 1 and 2. A `stats` read covers the second that closed last, so
 wait two seconds after a switch before reading.
-
-Reading it does not pause the CoCo and does not clear the serial counters.
-
-- The GIME shadow and the palette come from core 1 between frames, through the same request
-  slot as `/api/registers` (504 if it does not answer in 1 s).
-- `lines` is read from the front buffer with no pause. Core 1 may publish the next frame and
-  start writing over it meanwhile, so lines from two frames, or a half-rewritten line, can
-  show. The picture tolerates the same thing. `lut` can mix two monitors if the menu changes
-  the monitor during the read.
-- `stats` is the second the serial printer last closed, not a live count. Two reads less than
-  a second apart can return the same `seq`.
 
 ## Differences from TTGO
 
