@@ -2,6 +2,7 @@
 // copyright-holders:Nathan Woods, reyco
 #include "emu/palette.h"
 #include "emu/render.h"
+#include <cmath>
 
 namespace emu {
 
@@ -31,14 +32,96 @@ uint32_t gimeColorComposite(int color)
     return composite[color & 0x3F];
 }
 
+namespace {
+
+// Rec.601 luma, in thousandths of a level.
+int32_t luma1000(int r, int g, int b) { return 299 * r + 587 * g + 114 * b; }
+
+int32_t cellLevel(int cell, int shift) { return ((cell >> shift) & 3) * 85; }
+
+uint32_t distance2(uint32_t rgb, int cell)
+{
+    const int32_t dr = int32_t((rgb >> 16) & 0xFF) - cellLevel(cell, 4);
+    const int32_t dg = int32_t((rgb >> 8) & 0xFF) - cellLevel(cell, 2);
+    const int32_t db = int32_t(rgb & 0xFF) - cellLevel(cell, 0);
+    return uint32_t(dr * dr + dg * dg + db * db);
+}
+
+} // namespace
+
+void compositeCells(uint8_t* cells)
+{
+    // Two colours whose luma differs by this much never share a cell: 12% of 255.
+    constexpr int32_t kLumaApart = 30600;
+    // A free cell wins over a shared one that is up to this much nearer, in levels.
+    constexpr double kFreeBonus = 25.0;
+
+    int32_t luma[64];
+    uint32_t nearest[64];
+    for (int c = 0; c < 64; c++) {
+        const uint32_t rgb = gimeColorComposite(c);
+        luma[c] = luma1000(int(rgb >> 16) & 0xFF, int(rgb >> 8) & 0xFF, int(rgb) & 0xFF);
+        nearest[c] = UINT32_MAX;
+        for (int k = 0; k < 64; k++)
+            if (distance2(rgb, k) < nearest[c]) nearest[c] = distance2(rgb, k);
+    }
+
+    int32_t lo[64], hi[64];         // luma range of the colours in each cell
+    bool used[64] = {};
+    auto place = [&](int c, int k) {
+        cells[c] = uint8_t(k);
+        lo[k] = used[k] && lo[k] < luma[c] ? lo[k] : luma[c];
+        hi[k] = used[k] && hi[k] > luma[c] ? hi[k] : luma[c];
+        used[k] = true;
+    };
+
+    // The grey ramp, by rank: 000000 2d2d2d 747474 fdfdfe.
+    static const uint8_t kGreys[4][2] = {{0, 0x00}, {16, 0x15}, {32, 0x2A}, {48, 0x3F}};
+    bool done[64] = {};
+    for (const auto& g : kGreys) {
+        place(g[0], g[1]);
+        done[g[0]] = true;
+    }
+
+    // The rest, the colour nearest to its cell first (ties by index).
+    uint8_t order[60];
+    int n = 0;
+    for (int c = 0; c < 64; c++)
+        if (!done[c]) order[n++] = uint8_t(c);
+    for (int i = 1; i < n; i++) {
+        const uint8_t c = order[i];
+        int j = i;
+        for (; j > 0 && nearest[order[j - 1]] > nearest[c]; j--) order[j] = order[j - 1];
+        order[j] = c;
+    }
+
+    for (int i = 0; i < n; i++) {
+        const int c = order[i];
+        const uint32_t rgb = gimeColorComposite(c);
+        int best = -1;
+        double bestCost = 0;
+        for (int k = 0; k < 64; k++) {
+            if (used[k] && (luma[c] - lo[k] >= kLumaApart || hi[k] - luma[c] >= kLumaApart)) continue;
+            const double cost = std::sqrt(double(distance2(rgb, k))) + (used[k] ? kFreeBonus : 0.0);
+            if (best < 0 || cost < bestCost) {
+                best = k;
+                bestCost = cost;
+            }
+        }
+        place(c, best);         // best >= 0: 64 cells for 64 colours, so a free one is left
+    }
+}
+
 void buildLut(MonitorType monitor, uint8_t* lut64, const uint8_t* (*rawColor)(uint8_t))
 {
     uint32_t rgb[64];
     uint8_t raw[64];
     for (int i = 0; i < 64; i++) raw[i] = *rawColor(uint8_t(i));
+    uint8_t cells[64];
+    if (monitor == MonitorType::Composite) compositeCells(cells);
     for (int c = 0; c < 64; c++) {
         rgb[c] = monitor == MonitorType::Composite ? gimeColorComposite(c) : gimeColorRgb(c);
-        lut64[c] = raw[rgb222(rgb[c])];
+        lut64[c] = raw[monitor == MonitorType::Composite ? cells[c] : rgb222(rgb[c])];
     }
     setArtifactColorSpace(rgb, raw);
 }

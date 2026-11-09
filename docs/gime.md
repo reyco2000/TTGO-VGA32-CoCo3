@@ -153,8 +153,21 @@ two per channel. On an RGB monitor the mapping is **exact**: all 64 GIME colours
 - `buildLut()` makes a 64-entry table from GIME colour to VGA pixel, which already includes
   FabGL's sync bits.
 - **RGB monitor:** `gimeColorRgb()`, which is MAME's `get_rgb_color()`.
-- **Composite monitor:** MAME's composite table, `get_composite_color()`, reduced to the
-  nearest 2-bit colour.
+- **Composite monitor:** MAME's composite table, `get_composite_color()`, put on the 64
+  2-bit colours by `compositeCells()`. The plain nearest colour keeps only 37 of the 64
+  apart, and it turns both 0x2d2d2d and 0x747474 into 0x555555, so NitrOS-9 gshell's
+  frame lines (palette 0/16/32/48) vanish. The rule instead:
+  - The grey ramp 0/16/32/48 takes the four greys by rank: 000000, 555555, AAAAAA, FFFFFF.
+  - The other colours go one at a time, the one nearest to its cell first. Each takes the
+    nearest cell that holds no colour 12% of 255 or more away from it in Rec.601 luma. A
+    free cell wins if it is at most 25 levels further than a shared one.
+  - Result: 46 distinct colours. Colours that share a cell are at most 5% apart in luma.
+    0x747474 moves furthest (94 levels, to AAAAAA); no other colour is more than 75 levels
+    from its cell, and no moved colour shifts hue by more than 30 degrees.
+  - A bijection onto all 64 cells was tried and rejected: it moves colours up to 190 levels
+    and swaps hues (pink to green).
+  - The artifact mixer still mixes in the true composite RGB and reduces each mixed colour
+    to its nearest 2-bit colour; only its two end colours come from this table.
 
 Both are chosen in the F3 menu, and the picture changes live.
 

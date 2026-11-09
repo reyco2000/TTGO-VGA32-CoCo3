@@ -291,7 +291,7 @@ Fields:
 - `monitor`: `"RGB"` or `"Composite"`. `artifact`: 0 off, 1 phase A, 2 phase B.
 - `lut`: the 64 device pixels the picture is drawn with, one per 6-bit GIME colour, as 128 hex
   digits. Bits 0-1 are red, 2-3 green, 4-5 blue (FabGL's RGB222), 6-7 the sync levels. On a
-  composite monitor several GIME colours collapse to the same pixel.
+  composite monitor several GIME colours share a pixel: 46 distinct, see `docs/gime.md`.
 - `lines`: the front buffer's state of lines 0, 22, 23, 120, 222, 223 and 239: `line`,
   `addr` (physical, before the FF9F offset), `ff98`, `ff99`, `ff9a` (the border as a 6-bit
   colour), `ff9f`, `border` (the whole line is border), `cocoCompat`, `vdgMode`, `bank`, and

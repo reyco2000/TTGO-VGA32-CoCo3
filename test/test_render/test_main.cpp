@@ -729,10 +729,115 @@ void test_build_lut_composite_uses_mame_table()
     TEST_ASSERT_EQUAL_HEX8(dev(0, 0, 0), lut[0]);
     TEST_ASSERT_EQUAL_HEX8(dev(0, 1, 0), lut[1]);       // 0x004C00
     TEST_ASSERT_EQUAL_HEX8(dev(0, 2, 0), lut[0x12]);    // 0x288F00
-    TEST_ASSERT_EQUAL_HEX8(dev(1, 1, 1), lut[32]);      // 0x747474
+    TEST_ASSERT_EQUAL_HEX8(dev(2, 2, 2), lut[32]);      // 0x747474: the ramp keeps 0x2d2d2d at (1,1,1)
     TEST_ASSERT_EQUAL_HEX8(dev(3, 3, 3), lut[63]);
     TEST_ASSERT_EQUAL_HEX32(0x288F00, gimeColorComposite(0x12));
     TEST_ASSERT_EQUAL_HEX32(0xFFFFFF, gimeColorComposite(63));
+}
+
+// Rec.601 luma in thousandths, of a 0xRRGGBB colour or an RRGGBB cell.
+static int32_t lumaOf(uint32_t rgb) { return 299 * int32_t((rgb >> 16) & 0xFF) + 587 * int32_t((rgb >> 8) & 0xFF) + 114 * int32_t(rgb & 0xFF); }
+static uint32_t cellRgb(uint8_t cell) { return uint32_t((cell >> 4) & 3) * 0x550000u + uint32_t((cell >> 2) & 3) * 0x5500u + uint32_t(cell & 3) * 0x55u; }
+static uint32_t dist2(uint32_t a, uint32_t b)
+{
+    uint32_t d = 0;
+    for (int s = 0; s <= 16; s += 8) {
+        const int32_t x = int32_t((a >> s) & 0xFF) - int32_t((b >> s) & 0xFF);
+        d += uint32_t(x * x);
+    }
+    return d;
+}
+
+// The cell each composite colour goes to, through buildLut and the scrambled device.
+static void compositeLutCells(uint8_t* cells)
+{
+    initDevice();
+    uint8_t lut[64];
+    buildLut(MonitorType::Composite, lut, deviceColor);
+    for (int c = 0; c < 64; c++) cells[c] = uint8_t(lut[c] ^ 0xA5);
+}
+
+void test_composite_cells_are_what_buildlut_uses()
+{
+    uint8_t viaLut[64], direct[64];
+    compositeLutCells(viaLut);
+    compositeCells(direct);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(direct, viaLut, 64);
+}
+
+void test_composite_grey_ramp_is_four_greys_in_luma_order()
+{
+    uint8_t cells[64];
+    compositeLutCells(cells);
+    TEST_ASSERT_EQUAL_HEX8(0x00, cells[0]);
+    TEST_ASSERT_EQUAL_HEX8(0x15, cells[16]);    // 0x2d2d2d -> 0x555555
+    TEST_ASSERT_EQUAL_HEX8(0x2A, cells[32]);    // 0x747474 -> 0xAAAAAA
+    TEST_ASSERT_EQUAL_HEX8(0x3F, cells[48]);
+    const int ramp[4] = {0, 16, 32, 48};
+    for (int i = 1; i < 4; i++) {
+        TEST_ASSERT_TRUE(lumaOf(gimeColorComposite(ramp[i - 1])) < lumaOf(gimeColorComposite(ramp[i])));
+        TEST_ASSERT_TRUE(lumaOf(cellRgb(cells[ramp[i - 1]])) < lumaOf(cellRgb(cells[ramp[i]])));
+    }
+}
+
+// 12% of 255 is the rule compositeCells keeps. Measured: the colours that do share
+// a cell are at most 13 levels (5%) apart in luma.
+void test_composite_colours_apart_in_luma_stay_apart()
+{
+    uint8_t cells[64];
+    compositeLutCells(cells);
+    int32_t widestShared = 0;
+    for (int a = 0; a < 64; a++)
+        for (int b = a + 1; b < 64; b++) {
+            int32_t d = lumaOf(gimeColorComposite(a)) - lumaOf(gimeColorComposite(b));
+            if (d < 0) d = -d;
+            if (d >= 30600) {
+                char msg[32];
+                snprintf(msg, sizeof msg, "colours %d and %d", a, b);
+                TEST_ASSERT_NOT_EQUAL_MESSAGE(cells[a], cells[b], msg);
+            }
+            if (cells[a] == cells[b] && d > widestShared) widestShared = d;
+        }
+    TEST_ASSERT_TRUE(widestShared <= 13000);
+}
+
+// The grey 0x747474 goes furthest, to 0xAAAAAA: 54 per channel, 94 in all. No
+// other colour is more than 75 from its cell.
+void test_composite_colours_stay_near()
+{
+    uint8_t cells[64];
+    compositeLutCells(cells);
+    for (int c = 0; c < 64; c++) {
+        const uint32_t d = dist2(gimeColorComposite(c), cellRgb(cells[c]));
+        TEST_ASSERT_TRUE_MESSAGE(d <= (c == 32 ? 94u * 94u : 75u * 75u), "too far from its composite colour");
+    }
+}
+
+void test_composite_distinct_count()
+{
+    uint8_t cells[64];
+    compositeLutCells(cells);
+    bool oldSeen[64] = {}, newSeen[64] = {};
+    int before = 0, after = 0;
+    for (int c = 0; c < 64; c++) {
+        const uint8_t o = rgb222(gimeColorComposite(c));
+        if (!oldSeen[o]) { oldSeen[o] = true; before++; }
+        if (!newSeen[cells[c]]) { newSeen[cells[c]] = true; after++; }
+    }
+    TEST_ASSERT_EQUAL_INT(37, before);      // plain nearest colour
+    TEST_ASSERT_EQUAL_INT(46, after);
+}
+
+void test_build_lut_rgb_is_the_old_lut()
+{
+    initDevice();
+    uint8_t lut[64];
+    buildLut(MonitorType::RGB, lut, deviceColor);
+    for (int c = 0; c < 64; c++) {
+        TEST_ASSERT_EQUAL_HEX8(*deviceColor(rgb222(gimeColorRgb(c))), lut[c]);
+        const int r = ((c >> 4) & 2) | ((c >> 2) & 1), g = ((c >> 3) & 2) | ((c >> 1) & 1), b = ((c >> 2) & 2) | (c & 1);
+        TEST_ASSERT_EQUAL_HEX8(dev(r, g, b), lut[c]);   // R1 G1 B1 R0 G0 B0, one to one
+    }
 }
 
 void test_artifact_mixes_in_the_monitors_colors()
@@ -1155,6 +1260,12 @@ int main()
     RUN_TEST(test_artifact_only_in_rg6);
     RUN_TEST(test_build_lut_rgb);
     RUN_TEST(test_build_lut_composite_uses_mame_table);
+    RUN_TEST(test_composite_cells_are_what_buildlut_uses);
+    RUN_TEST(test_composite_grey_ramp_is_four_greys_in_luma_order);
+    RUN_TEST(test_composite_colours_apart_in_luma_stay_apart);
+    RUN_TEST(test_composite_colours_stay_near);
+    RUN_TEST(test_composite_distinct_count);
+    RUN_TEST(test_build_lut_rgb_is_the_old_lut);
     RUN_TEST(test_artifact_mixes_in_the_monitors_colors);
     RUN_TEST(test_legacy_address_rows_and_borders);
     RUN_TEST(test_legacy_border_colors);
