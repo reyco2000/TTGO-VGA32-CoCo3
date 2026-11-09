@@ -602,9 +602,17 @@ void vgaPrintStats()
     n.lateDescs = late ? s_stats.lateDescs : 0;
     n.lateCycles = late ? s_stats.lateCycles : 0;
     n.exp = s_exp;
-    dbgVgaWorstCosts(const_cast<const uint32_t*>(s_lineCost), kVisibleLines, n);
-    n.busyPct = dbgVgaBusyBands(const_cast<const uint8_t*>(s_lineBusy), const_cast<const uint8_t*>(s_lineSeen),
-                                kVisibleLines, n.busyBand);
+    // Copies of the interrupt's volatile tables (a plain loop, no const_cast), static so the
+    // task's stack stays small. Only this task uses them.
+    static uint32_t cost[kVisibleLines];
+    static uint8_t seen[kVisibleLines], busy[kVisibleLines];
+    for (int i = 0; i < kVisibleLines; i++) {
+        cost[i] = s_lineCost[i];
+        seen[i] = s_lineSeen[i];
+        busy[i] = s_lineBusy[i];
+    }
+    dbgVgaWorstCosts(cost, kVisibleLines, n);
+    n.busyPct = dbgVgaBusyBands(busy, seen, kVisibleLines, n.busyBand);
     for (int i = 0; i < kVisibleLines; i++) {
         s_lineCost[i] = 0;
         s_lineSeen[i] = 0;

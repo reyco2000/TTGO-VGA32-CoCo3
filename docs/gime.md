@@ -163,7 +163,8 @@ two per channel. On an RGB monitor the mapping is **exact**: all 64 GIME colours
     free cell wins if it is at most 25 levels further than a shared one.
   - Result: 46 distinct colours. Colours that share a cell are at most 5% apart in luma.
     0x747474 moves furthest (94 levels, to AAAAAA); no other colour is more than 75 levels
-    from its cell, and no moved colour shifts hue by more than 30 degrees.
+    from its cell, and no moved colour shifts hue by more than 30 degrees
+    (measured in the Python prototype; no host test checks it).
   - A bijection onto all 64 cells was tried and rejected: it moves colours up to 190 levels
     and swaps hues (pink to green).
   - The artifact mixer still mixes in the true composite RGB and reduces each mixed colour

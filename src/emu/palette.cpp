@@ -68,6 +68,8 @@ void compositeCells(uint8_t* cells)
 
     int32_t lo[64], hi[64];         // luma range of the colours in each cell
     bool used[64] = {};
+    // Puts colour c in cell k and widens the cell's luma range [lo, hi] to take it in. The
+    // first colour in a cell (used[k] false) sets both ends, since lo/hi are uninitialised.
     auto place = [&](int c, int k) {
         cells[c] = uint8_t(k);
         lo[k] = used[k] && lo[k] < luma[c] ? lo[k] : luma[c];

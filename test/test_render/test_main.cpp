@@ -10,6 +10,7 @@
 #include "emu/font_gime.h"
 #include "emu/palette.h"
 #include "emu/render.h"
+#include "platform/debug_logic.h"
 
 using namespace emu;
 
@@ -964,6 +965,8 @@ void test_composite_colours_stay_near()
     }
 }
 
+// The exact count is pinned on purpose. When kFreeBonus or the mapping in palette.cpp changes,
+// update the number here to the new result (and docs/gime.md); do not remove the test.
 void test_composite_distinct_count()
 {
     uint8_t cells[64];
@@ -977,6 +980,48 @@ void test_composite_distinct_count()
     }
     TEST_ASSERT_EQUAL_INT(37, before);      // plain nearest colour
     TEST_ASSERT_EQUAL_INT(46, after);
+}
+
+// dbgLineFetchBytes is how many bytes VGA_STATS experiment 1 copies to internal RAM before
+// renderLine. If renderLine read past it, the copy would be too small and exp 1 would show a
+// wrong picture. Poison every byte beyond the claimed count, two different ways, and the
+// line must come out the same. Every legacy VDG mode and every GIME FF98/FF99/FF9F mix.
+static void guardLine(const LineState& ls, const char* what)
+{
+    const uint32_t n = dbgLineFetchBytes(ls);
+    uint8_t want[640];
+    for (int pass = 0; pass < 2; pass++) {
+        for (uint32_t i = 0; i < 600; i++)
+            poke(kText + i, {uint8_t(i < n ? (i * 37 + 11) : (pass ? 0xA5 : 0x5A))});
+        render(ls);
+        if (pass == 0) memcpy(want, g_out, 640);
+        else TEST_ASSERT_EQUAL_MEMORY_MESSAGE(want, g_out, 640, what);
+    }
+}
+
+void test_line_fetch_bytes_cover_what_renderline_reads()
+{
+    initDevice();
+    char what[48];
+    for (int v = 0; v < 256; v++) {
+        LineState ls = baseLine();
+        ls.cocoCompat = true;
+        ls.vdgMode = uint8_t(v);
+        snprintf(what, sizeof what, "vdgMode %02X", v);
+        guardLine(ls, what);
+    }
+    for (int m : {0x03, 0x80, 0x00, 0x83}) {
+        for (int f9 = 0; f9 < 128; f9++) {
+            for (int off : {0x00, 0x81}) {
+                LineState ls = baseLine();
+                ls.ff98 = uint8_t(m);
+                ls.ff99 = uint8_t(f9);
+                ls.ff9f = uint8_t(off);
+                snprintf(what, sizeof what, "ff98 %02X ff99 %02X ff9f %02X", m, f9, off);
+                guardLine(ls, what);
+            }
+        }
+    }
 }
 
 void test_build_lut_rgb_is_the_old_lut()
@@ -1419,6 +1464,7 @@ int main()
     RUN_TEST(test_composite_colours_apart_in_luma_stay_apart);
     RUN_TEST(test_composite_colours_stay_near);
     RUN_TEST(test_composite_distinct_count);
+    RUN_TEST(test_line_fetch_bytes_cover_what_renderline_reads);
     RUN_TEST(test_build_lut_rgb_is_the_old_lut);
     RUN_TEST(test_artifact_mixes_in_the_monitors_colors);
     RUN_TEST(test_legacy_address_rows_and_borders);
