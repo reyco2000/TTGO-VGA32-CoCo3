@@ -359,8 +359,6 @@ The short version is below; [docs/architecture.md](docs/architecture.md) has the
 | [docs/cpu6309.md](docs/cpu6309.md) | The HD6309: what comes from MAME, how one interpreter runs both CPUs, where it differs |
 | [docs/perf.md](docs/perf.md) | Timing budgets, measurements and what they cost |
 | [docs/acceptance.md](docs/acceptance.md) | Acceptance results on the real board |
-| [docs/superpowers/specs/](docs/superpowers/specs/) | Design spec |
-| [docs/superpowers/plans/](docs/superpowers/plans/) | Implementation plan, task by task |
 
 ## ⚠️ Vibe Coding Alert
 
