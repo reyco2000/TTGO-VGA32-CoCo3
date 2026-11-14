@@ -15,6 +15,8 @@ artifacter; comments in the code name the MAME function each piece follows.
 | `src/platform/vga_out.cpp` | FabGL VGA callback on core 0, line doubling, F3 overlay |
 | `src/platform/ram_alloc.cpp` | Where the 512K or 2 MB of CoCo RAM lives |
 
+The VGA side, from `LineState` to the pins, and the FabGL calls are in [video.md](video.md).
+
 ## What the GIME does
 
 The GIME is one chip that replaced the CoCo 2's SAM and VDG. It provides:
@@ -125,7 +127,7 @@ The row start address follows MAME's `get_video_base()`:
 ### Core 0: drawing from the snapshot
 
 The VGA callback reads the front buffer and calls `renderLine()` for each CoCo line. That
-picks one of five renderers:
+picks one of these renderers:
 
 | Mode | Renderer | MAME source |
 |---|---|---|
@@ -301,8 +303,13 @@ displayed screen line by line, and from PSRAM a 160-byte line costs it about 500
 cache misses: with those blocks in PSRAM gshell's graphics screen took the callback past its
 budget (about 450 overruns a second and flicker on the lower two thirds, against about 3 a
 second with them internal). Half of them internal was not enough, as the screen spans both
-halves. On frees that 64K for WiFi (about 67.5 KB of internal RAM), at that cost to gshell's
-graphics. See docs/perf.md, "Network boot layout (Task 42)".
+halves. On frees that 64K for WiFi (about 67.5 KB of internal RAM). See docs/perf.md,
+"Network boot layout (Task 42)".
+
+That cost was later found to come mostly from the pixel loop, not from PSRAM: gshell's mode
+(`$FF99` = `$35`, 2 bits per pixel doubled) went through the generic loop. Since Task 56d
+(Renderer optimisations, below) gshell shows no overruns with Network On either; see
+docs/perf.md, "The real cause: a slow pixel loop (Tasks 56c, 56d)".
 
 Both the CPU and the callback reach any block through the same 256-entry pointer
 table, masking the block number with `Memory::blockMask()`: `$3F` at 512K (the power-on size,
@@ -321,11 +328,81 @@ interrupt of PSRAM (Task 27: ~430 late lines); a bound per emulated line would n
 helped, since held lines cost nothing and a frame's share would still go out in one burst.
 The boot's first reset, before VGA starts, still clears at once.
 
+### Renderer optimisations
+
+Everything the renderer does to fit the callback budget, in one list. The items above (no
+flash access, word writes, no per-byte block lookup, the cache-off check) are repeated here
+briefly.
+
+**Build and placement**
+
+- All render code is `EMU_HOT` (`IRAM_ATTR`). `extra_script_fast_render.py` compiles
+  `render.cpp` and `vga_out.cpp` with `-O2` instead of the framework's `-Os`, without
+  `-fstack-protector` (a guard check in every call from the interrupt), and with
+  `-fno-jump-tables -fno-tree-switch-conversion`, so no `switch` turns into a table in
+  flash. The code avoids `switch` and floating point anyway.
+- `renderInit()` copies the GIME font, the artifact mixing factors and the 128-entry
+  artifact correction table to internal RAM, and builds the font masks there. The colour
+  table, the output line and the render scratch are internal too.
+- `emitGraphics` is `noinline`: its two callers (GIME and VDG graphics) share one copy in
+  IRAM.
+
+**Reading video RAM**
+
+- `lineBytes()` returns a pointer into the 8 KB block when the line's bytes are all in it,
+  and copies (with `memcpy`, which is in IRAM) only a line that crosses a block, and only the
+  bytes the mode shows: the full 257-byte window only with a horizontal offset.
+- The `$FF9B` 512K bank is ORed into the block number and the RAM-size mask does the modulo:
+  no branch on the RAM size.
+- Each caller has its own `RenderScratch` (the line copy and the artifact colours), so the
+  interrupt and a screenshot task on the same core never share one.
+- With Network Off, blocks `$38-$3F` are in internal RAM (Memory placement, above).
+
+**Writing pixels**
+
+- Every run of pixels starts and ends on a word, and pixels are stored 4 at a time through a
+  `may_alias` word type. Borders and border lines are word fills.
+- Text, GIME and VDG: a font row becomes 2 or 4 words with masks built at `renderInit()`
+  (`s_mask2` for doubled pixels, `s_mask1` for single ones): `bg ^ (diff & mask)`, no branch
+  per pixel. The F11 overlay is drawn the same way.
+- Graphics (`emitGraphics`, Task 56d): every (bits per pixel, x scale) pair a mode can
+  produce has a loop with no branch per pixel.
+  - 4 bpp ×2 (160-byte modes) and 2 bpp ×1: each byte makes one output word straight from
+    the 16 or 4 colours.
+  - The rest: a per-line table of whole output words (16 entries at most, and only those the
+    mode uses) built by pairing entries until one fills a word, then `emitWords<Bits, Reps>`
+    stores one or more aligned words per 1, 2 or 4 bits of each byte. gshell's 2 bpp ×2 is
+    one of these. The output is byte-identical to the generic loop it replaced (host tests
+    check it against a copy of that loop). On the board gshell went from about 630 overruns
+    a second to none.
+- PMODE 4 artifacts: the 14 mixed colours are cached in the caller's scratch under a key of
+  (mode, colour-space generation, c0, c1), so they are mixed again only when one of those
+  changes; the mixing is integer arithmetic. The 6-pixel window is built from the bytes as it
+  goes, two output pixels per lookup.
+
+**On core 1**
+
+- The CPU reads and writes through two 8-entry page tables (`Memory::rd_`, `wr_`, one per
+  8 KB of the 64K), rebuilt by `remap()` only when the MMU, task, ROM mode or TY change.
+- The CPU's cycles per line are 16.16 fixed point; the line loop has no floating point.
+- `recordLine()` copies only what the renderer needs, one `LineState` per visible line.
+
+**In the VGA callback** (vga_out.cpp, see [video.md](video.md))
+
+- Odd VGA lines share the even line's buffer: doubling costs nothing.
+- The menu's pixel overlay is already in output order and expands through a 256-entry table:
+  no render while the menu is open.
+- With the flash cache off, two black lines from internal RAM and nothing else.
+
 ### Optional build flags
 
 - **`VGA_STATS`:** callback cycle counts, late and overrun counts, per-line worst times,
-  and the DMA entry histogram, printed once a second. It is used for the measurements in
+  the DMA entry histogram, and (Task 56c) the fetch/pixel split of the worst lines, core 1's
+  share, the pending interrupts and the `exp` experiments of `POST /api/video?exp=N`,
+  printed once a second and served by `GET /api/video`. It is used for the measurements in
   `docs/perf.md`.
+- **`GIME_TRACE`:** a trace of the GIME and SAM writes that decide the picture, with the PC,
+  frame and line, drained to Serial by `sysTask`.
 - **`VIDEO_PER_FRAME_STATE`:** renders every line with line 0's mode and palette, and takes
   only the address, scroll and border from the line itself. It is a fallback, not in
   normal use.
