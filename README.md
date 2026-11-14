@@ -322,6 +322,8 @@ disk and stack counters every second.
 
 ## How it is built
 
+The short version is below; [docs/architecture.md](docs/architecture.md) has the full one.
+
 - **Core 1** runs only the emulation, one scanline at a time, 262 lines a frame.
 - **Core 0** runs everything else:
   - the VGA scanline interrupt;
@@ -348,7 +350,10 @@ disk and stack counters every second.
 
 | | |
 |---|---|
-| [docs/gime.md](docs/gime.md) | The GIME: registers, MMU, video modes, timing, and how it maps onto the board |
+| [docs/architecture.md](docs/architecture.md) | How the project is built: the two halves of the code, tasks and cores, a frame, memory, boot, build |
+| [docs/gime.md](docs/gime.md) | The GIME: registers, MMU, video modes, timing, renderer optimisations, and how it maps onto the board |
+| [docs/video.md](docs/video.md) | The video path from core 1 to the VGA pins, overlays, screenshots, and every FabGL call |
+| [docs/menu.md](docs/menu.md) | How the F3 menu works: where it runs, keys, model and actions, painting, saved settings |
 | [docs/coco3-audio.md](docs/coco3-audio.md) | The sound path from the PIAs to the DAC, and the fixes that made it clean |
 | [docs/hard-disk.md](docs/hard-disk.md) | The virtual hard disk: registers, and how it differs from MAME |
 | [docs/cpu6309.md](docs/cpu6309.md) | The HD6309: what comes from MAME, how one interpreter runs both CPUs, where it differs |
@@ -356,6 +361,24 @@ disk and stack counters every second.
 | [docs/acceptance.md](docs/acceptance.md) | Acceptance results on the real board |
 | [docs/superpowers/specs/](docs/superpowers/specs/) | Design spec |
 | [docs/superpowers/plans/](docs/superpowers/plans/) | Implementation plan, task by task |
+
+## ⚠️ Vibe Coding Alert
+
+Full transparency: this project was built by an ESP32 hobbyist working with AI coding assistants, not a professional embedded/C++ developer. If you're an experienced embedded engineer, you might look at this codebase and wince. That's okay.
+
+The goal here was to scratch an itch — get a CoCo 3 emulator, ported from MAME, running on cheap VGA32 hardware — and learn along the way. The code works, but it's likely missing patterns, optimizations, or elegance that only years of embedded/C++ experience can provide.
+
+This is where you come in. If you see something that makes you cringe, please consider contributing rather than just closing the tab. This is open source specifically because human expertise is irreplaceable. Whether it's refactoring, better error handling, cycle-accuracy fixes, or architectural guidance — PRs and issues are welcome.
+
+Think of it as a chance to mentor an AI-assisted developer through code review. We all benefit when experienced developers share their knowledge.
+
+## Credits
+
+- **Reinaldo Torres / CoCo Byte Club** — ESP32 port and hardware design — [reyco2000@cocobyte.club](mailto:reyco2000@cocobyte.club)
+- **The [MAME](https://www.mamedev.org/) team** — the reference this emulator is ported from: the CoCo 3, GIME, 6809/6309, PIA, floppy and hard disk sources (Nathan Woods, Aaron Giles, Olivier Galibert, Dirk Best and others)
+- **Ciaran Anscomb** — [XRoar](http://www.6809.org.uk/xroar/) CoCo/Dragon emulator (the GIME font)
+- **Claude Code (Anthropic)** — co-development of the ESP32 port
+- **Fabrizio Di Vittorio** — [FabGL](http://www.fabgl.com/) VGA / PS/2 library
 
 ## License
 
