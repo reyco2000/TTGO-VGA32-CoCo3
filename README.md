@@ -59,6 +59,14 @@ controller are never in at the same time).
 /coco/machine.cfg       the ROM pak in the slot, cart=<path> (optional; the menu writes it)
 ```
 
+With no card, or one that is not FAT (FAT32), the emulator stops at boot on a screen with
+a warning triangle and an SD card: insert a FAT card and restart. With the card but a
+required ROM missing or the wrong size (`coco3.rom` always, `disk11.rom` unless a ROM pak
+or the DriveWire HDB-DOS is in the slot), it stops on a screen with a ROM chip that lists
+every such file (`disk11.rom (bad size)` for a wrong size): copy them into `/coco/roms/`
+and restart. The serial port (115200) shows the same lines, each ROM's reason and the size
+it should be, every 5 s.
+
 `network.cfg` is plain text, a `key=value` a line, for example:
 
 ```

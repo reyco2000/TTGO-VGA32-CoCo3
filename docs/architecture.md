@@ -52,6 +52,7 @@ MAME is the reference: each file names the MAME source it follows and keeps MAME
 | `menu.cpp`, `menu_logic.h`, `menu_draw.h`, `menu_canvas.h`, `menu_debug.h`, `menu_keys.h`, `menu_fonts.cpp` | The F3 menu, see [menu.md](menu.md) |
 | `sd_disk.cpp`, `sd_backend.h`, `sector_cache.h` | `diskTask`: sector I/O for the floppies and hard disks |
 | `rom_loader.cpp` | SD mount, ROM and ROM pak loading, `fatalHalt` |
+| `boot_halt.cpp`, `halt_logic.h` | The no-card and missing-ROM halt screens |
 | `ram_alloc.cpp` | The 2 MB of CoCo RAM and the ROM buffers |
 | `net_config.*`, `sd_config.cpp`, `cart_config.*` | `network.cfg`, `keyboard.cfg`, `machine.cfg` |
 | `wifi_sta.cpp`, `wifi_logic.h` | The WiFi station, with no Arduino `WiFi` class |
@@ -163,8 +164,14 @@ room for WiFi. See [perf.md](perf.md), "IRAM for WiFi (Task 41)".
 8. starts VGA (`vgaBegin`), then audio, then PS/2 input (slowest when a device is missing);
 9. loops once a second over the counters and the network services.
 
-Anything fatal before VGA starts (no card, a missing ROM, no PSRAM) goes to `fatalHalt`,
-which puts the message on the screen with FabGL's text controller and repeats it on Serial.
+Anything fatal before VGA starts goes to a halt that never returns. No card (or one FAT can't
+mount) and missing ROMs (step 4 names every required ROM that is missing or the wrong size,
+not just the first) go to `bootHalt`'s screens: a warning triangle and an SD card or ROM chip
+icon, then the lines in colour (README, "SD card"). Everything else (no PSRAM, out of
+memory, a task that won't start) goes to `fatalHalt`'s one plain line. Both use FabGL's text
+controller (640x480, 80 x 34 cells), which `bootHalt` gives a font copy with the icons as
+glyphs: no bitmap controller, whose frame buffer would need 48 KB or more of internal RAM and
+whose interrupt handler would need IRAM. Both repeat their lines on Serial every 5 s.
 
 ## Build
 

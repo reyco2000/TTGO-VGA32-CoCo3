@@ -1,6 +1,7 @@
 // license:BSD-3-Clause
 // copyright-holders:reyco
 #include <Arduino.h>
+#include <new>
 #include "esp_heap_caps.h"
 #include "esp_system.h"
 #include "esp_task_wdt.h"
@@ -142,23 +143,27 @@ void printHeap(const char* when)
                   unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
 }
 
-[[noreturn]] void fatalRom(RomError e, const char* name, size_t expected)
+// No card and missing ROMs are the halt screens (Task 57); out of memory, not a problem with
+// the card, is fatalHalt's plain line.
+[[noreturn]] void fatalRom(RomError e, const halt::RomReport& report, const char* noMemName)
 {
-    char msg[96];
-    switch (e) {
-    case RomError::NoCard:
-        snprintf(msg, sizeof msg, "No SD card");
-        break;
-    case RomError::Missing:
-        snprintf(msg, sizeof msg, "Missing ROM: %s%s (expected %u bytes)", kRomDir, name, unsigned(expected));
-        break;
-    case RomError::BadSize:
-        snprintf(msg, sizeof msg, "Bad ROM size: %s%s (expected %u bytes)", kRomDir, name, unsigned(expected));
-        break;
-    default:
-        snprintf(msg, sizeof msg, "Out of memory loading ROM: %s%s", kRomDir, name);
-        break;
+    // About 1 KB: the heap, not this task's stack or static DRAM.
+    auto* screen = new (std::nothrow) halt::Screen;
+    if (screen && e == RomError::NoCard) {
+        halt::noCardScreen(*screen);
+        bootHalt(*screen);
     }
+    if (screen && e != RomError::NoMemory && report.count) {
+        halt::romScreen(*screen, report, kRomDir);
+        bootHalt(*screen);
+    }
+    char msg[96];
+    if (e == RomError::NoCard) fatalHalt("SD card not found or it has an incorrect format.");
+    if (e != RomError::NoMemory) {
+        halt::missingLine(msg, sizeof msg, report);
+        fatalHalt(msg);
+    }
+    snprintf(msg, sizeof msg, "Out of memory loading ROM: %s%s", kRomDir, noMemName);
     fatalHalt(msg);
 }
 
@@ -219,10 +224,12 @@ void sysTask(void*)
     // The ROM pak saved from the menu (Task 55) takes the slot ahead of Disk BASIC and HDB-DOS.
     cartConfigLoad();
     RomSet roms{};
-    const char* failedName = "";
-    size_t expected = 0;
-    const RomError e = loadRoms(roms, &failedName, &expected, drivewire ? dwRomFile(dw.romTimeout) : nullptr, cartBoot());
-    if (e != RomError::Ok) fatalRom(e, failedName, expected);
+    halt::RomReport report;
+    const char* noMemName = "";
+    size_t noMemSize = 0;
+    const RomError e = loadRoms(roms, &report, &noMemName, &noMemSize,
+                                drivewire ? dwRomFile(dw.romTimeout) : nullptr, cartBoot());
+    if (e != RomError::Ok) fatalRom(e, report, noMemName);
     cartSetBootOk(roms.pak != nullptr);
     char pakNote[64] = "";
     if (roms.pak)
