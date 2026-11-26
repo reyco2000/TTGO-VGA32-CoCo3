@@ -321,7 +321,7 @@ framework, `espressif32@6.4.0` and FabGL 1.0.9.
 ```sh
 pio run -e ttgo -t upload                          # build and flash the board
 PLATFORMIO_BUILD_FLAGS="-DVGA_STATS" pio run -e ttgo -t upload   # with timing counters on serial
-COCO_ROMS=/path/to/roms pio test -e native         # host tests (about 500)
+COCO_ROMS=/path/to/roms pio test -e native         # host tests (about 800)
 ```
 
 Host tests that need real ROMs read them from `COCO_ROMS`; without it they are skipped.
