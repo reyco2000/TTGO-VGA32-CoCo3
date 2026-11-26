@@ -11,6 +11,7 @@
 #include "emu/palette.h"
 #include "platform/debug_logic.h"
 #include "platform/dw_logic.h"
+#include "platform/halt_logic.h"
 #include "platform/input_logic.h"
 #include "platform/menu_logic.h"
 #include "platform/net_config.h"
@@ -384,22 +385,25 @@ struct RomSet {
     uint32_t pakSize = 0, pakFile = 0;
     emu::PakKind pakKind = emu::PakKind::None;
 };
+// Missing and BadSize are loadOne's; loadRoms gives Missing for "report lists the problems".
 enum class RomError { Ok, NoCard, Missing, BadSize, NoMemory };
 
 // Mounts the card through FabGL on this board's pins. Call from core 0: the SPI
 // interrupt lands on the calling core. Later calls return the first result, so
 // the disk service can call this too.
 bool sdMount();
-// On failure *failedName and *expected describe the file (not for NoCard) and
-// roms holds nothing. On success release the buffers with freeRoms().
+// On failure roms holds nothing. NoCard: no card, or one that won't mount. Missing: every
+// required ROM (halt::requiredRoms) that is missing or the wrong size is in *report, not
+// just the first (a card with no /coco/roms/ is that too). NoMemory: *noMemName and
+// *noMemSize say which file. On success release the buffers with freeRoms().
 // cartRom: the DriveWire boot's HDB-DOS (dwRomFile), null for Disk BASIC. If it is missing,
 // not 8 KB or doesn't fit in memory, a line on Serial and disk11.rom, never an error.
 // pakPath (Task 55): a ROM pak on the card (machine.cfg's cart=, a path from the root), null
 // or "" for none. It takes the slot ahead of cartRom and disk11.rom, neither of which is then
 // loaded; missing, empty, over 128 KB or out of memory is a line on Serial and the choice
 // without it, never an error. freeRoms() keeps the pak: the machine holds it for good.
-RomError loadRoms(RomSet&, const char** failedName, size_t* expected, const char* cartRom = nullptr,
-                  const char* pakPath = nullptr);
+RomError loadRoms(RomSet&, halt::RomReport* report, const char** noMemName, size_t* noMemSize,
+                  const char* cartRom = nullptr, const char* pakPath = nullptr);
 // The cartridge ROM loaded this boot ("" before loadRoms succeeds).
 const char* cartRomLoaded();
 // From core 0, any time: the size of /coco/roms/<name> (-1 if no card or no such file), and
@@ -411,6 +415,13 @@ void freeRoms(RomSet&);
 // before VGA output start: it brings up FabGL's text controller, which takes the
 // I2S peripheral and would clash with a running VGA driver.
 [[noreturn]] void fatalHalt(const char* msg);
+
+// --- boot_halt.cpp (Task 57) -------------------------------------------------
+// The no-card and missing-ROM screens (halt_logic.h): the icons and the coloured lines on VGA,
+// every line on Serial at once and again every 5 s; never returns. The same rules as
+// fatalHalt (before emuTask and vgaBegin), whose plain line it falls back to when there is
+// no room for it.
+[[noreturn]] void bootHalt(const halt::Screen&);
 
 // --- cart_config.cpp (Task 55) -----------------------------------------------
 // /sdcard/coco/machine.cfg's cart= (cart_config.h). Load: once, from sysTask, with the card

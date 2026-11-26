@@ -21,10 +21,11 @@ constexpr int kSdMaxKHz = 20000;
 constexpr int kSdMaxFiles = 4;
 
 // What the machine's ROMs have to be; see Coco3::loadRoms().
-constexpr size_t kCoco3RomSize = 0x8000, kDiskRomSize = 0x2000;
+constexpr size_t kDiskRomSize = halt::kDiskRom.size;
 
-// nullptr out on any failure, the caller's error says why.
-RomError loadOne(const char* name, size_t size, uint8_t** out)
+// nullptr out on any failure, the caller's error says why; for BadSize *actual (if given)
+// is the file's size.
+RomError loadOne(const char* name, size_t size, uint8_t** out, long* actual = nullptr)
 {
     *out = nullptr;
     char path[64];
@@ -40,11 +41,13 @@ RomError loadOne(const char* name, size_t size, uint8_t** out)
     // One byte past the size tells a long file from an exact one.
     const size_t got = fread(buf, 1, size, f);
     const bool atEnd = fgetc(f) == EOF;
-    fclose(f);
     if (got != size || !atEnd) {
+        if (actual) *actual = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+        fclose(f);
         heap_caps_free(buf);
         return RomError::BadSize;
     }
+    fclose(f);
     *out = buf;
     return RomError::Ok;
 }
@@ -120,9 +123,11 @@ bool dwRomPresent(bool timeout) { return romFileSize(dwRomFile(timeout)) == long
 
 const char* cartRomLoaded() { return s_cartLoaded; }
 
-RomError loadRoms(RomSet& roms, const char** failedName, size_t* expected, const char* cartRom, const char* pakPath)
+RomError loadRoms(RomSet& roms, halt::RomReport* report, const char** noMemName, size_t* noMemSize,
+                  const char* cartRom, const char* pakPath)
 {
     roms = RomSet{};
+    *report = halt::RomReport{};
     if (!sdMount()) return RomError::NoCard;
 
     // A ROM pak first: it is the slot, with no Disk BASIC or HDB-DOS. Anything wrong with it
@@ -144,23 +149,31 @@ RomError loadRoms(RomSet& roms, const char** failedName, size_t* expected, const
         else Serial.printf("rom: %s%s %s, using disk11.rom (Disk BASIC)\n", kRomDir, cartRom, romErrorText(e));
     }
 
-    static const struct { const char* name; size_t size; } kFiles[] = {
-        {"coco3.rom", kCoco3RomSize},
-        {"disk11.rom", kDiskRomSize},
-    };
+    // Every required ROM is tried, so that the halt screen names all that are wrong.
+    halt::RomNeed need[2];
+    const int n = halt::requiredRoms(roms.disk || roms.pak, need);
     uint8_t** const slots[] = {&roms.coco3, &roms.disk};
-    for (size_t i = 0; i < 2; i++) {
-        if (i == 1 && (roms.disk || roms.pak)) break;
-        const RomError e = loadOne(kFiles[i].name, kFiles[i].size, slots[i]);
-        if (e != RomError::Ok) {
+    for (int i = 0; i < n; i++) {
+        long actual = -1;
+        const RomError e = loadOne(need[i].name, need[i].size, slots[i], &actual);
+        if (e == RomError::NoMemory) {
             freeRoms(roms);
             heap_caps_free(roms.pak);
             roms = RomSet{};
-            *failedName = kFiles[i].name;
-            *expected = kFiles[i].size;
+            *report = halt::RomReport{};
+            *noMemName = need[i].name;
+            *noMemSize = need[i].size;
             return e;
         }
-        if (i == 1) roms.cartName = kFiles[i].name;
+        if (e == RomError::Missing) report->add(need[i], halt::RomFault::Missing);
+        else if (e == RomError::BadSize) report->add(need[i], halt::RomFault::BadSize, actual);
+        else if (i == 1) roms.cartName = need[i].name;
+    }
+    if (report->count) {
+        freeRoms(roms);
+        heap_caps_free(roms.pak);
+        roms = RomSet{};
+        return RomError::Missing;
     }
     s_cartLoaded = roms.cartName;
     return RomError::Ok;
