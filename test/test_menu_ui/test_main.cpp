@@ -99,7 +99,7 @@ static void test_midnight_tokens()
                               t.chip_bg, t.chip_fg, t.foot, t.panel, t.icon_shadow};
     for (int i = 0; i < 19; i++) TEST_ASSERT_EQUAL_HEX16(want[i], got[i]);
     TEST_ASSERT_EQUAL_HEX16(MC_GREEN, MC_LED_ACTIVE);
-    TEST_ASSERT_EQUAL_HEX16(MC_DGREEN, MC_LED_MOUNTED);
+    TEST_ASSERT_EQUAL_HEX16(MC_GREEN, MC_LED_MOUNTED);
     TEST_ASSERT_EQUAL_HEX16(MC_D, MC_LED_EMPTY);
     TEST_ASSERT_EQUAL_HEX16(MC_GREEN, MC_BADGE_FLOPPY);
     TEST_ASSERT_EQUAL_HEX16(MC_ORANGE, MC_BADGE_HD);

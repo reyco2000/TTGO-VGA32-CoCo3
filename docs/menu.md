@@ -191,7 +191,7 @@ connected. Then the 4x2 cards (136x66 from (36,30)), each with its large icon fr
 with a `sel_ring` ring and a faux-bold label. Badges: Disks the number of mounted drives,
 Cartridge `ON` while a pak runs (`cartRunning()`), Setup `ON` while the WiFi is connected.
 Under the grid, a one-line description of the selected tile (`kTileDesc`). The status bar
-(`foot`, under a separator at y 200) holds the drive strip (D0, D1, HD0, HD1: an LED, DGREEN
+(`foot`, under a separator at y 200) holds the drive strip (D0, D1, HD0, HD1: an LED, GREEN
 mounted or D empty, the id, the image name or `- empty -`, cut to the column) and the key bar.
 The screens not yet restyled (About, the Key Mapper, Debug) paint only their old 560x192 box, so after a Midnight screen the
 rest of the buffer is cleared to black first (`midnightShown_`). A Midnight screen clears the
@@ -226,7 +226,7 @@ glyphs), separator and Lists key bar. The four drives are cards (`ui_drive_card`
 30 high at a pitch of 34 from y 30 (the guide says 32 and 36; that would put New blank disk's row
 on the status line at y 202): the floppy or hard-disk row icon at (+6,+9), the `_EMPTY` one when
 the drive is empty; line 1 the id (`DRIVE 0`, `DRIVE 1`, `HARD DISK 0`, `HARD DISK 1`) in
-`accent` with an LED at the right end (7x6, a K border round DGREEN mounted or D empty, as the
+`accent` with an LED at the right end (7x6, a K border round GREEN mounted or D empty, as the
 main menu's drive strip; no activity LED); line 2 the image name in `text` (`label_sel` on the
 selected card) or `- empty -` in `faint`, cut with a `~` to the card. A card is `card` with its
 `card_hi` top line (and a `card_lo` shadow, invisible on `win`), or, selected, `sel` with a

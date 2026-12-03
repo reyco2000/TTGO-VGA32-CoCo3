@@ -533,8 +533,10 @@ MENU_MC_COLOUR(PURPLE, 170, 85, 255, 0xAABF);
 static_assert(MC_NAVY == MenuCanvas::kIconShadow565, "the icons' shadow is NAVY");
 
 // STYLE_GUIDE 3.2, fixed meanings: the same in every theme.
+// No activity LED is drawn, so MC_LED_ACTIVE and MC_LED_MOUNTED are the same light green now
+// (owner, Task 64b); both names stay.
 constexpr uint16_t MC_LED_ACTIVE = MC_GREEN;
-constexpr uint16_t MC_LED_MOUNTED = MC_DGREEN;
+constexpr uint16_t MC_LED_MOUNTED = MC_GREEN;
 constexpr uint16_t MC_LED_EMPTY = MC_D;
 constexpr uint16_t MC_BADGE_FLOPPY = MC_GREEN;      // D0 / D1, with MC_BADGE_TEXT
 constexpr uint16_t MC_BADGE_HD = MC_ORANGE;         // HD0 / HD1, with MC_BADGE_TEXT
@@ -1580,7 +1582,7 @@ UiRect ui_desc(C& c, const char* text)
     return r;
 }
 
-// Column k (0..3) of the drive strip: a 7x6 LED (DGREEN mounted, D empty, a K border), the id
+// Column k (0..3) of the drive strip: a 7x6 LED (GREEN mounted, D empty, a K border), the id
 // in accent, then the name in text or "- empty -" in faint, cut to the column with a ~.
 inline UiRect ui_strip_rect(int k) { return {UI_BODY_X + k * UI_STRIP_COL_W, UI_STRIP_Y, UI_STRIP_COL_W, 8}; }
 
@@ -1788,7 +1790,7 @@ static_assert(ui_row_rect(ui_row_y(1, UI_DISKS_ROW_Y0)).y + UI_ROW_PITCH <= ui_s
               "the two rows are over the status line");
 
 // The LED of a drive card, at the end of its first line: 7x6, a K border round the state's
-// colour (DGREEN mounted, D empty), as the drive strip's.
+// colour (GREEN mounted, D empty), as the drive strip's.
 inline UiRect ui_drive_led_rect(int y) { return {UI_BODY_X + UI_BODY_W - 15, y + 5, 7, 6}; }
 
 // Drive card k (STYLE_GUIDE 5.2, 7.2): the floppy or hard-disk row icon (its _EMPTY one when

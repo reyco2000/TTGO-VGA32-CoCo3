@@ -107,7 +107,7 @@ Fixed meanings:
 | Meaning | Colours |
 |---|---|
 | LED activity | GREEN |
-| LED mounted, idle | DGREEN |
+| LED mounted, idle | GREEN |
 | LED empty | D |
 | Floppy mount badge `D0`/`D1` | GREEN with K text |
 | Hard-disk mount badge `HD0`/`HD1` | ORANGE with K text |

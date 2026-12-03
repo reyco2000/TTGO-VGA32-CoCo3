@@ -2092,7 +2092,7 @@ void test_main_menu_frame_badges_and_strip()
     TEST_ASSERT_EQUAL_CHAR('~', hd1->s.back());
     const UiRect col = ui_strip_rect(3);
     TEST_ASSERT_TRUE(hd1->x + int(hd1->s.size()) * 8 <= col.x + col.w);
-    // The LEDs: mounted DGREEN, empty D.
+    // The LEDs: mounted GREEN, empty D.
     TEST_ASSERT_EQUAL_HEX8(raw(MC_LED_MOUNTED), px(ui_strip_rect(0).x + 3, UI_STRIP_Y + 3));
     TEST_ASSERT_EQUAL_HEX8(raw(MC_LED_EMPTY), px(ui_strip_rect(1).x + 3, UI_STRIP_Y + 3));
 }
@@ -7124,7 +7124,7 @@ void test_disks_and_browser_paint_the_window_in_midnight_colours_only()
     }
 }
 
-// STYLE_GUIDE 7.2: a card per drive, its icon (the empty one when empty), the LED DGREEN
+// STYLE_GUIDE 7.2: a card per drive, its icon (the empty one when empty), the LED GREEN
 // mounted or D empty, the selected card sel with its sel_ring ring 2 px out, the others card.
 void test_drive_cards_show_empty_and_mounted()
 {
