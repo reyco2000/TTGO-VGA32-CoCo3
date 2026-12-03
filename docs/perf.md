@@ -354,7 +354,12 @@ lines, no overruns and no audio underruns. The input task's stack low point was 
 Task 59: back to 8 bits a pixel for the GUI redesign, which uses all 64 colours. Each byte is
 the device pixel, already in the FIFO's order, and `drawLine` copies a line's 640 bytes with
 `memcpy` (IRAM); the buffer is 153.6 KB. This is the read volume of Task 31's copy again.
-Board numbers pending.
+On the board (VGA_STATS 460c0e2, 39 one-second windows with the menu open, read from
+`/api/video`) maxCallback was mostly 20-21k, avgCycles 6.0k and core 0 about 40% (27% with the
+menu closed). While the owner moved around the menu, 4 windows went over 28000, peak 29774,
+with 1 overrun each: the repaints write PSRAM while the interrupt reads it. Late lines were
+0-2 a second, as with the menu closed. Nothing was visible: no flicker, and the menu looks as
+before. The owner accepted this cost for the 64 colours.
 
 The figures below were taken before either skip, with the old 40x20 cell menu. The whole-screen overlay adds about 4000 cycles to the callback and 12 points of core 0,
 because every line now also draws 40 cells over the picture it has rendered. 25360 is
