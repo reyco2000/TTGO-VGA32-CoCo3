@@ -314,18 +314,21 @@ Positions are the source's (`tools/gui_poc/screens.py`) moved to the 640x240 fra
 
 ### 7.2 Disks (`MenuScreen::Disks`) and Browser (`MenuScreen::Browser`): `poc/03`, `poc/03b`
 
-**Disks**: the four drives as cards (§5.2), width 580, height 32, pitch 36, from y 30:
+**Disks**: the four drives as cards (§5.2), width 580, height 30, pitch 34, from y 30
+(32/36 would put the last row on the status line at y 202):
 
 - Icon: floppy for Drive 0/1, hard disk for Hard disk 0/1; the empty variant when empty.
 - Line 1 (8x8): `DRIVE n` / `HARD DISK n` in `accent`, and a status LED on the right.
 - Line 2 (8x8): the image name in `text`, or `- empty -` in `faint`.
-- Below the cards, from y 176: the `Eject` and `New blank disk` rows (§5.3) with a pill for
+- Below the cards, from y 166: the `Eject` and `New blank disk` rows (§5.3) with a pill for
   their drive. No help panel on this screen: there is no room for it.
 
 **Browser** (disks and paks), x 30 to 610, y 30 to 208:
 
-- Header row: `NAME` and `SIZE` (8x8 `faint`), a hairline at +13.
-- Rows at pitch 14 from +16 (11 rows). Icon at +6; name at +40 (folders YELLOW); size right-aligned at width-14 when known.
+- Header row: `NAME` and the position `n/m` (8x8 `faint`; the folder list has no sizes, so no
+  `SIZE` column), a hairline at +13.
+- Rows at pitch 14 from +16 (10 rows: the page size PgUp/PgDn use). Icon at +6; name at +40
+  (folders YELLOW, `<DIR>` on the right).
 - Type icons: folder, up, floppy (`.dsk`), hard disk (`.vhd`), cart (`.ccc`, `.rom`).
 - Mount badges after mounted names: `D0`/`D1` GREEN, `HD0`/`HD1` ORANGE.
 - Selection bar: `sel` r1, height 14. Scrollbar: track 3 px `card`, thumb `accent`.
