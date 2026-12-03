@@ -298,12 +298,20 @@ changed them.
 **Debug** (STYLE_GUIDE 7.5): the window, header (the page's name: `CPU / GIME Status`, `Memory Hex
 Dump`, `Dump RAM to SD`), separator and key bar with the page's keys as keycaps (`←→ Page`, `ENTER
 To serial`, `ESC Back`, `F3 Exit`; Memory adds `↑↓ Scroll` and `0-F Address`; the dump `ENTER
-Save` (or `Save another`), and `ESC Cancel` alone while it runs). The pages keep their dense
-layout (8x8 lines from y 42): headings `faint`; in a line, labels (`PC=`, `FF90:`, `MMU`) `dim`,
-values `text`, a byte not read (`--`) `faint` (`dbgClassify`); a value that differs from the
-snapshot shown before is `accent` until the next one. A new page (or a dump's new phase) paints
-the window; after that a new snapshot repaints only the lines that changed (or had accent), an
-address digit the field (`chip_fg` on `chip_bg`) and the rows, a dump step the new part of the bar
+Save` (or `Save another`), and `ESC Cancel` alone while it runs). Text is 8x8: titles `faint`,
+labels and headers `dim`, values `text`, a byte not read (`--`) `faint`; a value that differs from
+the snapshot shown before is `accent` until the next one. The Status page is three outlined
+tables, each under its title: on top, side by side, `CPU Registers (MC6809)` (or `HD6309`) as
+label | value cells, three pairs a row (PC X A, S Y B, U DP CC with its flags, and W V MD with
+native or emulation on an HD6309, a row more: another CPU is a new frame) and Cycles across the
+last row; and `GIME State`, a label row over a value row (MMU, Task, VMODE, VRES, VOFF) over the
+MMU's banks (`+0`..`+7`, a row a task, `$FFA0` and `$FFA8`, the active task's label marked with a
+triangle and in `text`); under both, as wide, `GIME Registers` $FF90-$FF9F (`+0`..`+F` over the 16
+values). Side by side because stacked they do not fit the body. The rules are the Memory table's
+(below), painted with the page; a new snapshot repaints only the value cells that changed (or had
+accent), never the rules. Serial's Print keeps the text lines (`dbgStatusLine`). A new page (or a
+dump's new phase) paints the window; after that an address digit repaints the field (`chip_fg` on
+`chip_bg`) and the rows, a dump step the new part of the bar
 (`card` outline, `card_lo`, `accent` fill) and its percentage. On the dump page the prompt is
 `accent`, `Do not remove the card` `warn`, an error RED (`MC_ERROR`). The Memory page is a table
 of outlined cells under its address line: a header row (`+0`..`+F`) and an address column (`$XXXX`),

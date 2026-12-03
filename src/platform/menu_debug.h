@@ -8,7 +8,8 @@
 // is written again after that (sv_debug_invalidate), so typing an address does not flicker;
 // now only the lines that changed, on the Midnight window (STYLE_GUIDE 7.5): the page's name
 // in the header, its keys in the key bar, labels dim, values text, changed values accent; the
-// Memory page as a table of outlined cells, of which a new read repaints only those that change.
+// Status and Memory pages as tables of outlined cells, of which a new snapshot or read repaints
+// only those that change.
 //
 // What it knows nothing of: the machine and the card. menu.cpp reads the machine on core 1
 // (the same request slot as /api/registers and /api/mem) into DebugState and DebugWindow,
@@ -100,7 +101,7 @@ inline int dbgHexLine(char* out, uint32_t addr, const uint8_t* b, uint16_t unrea
 // perform_dump's address width for a RAM of size bytes.
 inline int dbgRamDigits(uint32_t size) { return size > 0x100000 ? 6 : size > 0x10000 ? 5 : 4; }
 
-// The Status page's lines, for the screen and for Serial: kDbgStatusHeadCpu and
+// The Status page's lines, for Serial (the screen's tables since Task 65d: dbgStatusValue): kDbgStatusHeadCpu and
 // kDbgStatusHeadGime are headings, the rest data. Up to 60 characters each.
 enum : int {
     kDbgStatusHeadCpu, kDbgStatusPc, kDbgStatusX, kDbgStatusCc, kDbgStatusCycles,
@@ -165,6 +166,69 @@ inline void dbgStatusLine(const DebugState& s, int i, char* out, size_t cap)
     }
     default:
         break;
+    }
+}
+
+// The Status page's tables on the screen (Task 65d): each value cell's text. dbgStatusLine stays
+// the text for Serial. The HD6309's W, V and MD are "" on an MC6809. kDbgVTaskRow + t is task t's
+// row label in the MMU table, the active task marked with a triangle.
+enum : int {
+    kDbgVPc, kDbgVS, kDbgVU, kDbgVX, kDbgVY, kDbgVDp, kDbgVA, kDbgVB, kDbgVCc, kDbgVW, kDbgVV, kDbgVMd, kDbgVCycles,
+    kDbgVMmu, kDbgVTask, kDbgVVmode, kDbgVVres, kDbgVVoff,
+    kDbgVGime,                          // 16: $FF90-$FF9F
+    kDbgVBank = kDbgVGime + 16,         // 16: $FFA0-$FFAF, task 0's 8 then task 1's
+    kDbgVTaskRow = kDbgVBank + 16,      // 2
+    kDbgValues = kDbgVTaskRow + 2
+};
+static_assert(kDbgValues <= 64, "a bit a value in DebugScreen's accent mask");
+inline void dbgStatusValue(const DebugState& s, int v, char* out, size_t cap)
+{
+    const emu::Regs6809& r = s.r;
+    out[0] = 0;
+    if (v >= kDbgVGime && v < kDbgVGime + 16) {
+        snprintf(out, cap, "%02X", unsigned(s.gime[v - kDbgVGime]));
+        return;
+    }
+    if (v >= kDbgVBank && v < kDbgVBank + 16) {
+        snprintf(out, cap, "%02X", unsigned(s.mmu[v - kDbgVBank]));
+        return;
+    }
+    if (v >= kDbgVTaskRow && v < kDbgValues) {
+        const int t = v - kDbgVTaskRow;
+        snprintf(out, cap, "%c%d FF%02X", (s.gime[1] & 1) == t ? '\x10' : ' ', t, 0xA0 + t * 8);
+        return;
+    }
+    switch (v) {
+    case kDbgVPc: snprintf(out, cap, "%04X", unsigned(r.pc)); break;
+    case kDbgVS:  snprintf(out, cap, "%04X", unsigned(r.s)); break;
+    case kDbgVU:  snprintf(out, cap, "%04X", unsigned(r.u)); break;
+    case kDbgVX:  snprintf(out, cap, "%04X", unsigned(r.x)); break;
+    case kDbgVY:  snprintf(out, cap, "%04X", unsigned(r.y)); break;
+    case kDbgVDp: snprintf(out, cap, "%02X", unsigned(r.dp)); break;
+    case kDbgVA:  snprintf(out, cap, "%02X", unsigned(r.a)); break;
+    case kDbgVB:  snprintf(out, cap, "%02X", unsigned(r.b)); break;
+    case kDbgVCc: {
+        char f[9];
+        static const char kFlags[] = "EFHINZVC";
+        for (int b = 0; b < 8; b++) f[b] = (r.cc & (0x80 >> b)) ? kFlags[b] : '-';
+        f[8] = 0;
+        snprintf(out, cap, "%02X %s", unsigned(r.cc), f);
+        break;
+    }
+    case kDbgVW:  if (s.hd6309) snprintf(out, cap, "%04X", unsigned(r.w)); break;
+    case kDbgVV:  if (s.hd6309) snprintf(out, cap, "%04X", unsigned(r.v)); break;
+    case kDbgVMd:
+        if (s.hd6309) snprintf(out, cap, "%02X %s", unsigned(r.md), (r.md & 1) ? "native" : "emulation");
+        break;
+    case kDbgVCycles: snprintf(out, cap, "%llu", (unsigned long long)s.cycles); break;
+    case kDbgVMmu:    snprintf(out, cap, "%s", (s.gime[0] & 0x40) ? "On" : "Off"); break;
+    case kDbgVTask:   snprintf(out, cap, "%d", s.gime[1] & 1); break;
+    case kDbgVVmode:  snprintf(out, cap, "%02X", unsigned(s.gime[8])); break;
+    case kDbgVVres:   snprintf(out, cap, "%02X", unsigned(s.gime[9])); break;
+    case kDbgVVoff:
+        snprintf(out, cap, "%05X", unsigned((uint32_t(s.gime[13]) << 8 | s.gime[14]) << 3));
+        break;
+    default: break;
     }
 }
 
@@ -305,7 +369,7 @@ constexpr int kDbgNoteCols = 40;      // the status line
 
 // --- the screen ---------------------------------------------------------------------
 
-// How a Status or Memory line is coloured (STYLE_GUIDE 7.5: labels dim, values text, changes
+// How a Status or Memory line was coloured before the tables (kept, pure and tested; no longer on screen) (STYLE_GUIDE 7.5: labels dim, values text, changes
 // accent): each character's class. A line is segments split by two or more spaces; in each, the
 // label runs through its first '=' or ':' ("PC=", "FF90:", "Task 0 FFA8:"), or, with neither,
 // is its first word when that starts with a letter and is not hex ("MMU", "Task"); the rest is
@@ -503,6 +567,133 @@ public:
                : r < 0 ? menudraw::UiRect{kTabX + 9, tabRowY(r) + 4, 32, 8}
                        : menudraw::UiRect{kTabX + 5, tabRowY(r) + 4, 40, 8};
     }
+    // The Status page (Task 65d): three tables in the Memory table's style (rows of kTabRowH, 1-px
+    // rules, card for the box, a header's rule and the group rules, panel for the light grid). On
+    // top, side by side, the CPU's registers (label | value cells, three groups of a label and a
+    // value a row, Cycles across the last row; an HD6309 adds a row for W, V and MD) and the GIME's
+    // state (a label row over a value row: MMU, Task, VMODE, VRES, VOFF; under it the MMU's banks,
+    // a header row +0..+7 and a row a task, the active one marked). Under both, as wide as the two,
+    // the GIME's registers $FF90-$FF9F: a header row +0..+F over the 16 values. Each table under
+    // its title (faint). Side by side on top, because the three stacked do not fit 171 px of body
+    // and the CPU's and the state's tables are about half the window wide each.
+    enum : int { kStCpu, kStState, kStMmu, kStGime, kStTabs };
+    static constexpr int kStCpuW = 257, kStRightW = 249, kStGap = 16, kStW = kStCpuW + kStGap + kStRightW;
+    static constexpr int kStX = menudraw::UI_WX + (menudraw::UI_WW - kStW) / 2, kStRightX = kStX + kStCpuW + kStGap;
+    static constexpr int kStTitleY = menudraw::UI_BODY_Y + 4, kStTopY = kStTitleY + 12;
+    static constexpr int kStMmuY = kStTopY + 2 * kTabRowH + 1 + 8;
+    static constexpr int kStGimeTitleY = kStMmuY + 3 * kTabRowH + 1 + 11, kStGimeY = kStGimeTitleY + 12;
+    static constexpr int stTabX(int t) { return t == kStState || t == kStMmu ? kStRightX : kStX; }
+    static constexpr int stTabY(int t) { return t == kStMmu ? kStMmuY : t == kStGime ? kStGimeY : kStTopY; }
+    static constexpr int stTabRows(int t, bool hd6309) { return t == kStCpu ? (hd6309 ? 5 : 4) : t == kStMmu ? 3 : 2; }
+    static constexpr int stTabH(int t, bool hd6309) { return stTabRows(t, hd6309) * kTabRowH + 1; }
+    static constexpr int stTabW(int t) { return t == kStGime ? kStW : t == kStCpu ? kStCpuW : kStRightW; }
+    // The x offsets of row row's vertical rules in table t (the first 0, the last the right edge);
+    // heavy gets a bit a rule that is card. Returns how many.
+    static int stCols(int t, int row, bool hd6309, const int16_t** cols, uint32_t* heavy)
+    {
+        static constexpr int16_t kCpu[7] = {0, 24, 64, 88, 128, 152, 256}, kCycles[3] = {0, 64, 256};
+        static constexpr int16_t kState[6] = {0, 50, 100, 150, 199, 248};
+        static constexpr int16_t kMmu[10] = {0, 64, 87, 110, 133, 156, 179, 202, 225, 248};
+        static constexpr int16_t kGime[18] = {0, 57, 86, 115, 144, 173, 202, 231, 260, 289, 318, 347, 376, 405, 434, 463, 492, 521};
+        switch (t) {
+        case kStCpu:
+            if (row == stTabRows(t, hd6309) - 1) {
+                *cols = kCycles;
+                *heavy = 7;
+                return 3;
+            }
+            *cols = kCpu;
+            *heavy = 0x55;
+            return 7;
+        case kStState: *cols = kState; *heavy = 1u | 1u << 5; return 6;
+        case kStMmu:   *cols = kMmu; *heavy = 1u | 1u << 1 | 1u << 5 | 1u << 9; return 10;
+        default:       *cols = kGime; *heavy = 1u | 1u << 1 | 1u << 5 | 1u << 9 | 1u << 13 | 1u << 17; return 18;
+        }
+    }
+    // Whether the rule over row r of table t (r = its rows: the bottom edge) is card: the box and
+    // a header's rule.
+    static constexpr bool stHeavyRow(int t, int r, bool hd6309)
+    {
+        return r == 0 || r == stTabRows(t, hd6309) || (t != kStCpu && r == 1);
+    }
+    // A text cell: table, row (-1: the CPU table's last, Cycles), column (between the row's
+    // rules col and col + 1), characters, and a label (fixed, dim) or a dbgStatusValue. Row 3 of
+    // the CPU table is the HD6309's.
+    struct StCell {
+        int8_t tab, row, col, chars, value;
+        const char* label;
+    };
+    static constexpr int kStCells = 97;
+    static const StCell* stCells()
+    {
+        static constexpr StCell k[kStCells] = {
+            {kStCpu, 0, 0, 2, -1, "PC"}, {kStCpu, 0, 1, 4, kDbgVPc, nullptr},  {kStCpu, 0, 2, 2, -1, "X"},
+            {kStCpu, 0, 3, 4, kDbgVX, nullptr}, {kStCpu, 0, 4, 2, -1, "A"},     {kStCpu, 0, 5, 2, kDbgVA, nullptr},
+            {kStCpu, 1, 0, 2, -1, "S"},  {kStCpu, 1, 1, 4, kDbgVS, nullptr},   {kStCpu, 1, 2, 2, -1, "Y"},
+            {kStCpu, 1, 3, 4, kDbgVY, nullptr}, {kStCpu, 1, 4, 2, -1, "B"},     {kStCpu, 1, 5, 2, kDbgVB, nullptr},
+            {kStCpu, 2, 0, 2, -1, "U"},  {kStCpu, 2, 1, 4, kDbgVU, nullptr},   {kStCpu, 2, 2, 2, -1, "DP"},
+            {kStCpu, 2, 3, 2, kDbgVDp, nullptr}, {kStCpu, 2, 4, 2, -1, "CC"},   {kStCpu, 2, 5, 11, kDbgVCc, nullptr},
+            {kStCpu, 3, 0, 2, -1, "W"},  {kStCpu, 3, 1, 4, kDbgVW, nullptr},   {kStCpu, 3, 2, 2, -1, "V"},
+            {kStCpu, 3, 3, 4, kDbgVV, nullptr}, {kStCpu, 3, 4, 2, -1, "MD"},    {kStCpu, 3, 5, 12, kDbgVMd, nullptr},
+            {kStCpu, -1, 0, 6, -1, "Cycles"}, {kStCpu, -1, 1, 20, kDbgVCycles, nullptr},
+            {kStState, 0, 0, 3, -1, "MMU"}, {kStState, 0, 1, 4, -1, "Task"}, {kStState, 0, 2, 5, -1, "VMODE"},
+            {kStState, 0, 3, 4, -1, "VRES"}, {kStState, 0, 4, 4, -1, "VOFF"},
+            {kStState, 1, 0, 3, kDbgVMmu, nullptr}, {kStState, 1, 1, 1, kDbgVTask, nullptr},
+            {kStState, 1, 2, 2, kDbgVVmode, nullptr}, {kStState, 1, 3, 2, kDbgVVres, nullptr},
+            {kStState, 1, 4, 5, kDbgVVoff, nullptr},
+            {kStMmu, 0, 0, 4, -1, "Task"}, {kStMmu, 0, 1, 2, -1, "+0"}, {kStMmu, 0, 2, 2, -1, "+1"},
+            {kStMmu, 0, 3, 2, -1, "+2"}, {kStMmu, 0, 4, 2, -1, "+3"}, {kStMmu, 0, 5, 2, -1, "+4"},
+            {kStMmu, 0, 6, 2, -1, "+5"}, {kStMmu, 0, 7, 2, -1, "+6"}, {kStMmu, 0, 8, 2, -1, "+7"},
+            {kStMmu, 1, 0, 7, kDbgVTaskRow, nullptr}, {kStMmu, 1, 1, 2, kDbgVBank + 0, nullptr},
+            {kStMmu, 1, 2, 2, kDbgVBank + 1, nullptr}, {kStMmu, 1, 3, 2, kDbgVBank + 2, nullptr},
+            {kStMmu, 1, 4, 2, kDbgVBank + 3, nullptr}, {kStMmu, 1, 5, 2, kDbgVBank + 4, nullptr},
+            {kStMmu, 1, 6, 2, kDbgVBank + 5, nullptr}, {kStMmu, 1, 7, 2, kDbgVBank + 6, nullptr},
+            {kStMmu, 1, 8, 2, kDbgVBank + 7, nullptr},
+            {kStMmu, 2, 0, 7, kDbgVTaskRow + 1, nullptr}, {kStMmu, 2, 1, 2, kDbgVBank + 8, nullptr},
+            {kStMmu, 2, 2, 2, kDbgVBank + 9, nullptr}, {kStMmu, 2, 3, 2, kDbgVBank + 10, nullptr},
+            {kStMmu, 2, 4, 2, kDbgVBank + 11, nullptr}, {kStMmu, 2, 5, 2, kDbgVBank + 12, nullptr},
+            {kStMmu, 2, 6, 2, kDbgVBank + 13, nullptr}, {kStMmu, 2, 7, 2, kDbgVBank + 14, nullptr},
+            {kStMmu, 2, 8, 2, kDbgVBank + 15, nullptr},
+            {kStGime, 0, 0, 4, -1, "Addr"}, {kStGime, 0, 1, 2, -1, "+0"}, {kStGime, 0, 2, 2, -1, "+1"},
+            {kStGime, 0, 3, 2, -1, "+2"}, {kStGime, 0, 4, 2, -1, "+3"}, {kStGime, 0, 5, 2, -1, "+4"},
+            {kStGime, 0, 6, 2, -1, "+5"}, {kStGime, 0, 7, 2, -1, "+6"}, {kStGime, 0, 8, 2, -1, "+7"},
+            {kStGime, 0, 9, 2, -1, "+8"}, {kStGime, 0, 10, 2, -1, "+9"}, {kStGime, 0, 11, 2, -1, "+A"},
+            {kStGime, 0, 12, 2, -1, "+B"}, {kStGime, 0, 13, 2, -1, "+C"}, {kStGime, 0, 14, 2, -1, "+D"},
+            {kStGime, 0, 15, 2, -1, "+E"}, {kStGime, 0, 16, 2, -1, "+F"},
+            {kStGime, 1, 0, 5, -1, "$FF90"}, {kStGime, 1, 1, 2, kDbgVGime + 0, nullptr},
+            {kStGime, 1, 2, 2, kDbgVGime + 1, nullptr}, {kStGime, 1, 3, 2, kDbgVGime + 2, nullptr},
+            {kStGime, 1, 4, 2, kDbgVGime + 3, nullptr}, {kStGime, 1, 5, 2, kDbgVGime + 4, nullptr},
+            {kStGime, 1, 6, 2, kDbgVGime + 5, nullptr}, {kStGime, 1, 7, 2, kDbgVGime + 6, nullptr},
+            {kStGime, 1, 8, 2, kDbgVGime + 7, nullptr}, {kStGime, 1, 9, 2, kDbgVGime + 8, nullptr},
+            {kStGime, 1, 10, 2, kDbgVGime + 9, nullptr}, {kStGime, 1, 11, 2, kDbgVGime + 10, nullptr},
+            {kStGime, 1, 12, 2, kDbgVGime + 11, nullptr}, {kStGime, 1, 13, 2, kDbgVGime + 12, nullptr},
+            {kStGime, 1, 14, 2, kDbgVGime + 13, nullptr}, {kStGime, 1, 15, 2, kDbgVGime + 14, nullptr},
+            {kStGime, 1, 16, 2, kDbgVGime + 15, nullptr},
+        };
+        return k;
+    }
+    // Whether a cell is on show (the HD6309's row on an HD6309 only), and its row.
+    static bool stCellShown(const StCell& c, bool hd6309) { return !(c.tab == kStCpu && c.row == 3 && !hd6309); }
+    static int stCellRow(const StCell& c, bool hd6309) { return c.row < 0 ? stTabRows(c.tab, hd6309) - 1 : c.row; }
+    // Where a cell's text goes: 4 px in from its left rule in the CPU table, centred in the others
+    // (in a 23-px cell, also 4 px in, as the Memory table's), 4 px under its top rule.
+    static menudraw::UiRect stCellText(const StCell& c, bool hd6309)
+    {
+        const int r = stCellRow(c, hd6309);
+        const int16_t* cols;
+        uint32_t heavy;
+        stCols(c.tab, r, hd6309, &cols, &heavy);
+        const int w = cols[c.col + 1] - cols[c.col], tw = c.chars * 8;
+        const int in = c.tab == kStCpu ? 4 : 1 + (w - 1 - tw) / 2;
+        return {stTabX(c.tab) + cols[c.col] + in, stTabY(c.tab) + r * kTabRowH + 4, tw, 8};
+    }
+    // The titles: the CPU's (22 characters, its name in it), the GIME state's, the registers'.
+    static constexpr menudraw::UiRect stTitle(int i)
+    {
+        return i == 0 ? menudraw::UiRect{kStX, kStTitleY, 22 * 8, 8}
+               : i == 1 ? menudraw::UiRect{kStRightX, kStTitleY, 10 * 8, 8}
+                        : menudraw::UiRect{kStX, kStGimeTitleY, 14 * 8, 8};
+    }
     static constexpr int kBarW = 400, kBarH = 12;
     static constexpr int kLinesMax = 12;
     // The dump page's lines start 4 lower; its bar is 46 under them, the percentage after it.
@@ -510,14 +701,11 @@ public:
 
 private:
     // The frame on show: a page, or the dump page in one of its phases (the keys change).
-    int frameKey() const { return page() == DebugPage::DumpRam ? 16 + int(dump_.phase) : page_; }
-
-    // Where the Status page's line i is.
-    static int statusY(int i)
+    // The Status page's CPU table has a row more on an HD6309: another CPU is another frame.
+    int frameKey() const
     {
-        int y = kY + (i >= kDbgStatusHeadGime ? 4 : 0);
-        for (int j = 0; j < i; j++) y += (j == kDbgStatusHeadCpu || j == kDbgStatusHeadGime) ? kLh + 2 : kLh;
-        return y;
+        if (page() == DebugPage::DumpRam) return 16 + int(dump_.phase);
+        return page() == DebugPage::Status && state_.hd6309 ? 8 : page_;
     }
     // The y of the dump page's text line i, in the phase on show.
     int dumpLineY(int i) const
@@ -534,7 +722,8 @@ private:
         int n = 0;
         switch (page()) {
         case DebugPage::Status:
-            for (int i = 0; i < kDbgStatusLines; i++) out[n++] = {kX, statusY(i), kDbgCols * 8, 8};
+            for (int i = 0; i < 3; i++) out[n++] = stTitle(i);
+            for (int t = 0; t < kStTabs; t++) out[n++] = {stTabX(t), stTabY(t), stTabW(t), stTabH(t, state_.hd6309)};
             break;
         case DebugPage::Memory:
             out[n++] = {kTabX, kY, kAddrCols * 8, 8};
@@ -560,64 +749,96 @@ private:
         snprintf(line, sizeof line, "%-*s", cols, s);
         menudraw::ui_text_on(c, 1, line, x, y, fg, menudraw::theme().win, cols);
     }
-    // A Status or Memory line padded to cols, coloured by dbgClassify: labels dim, values text,
-    // Missing faint; with was, a value character that differs from was's is accent. Each run of a
-    // colour is one text with its cells, so the line is written once. Returns whether any was.
+    // Table t's rules and the cells' padding, each pixel once, with holes for its cells' text
+    // (painted after it), as paintGrid: a rule row is card or panel across, card where a card
+    // rule of the row over it or under it crosses it.
     template<class C>
-    static bool segLine(C& c, int x, int y, const char* s, const char* was, int cols)
+    static void paintStTab(C& c, int t, bool hd6309)
     {
         using namespace menudraw;
-        const MenuTheme& t = theme();
-        char line[kDbgCols + 1];
-        uint8_t cls[kDbgCols];
-        snprintf(line, sizeof line, "%-*s", cols, s);
-        dbgClassify(line, cls, cols);
-        const int wn = was ? int(strlen(was)) : 0;
-        bool any = false;
-        const auto colour = [&](int i) -> uint16_t {
-            if (cls[i] == kDbgLabel) return t.dim;
-            if (cls[i] == kDbgMissing) return t.faint;
-            if (was && line[i] != ' ' && (i >= wn || was[i] != line[i])) {
-                any = true;
-                return t.accent;
+        const MenuTheme& th = theme();
+        const int x0 = stTabX(t), y0 = stTabY(t), rows = stTabRows(t, hd6309);
+        const StCell* cells = stCells();
+        for (int y = y0; y < y0 + rows * kTabRowH + 1; y++) {
+            const int rel = (y - y0) % kTabRowH, r = (y - y0) / kTabRowH;
+            UiSpan s[2 * 18 + 1];
+            UiRect holes[18];
+            int n = 0, nh = 0;
+            const int16_t* cols;
+            uint32_t heavy;
+            if (rel == 0) {
+                const bool hv = stHeavyRow(t, r, hd6309);
+                s[n++] = {x0, x0 + stTabW(t) - 1, hv ? th.card : th.panel};
+                for (int rr = r - 1; !hv && rr <= r; rr++) {
+                    if (rr < 0 || rr >= rows) continue;
+                    const int nc = stCols(t, rr, hd6309, &cols, &heavy);
+                    for (int i = 0; i < nc; i++)
+                        if (heavy & (1u << i)) s[n++] = {x0 + cols[i], x0 + cols[i], th.card};
+                }
+            } else {
+                s[n++] = {x0, x0 + stTabW(t) - 1, th.win};
+                const int nc = stCols(t, r, hd6309, &cols, &heavy);
+                for (int i = 0; i < nc; i++) s[n++] = {x0 + cols[i], x0 + cols[i], (heavy & (1u << i)) ? th.card : th.panel};
+                if (rel >= 4 && rel < 12)
+                    for (int k = 0; k < kStCells; k++)
+                        if (cells[k].tab == t && stCellShown(cells[k], hd6309) && stCellRow(cells[k], hd6309) == r)
+                            holes[nh++] = stCellText(cells[k], hd6309);
             }
-            return t.text;
-        };
-        int i = 0;
-        uint16_t run = colour(0);
-        while (i < cols) {
-            int e = i + 1;
-            while (e < cols && (line[e] == ' ' || colour(e) == run)) e++;
-            const char keep = line[e < cols ? e : cols];
-            line[e < cols ? e : cols] = 0;
-            ui_text_on(c, 1, line + i, x + i * 8, y, run, t.win);
-            line[e < cols ? e : cols] = keep;
-            i = e;
-            if (i < cols) run = colour(i);
+            ui_spans(c, y, s, n, holes, nh);
         }
-        return any;
+    }
+    // A cell's text padded to its characters, in fg on win.
+    template<class C>
+    static void paintStCell(C& c, const StCell& cell, bool hd6309, const char* s, uint16_t fg)
+    {
+        char buf[24];
+        snprintf(buf, sizeof buf, "%-*.*s", int(cell.chars), int(cell.chars), s);
+        const menudraw::UiRect at = stCellText(cell, hd6309);
+        menudraw::ui_text_on(c, 1, buf, at.x, at.y, fg, menudraw::theme().win, cell.chars);
+    }
+    // A value's colour: text, accent when changed; an MMU row's label dim, the active task's text.
+    static uint16_t stValueFg(const DebugState& s, int v, bool changed)
+    {
+        const menudraw::MenuTheme& t = menudraw::theme();
+        if (v >= kDbgVTaskRow) return (s.gime[1] & 1) == v - kDbgVTaskRow ? t.text : t.dim;
+        return changed ? t.accent : t.text;
     }
 
+    // The tables' rules, titles and labels with the page; after that a new snapshot repaints the
+    // value cells that changed (accent) or had accent (text again), nothing else.
     template<class C>
     void paintStatus(C& c, bool full)
     {
         using namespace menudraw;
+        const MenuTheme& t = theme();
         if (!full && !stateNew_) return;
-        char now[kDbgCols + 8], was[kDbgCols + 8];
-        for (int i = 0; i < kDbgStatusLines; i++) {
-            const uint16_t bit = uint16_t(1u << i);
-            const bool head = i == kDbgStatusHeadCpu || i == kDbgStatusHeadGime;
-            dbgStatusLine(state_, i, now, sizeof now);
-            was[0] = 0;
-            if (!full) dbgStatusLine(drawnState_, i, was, sizeof was);
-            const bool diff = !full && strcmp(now, was) != 0;
-            if (!full && !diff && !(accented_ & bit)) continue;
-            if (head) {
-                text(c, kX, statusY(i), now, theme().faint);
-                continue;
+        const bool hd = state_.hd6309;
+        const StCell* cells = stCells();
+        if (full) {
+            const UiRect a = stTitle(0), b = stTitle(1), g = stTitle(2);
+            text(c, a.x, a.y, hd ? "CPU Registers (HD6309)" : "CPU Registers (MC6809)", t.faint, 22);
+            text(c, b.x, b.y, "GIME State", t.faint, 10);
+            text(c, g.x, g.y, "GIME Registers", t.faint, 14);
+            for (int k = 0; k < kStTabs; k++) paintStTab(c, k, hd);
+            for (int k = 0; k < kStCells; k++)
+                if (cells[k].label && stCellShown(cells[k], hd)) paintStCell(c, cells[k], hd, cells[k].label, t.dim);
+            stAccent_ = 0;
+        }
+        char now[24], was[24];
+        for (int k = 0; k < kStCells; k++) {
+            const StCell& cell = cells[k];
+            if (cell.label || !stCellShown(cell, hd)) continue;
+            const uint64_t bit = uint64_t(1) << cell.value;
+            dbgStatusValue(state_, cell.value, now, sizeof now);
+            bool diff = full;
+            if (!full) {
+                dbgStatusValue(drawnState_, cell.value, was, sizeof was);
+                diff = strcmp(now, was) != 0;
+                if (!diff && !(stAccent_ & bit)) continue;
             }
-            const bool any = segLine(c, kX, statusY(i), now, diff ? was : nullptr, kDbgCols);
-            accented_ = any ? uint16_t(accented_ | bit) : uint16_t(accented_ & ~bit);
+            const bool acc = !full && diff && cell.value < kDbgVTaskRow;
+            paintStCell(c, cell, hd, now, stValueFg(state_, cell.value, acc));
+            stAccent_ = acc ? stAccent_ | bit : stAccent_ & ~bit;
         }
         drawnState_ = state_;
         stateNew_ = false;
@@ -814,13 +1035,14 @@ private:
     char note_[kDbgNoteCols + 1] = {};
     bool noteError_ = false;
     // What is painted: the frame (frameKey, -1 none), the snapshot and the window the lines show
-    // (a new one's changes are accent: accented_ holds the Status lines that have some,
-    // memAccent_ the Memory cells, a bit a byte as DebugWindow's unread),
+    // (a new one's changes are accent: stAccent_ holds the Status value cells that have it, a
+    // bit a dbgStatusValue, memAccent_ the Memory cells, a bit a byte as DebugWindow's unread),
     // the address field, the dump's bar and file, the note.
     DebugState drawnState_;
     DebugWindow drawnWindow_;
     bool stateNew_ = false, windowNew_ = false, dumpNew_ = false;
-    uint16_t accented_ = 0, drawnAddr_ = 0;
+    uint16_t drawnAddr_ = 0;
+    uint64_t stAccent_ = 0;
     uint16_t memAccent_[kDbgDumpRows] = {};
     int frame_ = -1, drawnPct_ = -1, drawnFile_ = -1;
     char drawnNote_[kDbgNoteCols + 1] = {};
@@ -828,3 +1050,10 @@ private:
 static_assert(DebugScreen::kTabX >= menudraw::UI_BODY_X && DebugScreen::kTabX + DebugScreen::kTabW <= menudraw::UI_BODY_X + menudraw::UI_BODY_W,
               "the Memory table is inside the body");
 static_assert(DebugScreen::kTabY + DebugScreen::kTabH <= menudraw::ui_status_line_rect().y, "the Memory table is over the status line");
+static_assert(DebugScreen::kStX >= menudraw::UI_BODY_X && DebugScreen::kStX + DebugScreen::kStW <= menudraw::UI_BODY_X + menudraw::UI_BODY_W,
+              "the Status tables are inside the body");
+static_assert(DebugScreen::kStMmuY + DebugScreen::stTabH(DebugScreen::kStMmu, true) < DebugScreen::kStGimeTitleY &&
+                  DebugScreen::kStTopY + DebugScreen::stTabH(DebugScreen::kStCpu, true) < DebugScreen::kStGimeTitleY,
+              "the top tables are over the GIME registers' title");
+static_assert(DebugScreen::kStGimeY + DebugScreen::stTabH(DebugScreen::kStGime, true) <= menudraw::ui_status_line_rect().y,
+              "the Status tables are over the status line");

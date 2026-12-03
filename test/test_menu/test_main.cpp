@@ -6043,81 +6043,6 @@ void test_debug_keys_while_dumping()
     TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
     TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
 }
-// The Debug pages' lines (Phase 5): where Status line i and Memory row r are.
-static int dbgStatusY(int i)
-{
-    int y = DebugScreen::kY + (i >= kDbgStatusHeadGime ? 4 : 0);
-    for (int j = 0; j < i; j++) y += (j == kDbgStatusHeadCpu || j == kDbgStatusHeadGime) ? 12 : 10;
-    return y;
-}
-static std::string padded(const char* s, int cols = kDbgCols) { return s + std::string(cols - strlen(s), ' '); }
-// The fg of the piece of a line drawn at column col of the line at (x, y).
-static uint16_t fgAt(int x, int y, int col)
-{
-    for (const Text& t : g_canvas.texts)
-        if (t.y == y && col * 8 + x >= t.x && col * 8 + x < t.x + int(t.s.size()) * 8) return t.fg;
-    return kNoBg;
-}
-void test_debug_status_page_shows_the_snapshot()
-{
-    MenuModel m;
-    openTile(m, MenuTile::Debug);
-    m.debug().setState(sampleState(true));
-    render(m);
-    TEST_ASSERT_TRUE(shown("CPU / GIME Status"));
-    for (const char* k : {"\x1b\x1a", "Page", "ENTER", "To serial", "ESC", "Back", "F3", "Exit"})
-        TEST_ASSERT_TRUE_MESSAGE(drawnAt(k, UI_KEYBAR_Y + 1), k);
-    const int x = DebugScreen::kX;
-    TEST_ASSERT_EQUAL_STRING(padded("CPU Registers (HD6309)").c_str(), lineAt(x, dbgStatusY(kDbgStatusHeadCpu)).c_str());
-    TEST_ASSERT_EQUAL_UINT16(theme().faint, fgAt(x, dbgStatusY(kDbgStatusHeadCpu), 0));
-    const int pcY = dbgStatusY(kDbgStatusPc);
-    TEST_ASSERT_EQUAL_STRING(padded("PC=A1B2  S=3FF0  U=1234  W=BEEF").c_str(), lineAt(x, pcY).c_str());
-    TEST_ASSERT_EQUAL_STRING(padded("FF90: 4C 01 92 93 94 95 96 97  98 99 9A 9B 9C D8 01 9F").c_str(),
-                             lineAt(x, dbgStatusY(kDbgStatusFf90)).c_str());
-    TEST_ASSERT_EQUAL_INT(0, lineAt(x, dbgStatusY(kDbgStatusTask1)).find("Task 1 FFA8:"));
-    // Labels dim, values text, nothing accent on a first paint.
-    TEST_ASSERT_EQUAL_UINT16(theme().dim, fgAt(x, pcY, 0));       // P
-    TEST_ASSERT_EQUAL_UINT16(theme().dim, fgAt(x, pcY, 2));       // =
-    TEST_ASSERT_EQUAL_UINT16(theme().text, fgAt(x, pcY, 3));      // A1B2
-    TEST_ASSERT_EQUAL_UINT16(theme().dim, fgAt(x, pcY, 9));       // S=
-    const int modeY = dbgStatusY(kDbgStatusMode);
-    TEST_ASSERT_EQUAL_UINT16(theme().dim, fgAt(x, modeY, 0));     // MMU
-    TEST_ASSERT_EQUAL_UINT16(theme().text, fgAt(x, modeY, 4));    // On
-    const int ffY = dbgStatusY(kDbgStatusFf90);
-    TEST_ASSERT_EQUAL_UINT16(theme().text, fgAt(x, ffY, 31));     // 98, after the gap: a value
-    // A new snapshot rewrites the lines that changed only, the frame stays; a shorter line erases
-    // a longer, and the changed values are accent.
-    m.debug().setState(sampleState(false));
-    renderChanges(m);
-    TEST_ASSERT_FALSE(shown("CPU / GIME Status"));
-    TEST_ASSERT_EQUAL_STRING(padded("PC=A1B2  S=3FF0  U=1234").c_str(), lineAt(x, pcY).c_str());
-    TEST_ASSERT_FALSE(shown("W="));
-    TEST_ASSERT_EQUAL_STRING("", lineAt(x, ffY).c_str());          // the same: not painted
-    TEST_ASSERT_EQUAL_STRING(padded("CPU Registers (MC6809)").c_str(), lineAt(x, dbgStatusY(kDbgStatusHeadCpu)).c_str());
-    TEST_ASSERT_EQUAL_UINT16(theme().text, fgAt(x, pcY, 3));      // A1B2 is as it was
-    // The next snapshot, with the PC moved: that value accent, and the lines that had accent
-    // (none now) painted back.
-    DebugState s = sampleState(false);
-    s.r.pc = 0xA1B4;
-    m.debug().setState(s);
-    renderChanges(m);
-    TEST_ASSERT_EQUAL_UINT16(theme().accent, fgAt(x, pcY, 6));    // the 4
-    TEST_ASSERT_EQUAL_UINT16(theme().text, fgAt(x, pcY, 3));      // the A1B: as it was
-    TEST_ASSERT_EQUAL_UINT16(theme().dim, fgAt(x, pcY, 0));
-    m.debug().setState(s);
-    renderChanges(m);
-    TEST_ASSERT_EQUAL_UINT16(theme().text, fgAt(x, pcY, 6));      // no change any more: text
-    TEST_ASSERT_EQUAL_STRING("", lineAt(x, ffY).c_str());
-    m.debug().setNote("Sent to Serial");
-    renderChanges(m);
-    TEST_ASSERT_TRUE(drawnAt("Sent to Serial", UI_STATUS_Y));
-    TEST_ASSERT_EQUAL_UINT16(theme().warn, find("Sent to Serial")->fg);
-    renderChanges(m);
-    TEST_ASSERT_FALSE(shown("Sent to Serial"));         // drawn once
-    m.debug().setNote("The machine did not answer", true);
-    renderChanges(m);
-    TEST_ASSERT_EQUAL_UINT16(MC_ERROR, find("The machine did not answer")->fg);
-}
 // The colours of a line, character by character.
 void test_debug_line_classes()
 {
@@ -6152,6 +6077,252 @@ static uint16_t textFgAt(menudraw::UiRect r)
     return kNoBg;
 }
 static bool inRect(int x, int y, const menudraw::UiRect& r) { return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; }
+// The Status page's tables (Task 65d): the cell of table tab, row row (-1: Cycles' row), column
+// col; the text drawn exactly at a rect's corner.
+static const DebugScreen::StCell& stCell(int tab, int row, int col)
+{
+    const DebugScreen::StCell* c = DebugScreen::stCells();
+    for (int k = 0; k < DebugScreen::kStCells; k++)
+        if (c[k].tab == tab && c[k].row == row && c[k].col == col) return c[k];
+    TEST_FAIL_MESSAGE("no such cell");
+    return c[0];
+}
+static const Text* textAtRect(menudraw::UiRect r)
+{
+    for (const Text& t : g_canvas.texts)
+        if (t.x == r.x && t.y == r.y) return &t;
+    return nullptr;
+}
+static std::string padTo(const char* s, int n) { return (s + std::string(n, ' ')).substr(0, size_t(n)); }
+void test_debug_status_values()
+{
+    char v[24];
+    const DebugState m = sampleState(false), h = sampleState(true);
+    const std::pair<int, const char*> want[] = {
+        {kDbgVPc, "A1B2"}, {kDbgVS, "3FF0"}, {kDbgVU, "1234"}, {kDbgVX, "0400"}, {kDbgVY, "0E00"}, {kDbgVDp, "20"},
+        {kDbgVA, "12"}, {kDbgVB, "34"}, {kDbgVCc, "94 E--I-Z--"}, {kDbgVCycles, "123456789"}, {kDbgVMmu, "On"},
+        {kDbgVTask, "1"}, {kDbgVVmode, "98"}, {kDbgVVres, "99"}, {kDbgVVoff, "6C008"}, {kDbgVGime, "4C"},
+        {kDbgVGime + 15, "9F"}, {kDbgVBank, "30"}, {kDbgVBank + 15, "3F"}, {kDbgVTaskRow, " 0 FFA0"},
+        {kDbgVTaskRow + 1, "\x10" "1 FFA8"}, {kDbgVW, ""}, {kDbgVV, ""}, {kDbgVMd, ""}};
+    for (const auto& w : want) {
+        dbgStatusValue(m, w.first, v, sizeof v);
+        TEST_ASSERT_EQUAL_STRING(w.second, v);
+    }
+    dbgStatusValue(h, kDbgVW, v, sizeof v);
+    TEST_ASSERT_EQUAL_STRING("BEEF", v);
+    dbgStatusValue(h, kDbgVV, v, sizeof v);
+    TEST_ASSERT_EQUAL_STRING("CAFE", v);
+    dbgStatusValue(h, kDbgVMd, v, sizeof v);
+    TEST_ASSERT_EQUAL_STRING("01 native", v);
+    DebugState e = h;
+    e.r.md = 0;
+    e.gime[0] = 0;
+    e.cycles = ~0ull;
+    dbgStatusValue(e, kDbgVMd, v, sizeof v);
+    TEST_ASSERT_EQUAL_STRING("00 emulation", v);
+    dbgStatusValue(e, kDbgVMmu, v, sizeof v);
+    TEST_ASSERT_EQUAL_STRING("Off", v);
+    dbgStatusValue(e, kDbgVCycles, v, sizeof v);
+    TEST_ASSERT_EQUAL_STRING("18446744073709551615", v);
+    // Every value fits its cell; every cell is a label or a value.
+    const DebugScreen::StCell* c = DebugScreen::stCells();
+    for (int k = 0; k < DebugScreen::kStCells; k++) {
+        TEST_ASSERT_TRUE((c[k].label != nullptr) != (c[k].value >= 0));
+        if (c[k].label) TEST_ASSERT_TRUE(int(strlen(c[k].label)) <= c[k].chars);
+        else {
+            dbgStatusValue(e, c[k].value, v, sizeof v);
+            TEST_ASSERT_TRUE(int(strlen(v)) <= c[k].chars);
+            dbgStatusValue(h, c[k].value, v, sizeof v);
+            TEST_ASSERT_TRUE(int(strlen(v)) <= c[k].chars);
+        }
+    }
+}
+// Every cell of the page on show: its text where it should be, labels dim, values text (or as
+// fg says), inside its cell clear of the rules; and what each table's pixels are.
+static void assertStatusPage(const DebugState& s)
+{
+    using D = DebugScreen;
+    const bool hd = s.hd6309;
+    const D::StCell* c = D::stCells();
+    const uint8_t card = raw(theme().card), panel = raw(theme().panel), win = raw(theme().win);
+    char v[24];
+    for (int k = 0; k < D::kStCells; k++) {
+        const UiRect r = D::stCellText(c[k], hd);
+        const Text* t = textAtRect(r);
+        if (!D::stCellShown(c[k], hd)) continue;      // the HD6309's row: Cycles' on an MC6809
+        TEST_ASSERT_NOT_NULL(t);
+        if (c[k].label) {
+            TEST_ASSERT_EQUAL_STRING(padTo(c[k].label, c[k].chars).c_str(), t->s.c_str());
+            TEST_ASSERT_EQUAL_UINT16(theme().dim, t->fg);
+        } else {
+            dbgStatusValue(s, c[k].value, v, sizeof v);
+            TEST_ASSERT_EQUAL_STRING(padTo(v, c[k].chars).c_str(), t->s.c_str());
+            const bool active = c[k].value >= kDbgVTaskRow && (s.gime[1] & 1) == c[k].value - kDbgVTaskRow;
+            TEST_ASSERT_EQUAL_UINT16(c[k].value < kDbgVTaskRow || active ? theme().text : theme().dim, t->fg);
+        }
+        // Inside its cell: 3 px or more from each rule.
+        const int row = D::stCellRow(c[k], hd);
+        const int16_t* cols;
+        uint32_t heavy;
+        D::stCols(c[k].tab, row, hd, &cols, &heavy);
+        const int l = D::stTabX(c[k].tab) + cols[c[k].col], rr = D::stTabX(c[k].tab) + cols[c[k].col + 1];
+        const int top = D::stTabY(c[k].tab) + row * D::kTabRowH;
+        TEST_ASSERT_TRUE(r.x - l >= 3 && rr - (r.x + r.w) >= 3);
+        TEST_ASSERT_TRUE(r.y - top >= 3 && top + D::kTabRowH - (r.y + r.h) >= 3);
+    }
+    // Each table: the box card; inside, card/panel on rules and win between, never in a text;
+    // win just outside.
+    for (int t = 0; t < D::kStTabs; t++) {
+        const int x0 = D::stTabX(t), y0 = D::stTabY(t), w = D::stTabW(t), h = D::stTabH(t, hd);
+        for (int y = y0; y < y0 + h; y++)
+            for (int x = x0; x < x0 + w; x++) {
+                char msg[64];
+                snprintf(msg, sizeof msg, "table %d pixel (%d, %d)", t, x, y);
+                if (y == y0 || y == y0 + h - 1 || x == x0 || x == x0 + w - 1) {
+                    TEST_ASSERT_EQUAL_HEX8_MESSAGE(card, px(x, y), msg);
+                    continue;
+                }
+                bool text = false;
+                for (int k = 0; k < D::kStCells && !text; k++)
+                    text = c[k].tab == t && D::stCellShown(c[k], hd) && inRect(x, y, D::stCellText(c[k], hd));
+                if (text) continue;
+                const int rel = (y - y0) % D::kTabRowH, r = (y - y0) / D::kTabRowH;
+                const int16_t* cols;
+                uint32_t heavy;
+                int vcol = -1;                  // the vertical rule of row r at x, if any
+                const int nc = D::stCols(t, r, hd, &cols, &heavy);
+                for (int i = 0; i < nc; i++)
+                    if (x == x0 + cols[i]) vcol = i;
+                uint8_t want = win;
+                if (rel == 0) {
+                    want = D::stHeavyRow(t, r, hd) ? card : panel;
+                    for (int rr = r - 1; rr <= r && want == panel; rr++) {
+                        if (rr < 0 || rr >= D::stTabRows(t, hd)) continue;
+                        const int n2 = D::stCols(t, rr, hd, &cols, &heavy);
+                        for (int i = 0; i < n2; i++)
+                            if (x == x0 + cols[i] && (heavy & (1u << i))) want = card;
+                    }
+                } else if (vcol >= 0) {
+                    want = (heavy & (1u << vcol)) ? card : panel;
+                }
+                TEST_ASSERT_EQUAL_HEX8_MESSAGE(want, px(x, y), msg);
+            }
+        TEST_ASSERT_EQUAL_HEX8(win, px(x0 - 1, y0 + 5));
+        TEST_ASSERT_EQUAL_HEX8(win, px(x0 + w, y0 + 5));
+        TEST_ASSERT_EQUAL_HEX8(win, px(x0 + 5, y0 + h));
+        TEST_ASSERT_EQUAL_HEX8(win, px(x0 + 5, y0 - 1));
+    }
+    // Inside the body, over the status line, clear of each other and of the titles.
+    const UiRect body = ui_body_rect();
+    const auto inBody = [&](UiRect r) {
+        return r.x >= body.x && r.x + r.w <= body.x + body.w && r.y >= body.y && r.y + r.h <= ui_status_line_rect().y;
+    };
+    UiRect rects[D::kStTabs + 3];
+    for (int t = 0; t < D::kStTabs; t++) rects[t] = {D::stTabX(t), D::stTabY(t), D::stTabW(t), D::stTabH(t, hd)};
+    for (int i = 0; i < 3; i++) rects[D::kStTabs + i] = D::stTitle(i);
+    for (int i = 0; i < D::kStTabs + 3; i++) {
+        TEST_ASSERT_TRUE(inBody(rects[i]));
+        for (int j = i + 1; j < D::kStTabs + 3; j++) {
+            const UiRect &a = rects[i], &b = rects[j];
+            TEST_ASSERT_FALSE(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h);
+        }
+    }
+    // A few spot checks the loops above take from the same tables: the CPU's light rule between
+    // label and value, its group rule card, no rule across Cycles' row but the group one.
+    const int cx = D::stTabX(D::kStCpu), cy = D::stTabY(D::kStCpu);
+    TEST_ASSERT_EQUAL_HEX8(panel, px(cx + 24, cy + 2));
+    TEST_ASSERT_EQUAL_HEX8(card, px(cx + 64, cy + 2));
+    const int cyc = cy + (D::stTabRows(D::kStCpu, hd) - 1) * D::kTabRowH;
+    TEST_ASSERT_EQUAL_HEX8(win, px(cx + 24, cyc + 2));
+    TEST_ASSERT_EQUAL_HEX8(card, px(cx + 64, cyc + 2));
+    TEST_ASSERT_EQUAL_HEX8(win, px(cx + 152, cyc + 2));
+    TEST_ASSERT_EQUAL_INT(hd ? 76 : 61, D::stTabH(D::kStCpu, hd));
+}
+void test_debug_status_page_shows_the_snapshot()
+{
+    using D = DebugScreen;
+    MenuModel m;
+    openTile(m, MenuTile::Debug);
+    g_nonMidnight = 0;
+    m.debug().setState(sampleState(true));
+    render(m);
+    TEST_ASSERT_TRUE(shown("CPU / GIME Status"));
+    for (const char* k : {"\x1b\x1a", "Page", "ENTER", "To serial", "ESC", "Back", "F3", "Exit"})
+        TEST_ASSERT_TRUE_MESSAGE(drawnAt(k, UI_KEYBAR_Y + 1), k);
+    TEST_ASSERT_EQUAL_INT(0, g_nonMidnight);
+    const Text* title = textAtRect(D::stTitle(0));
+    TEST_ASSERT_NOT_NULL(title);
+    TEST_ASSERT_EQUAL_STRING("CPU Registers (HD6309)", title->s.c_str());
+    TEST_ASSERT_EQUAL_UINT16(theme().faint, title->fg);
+    TEST_ASSERT_EQUAL_STRING("GIME State", textAtRect(D::stTitle(1))->s.c_str());
+    TEST_ASSERT_EQUAL_STRING("GIME Registers", textAtRect(D::stTitle(2))->s.c_str());
+    assertStatusPage(sampleState(true));
+    // A few by name.
+    TEST_ASSERT_EQUAL_STRING("A1B2", textAtRect(D::stCellText(stCell(D::kStCpu, 0, 1), true))->s.c_str());
+    TEST_ASSERT_EQUAL_STRING("94 E--I-Z--", textAtRect(D::stCellText(stCell(D::kStCpu, 2, 5), true))->s.c_str());
+    TEST_ASSERT_EQUAL_STRING("01 native   ", textAtRect(D::stCellText(stCell(D::kStCpu, 3, 5), true))->s.c_str());
+    TEST_ASSERT_EQUAL_STRING("123456789           ", textAtRect(D::stCellText(stCell(D::kStCpu, -1, 1), true))->s.c_str());
+    TEST_ASSERT_EQUAL_STRING("6C008", textAtRect(D::stCellText(stCell(D::kStState, 1, 4), true))->s.c_str());
+    TEST_ASSERT_EQUAL_STRING("4C", textAtRect(D::stCellText(stCell(D::kStGime, 1, 1), true))->s.c_str());
+    TEST_ASSERT_EQUAL_STRING("+F", textAtRect(D::stCellText(stCell(D::kStGime, 0, 16), true))->s.c_str());
+    const Text* t1 = textAtRect(D::stCellText(stCell(D::kStMmu, 2, 0), true));
+    TEST_ASSERT_EQUAL_STRING("\x10" "1 FFA8", t1->s.c_str());       // task 1 active: marked, text
+    TEST_ASSERT_EQUAL_UINT16(theme().text, t1->fg);
+    // A new snapshot with the PC moved: that cell only, accent; no other pixel.
+    DebugState s = sampleState(true);
+    s.r.pc = 0xA1B4;
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.debug().setState(s);
+    renderChanges(m);
+    const UiRect pc = D::stCellText(stCell(D::kStCpu, 0, 1), true);
+    TEST_ASSERT_EQUAL_INT(1, int(g_canvas.texts.size()));
+    TEST_ASSERT_EQUAL_STRING("A1B4", textAtRect(pc)->s.c_str());
+    TEST_ASSERT_EQUAL_UINT16(theme().accent, textAtRect(pc)->fg);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+            if (!inRect(x, y, pc)) TEST_ASSERT_EQUAL_HEX8(colourOf(g_before, x, y), px(x, y));
+    // The next, the same: the accent goes; then nothing.
+    m.debug().setState(s);
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_INT(1, int(g_canvas.texts.size()));
+    TEST_ASSERT_EQUAL_UINT16(theme().text, textAtRect(pc)->fg);
+    m.debug().setState(s);
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_INT(0, int(g_canvas.texts.size()));
+    // The task switched: $FF91 and Task accent, the two task rows swap their marks (not accent).
+    s.gime[1] = 0;
+    m.debug().setState(s);
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_INT(4, int(g_canvas.texts.size()));
+    TEST_ASSERT_EQUAL_UINT16(theme().accent, textAtRect(D::stCellText(stCell(D::kStGime, 1, 2), true))->fg);
+    TEST_ASSERT_EQUAL_UINT16(theme().accent, textAtRect(D::stCellText(stCell(D::kStState, 1, 1), true))->fg);
+    const Text* r0 = textAtRect(D::stCellText(stCell(D::kStMmu, 1, 0), true));
+    const Text* r1 = textAtRect(D::stCellText(stCell(D::kStMmu, 2, 0), true));
+    TEST_ASSERT_EQUAL_STRING("\x10" "0 FFA0", r0->s.c_str());
+    TEST_ASSERT_EQUAL_UINT16(theme().text, r0->fg);
+    TEST_ASSERT_EQUAL_STRING(" 1 FFA8", r1->s.c_str());
+    TEST_ASSERT_EQUAL_UINT16(theme().dim, r1->fg);
+    m.debug().setState(s);
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_INT(2, int(g_canvas.texts.size()));       // the two accents back to text
+    // An MC6809: another frame (its CPU table a row shorter), painted whole.
+    m.debug().setState(sampleState(false));
+    renderChanges(m);
+    TEST_ASSERT_TRUE(shown("CPU / GIME Status"));
+    TEST_ASSERT_EQUAL_STRING("CPU Registers (MC6809)", textAtRect(D::stTitle(0))->s.c_str());
+    TEST_ASSERT_FALSE(shown("BEEF"));
+    assertStatusPage(sampleState(false));
+    TEST_ASSERT_EQUAL_INT(0, g_nonMidnight);
+    m.debug().setNote("Sent to Serial");
+    renderChanges(m);
+    TEST_ASSERT_TRUE(drawnAt("Sent to Serial", UI_STATUS_Y));
+    TEST_ASSERT_EQUAL_UINT16(theme().warn, find("Sent to Serial")->fg);
+    renderChanges(m);
+    TEST_ASSERT_FALSE(shown("Sent to Serial"));         // drawn once
+    m.debug().setNote("The machine did not answer", true);
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_UINT16(MC_ERROR, find("The machine did not answer")->fg);
+}
 // Typing an address repaints the field, the addresses and the cells' text, not the rules
 // (sv_debug_invalidate); a new read at the same address the cells that changed.
 void test_debug_memory_page_repaints_only_the_text()
@@ -7748,14 +7919,21 @@ void test_phase5_screens_stay_in_their_write_budget()
     m.debug().setState(sampleState(true));
     // Twice: the header's faux bold, a long title here ("CPU / GIME Status").
     assertCost(paintCost(m), win, 2500, "debug from main");
-    // A new snapshot with one value changed: that line (60 cells of 8x8).
+    // A new snapshot with one value changed: that cell (2 cells of 8x8), not the line (60).
     DebugState s = sampleState(true);
     s.r.a = 0x99;
     m.debug().setState(s);
-    assertCost(paintCost(m), 60 * 64, 0, "debug status update");
-    // And the next: that line again (its accent goes), nothing else.
+    assertCost(paintCost(m), 2 * 64, 0, "debug status update");
+    // And the next: that cell again (its accent goes), nothing else.
     m.debug().setState(s);
-    assertCost(paintCost(m), 60 * 64, 0, "debug status, accent cleared");
+    assertCost(paintCost(m), 2 * 64, 0, "debug status, accent cleared");
+    // A running machine: the PC and the cycles (4 + 20 cells).
+    s.r.pc++;
+    s.cycles += 1000;
+    m.debug().setState(s);
+    assertCost(paintCost(m), 24 * 64, 0, "debug status, running");
+    m.debug().setState(s);
+    paintCost(m);
     m.debug().setState(s);
     assertCost(paintCost(m), 0, 0, "debug status, the same");
     m.key(MenuKey::Right, true);                // Memory
@@ -8019,6 +8197,7 @@ int main(int, char**)
     RUN_TEST(test_debug_address_rolls_in);
     RUN_TEST(test_debug_row_and_line_formats);
     RUN_TEST(test_debug_status_lines);
+    RUN_TEST(test_debug_status_values);
     RUN_TEST(test_debug_dump_names);
     RUN_TEST(test_hex_dump_file_commit_and_abandon);
     RUN_TEST(test_dump_reset_watch_and_discard);
