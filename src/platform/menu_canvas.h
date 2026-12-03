@@ -78,7 +78,19 @@ public:
         for (int i = 0, n = m_w * m_h / 4; i < n; i++) {
             p[i] = word;
             noteWord(i * 4);
+            if ((i * 4 + 4) % m_w == 0) paced(uint32_t(m_w));
         }
+    }
+
+    // Pacing (Task 63): after about every bytes written, pace() is called (null: never), so a
+    // big paint does not write the PSRAM buffer in one burst while the VGA interrupt reads it.
+    // Counted per filled row, glyph and icon row, so a call comes at most a row after the mark.
+    using PaceFn = void (*)();
+    void setPace(PaceFn pace, uint32_t every = 2048)
+    {
+        m_pace = pace;
+        m_paceEvery = every;
+        m_paceCount = 0;
     }
 
 #ifndef ARDUINO
@@ -223,6 +235,7 @@ public:
                     put(int(px), int(py), (bits[c >> 3] & (0x80 >> (c & 7))) ? pen : brush);
                 }
             }
+            paced(uint32_t(f->w * fh));
         }
     }
 
@@ -248,6 +261,7 @@ public:
                     if (px >= 0 && px < m_w && (bits[c >> 3] & (0x80 >> (c & 7)))) put(int(px), int(py), pen);
                 }
             }
+            paced(uint32_t(f->w * f->h));
         }
         return dx - x;
     }
@@ -274,6 +288,7 @@ public:
                     if (px >= 0 && px < m_w) put(int(px), int(py), (bits[c >> 3] & (0x80 >> (c & 7))) ? pen : brush);
                 }
             }
+            paced(uint32_t(f->w * f->h));
         }
         return dx - x;
     }
@@ -384,6 +399,19 @@ private:
     const uint8_t* m_raw;
     int m_w, m_h;
     const MenuFont* m_fonts[3] = {nullptr, nullptr, nullptr};
+    PaceFn m_pace = nullptr;
+    uint32_t m_paceEvery = 2048, m_paceCount = 0;
+
+    // n more bytes written: pace() once the mark is passed.
+    void paced(uint32_t n)
+    {
+        if (!m_pace) return;
+        m_paceCount += n;
+        if (m_paceCount >= m_paceEvery) {
+            m_paceCount = 0;
+            m_pace();
+        }
+    }
     uint8_t m_textDatum = TL_DATUM;
     uint8_t m_textFont = 2;
 
@@ -450,6 +478,7 @@ private:
                 noteWord(y * m_w + x);
             }
             for (; x <= x2; x++) put(int(x), int(y), px);
+            paced(uint32_t(x2 - x1 + 1));
         }
     }
 

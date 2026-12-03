@@ -15,6 +15,7 @@
 #include <dirent.h>
 #include <string>
 #include "esp_heap_caps.h"
+#include "esp_rom_sys.h"
 #include "esp_system.h"
 #include "emu/jvc.h"
 #include "emu/render.h"
@@ -55,6 +56,16 @@ uint32_t s_polledAt;
 constexpr uint32_t kPollWifiMs = 250;
 constexpr uint32_t kSyncWaitMs = 200;       // menuOpen's wait for the disk layer (syncDrives)
 constexpr uint32_t kFlushWaitMs = 3000;     // menuOpen's wait for a mount in progress (diskFlushAll)
+
+// Pacing (Task 63): every kPaceBytes a paint writes to the PSRAM buffer, inputTask waits
+// kPaceUs, about one VGA callback (4 scanlines, 127 us), so the interrupt runs a callback or
+// two between bursts and its line copy meets fewer dirty cache lines to write back. A busy wait
+// in ROM: it touches no PSRAM or flash, and it is a fixed time (vTaskDelay(1) would be a whole
+// tick, 1 ms, a full paint 70 ms longer; taskYIELD returns at once when nothing of inputTask's
+// priority is ready, which is usual, so it would not pause at all). A full window paint (about
+// 140-155 KB) gets about 75 waits, 11 ms; a cursor move (about 25 KB) 12, under 2 ms.
+constexpr uint32_t kPaceBytes = 2048, kPaceUs = 150;
+void pace() { esp_rom_delay_us(kPaceUs); }
 
 void show() { s_model.render(s_canvas); }
 
@@ -786,6 +797,7 @@ void menuOpen()
         s_canvas = MenuCanvas(s_pixels, vgaRawMap());
         const MenuFont* fonts = menuBoardFonts();
         s_canvas.setFonts(&fonts[0], &fonts[1], &fonts[2]);
+        s_canvas.setPace(pace, kPaceBytes);
     }
     s_openedAt = millis();
     pauseHold(PauseOwner::Menu, true);

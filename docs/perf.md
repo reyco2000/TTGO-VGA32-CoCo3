@@ -367,7 +367,13 @@ PSRAM buffer. The Midnight helpers now write each pixel once (docs/menu.md, Pain
 host counts, in bytes written (of them written twice): a main-menu move 58.6k (34.3k) -> 24.8k
 (0.5k); a list move 39-43k (6-10k) -> 25.5-27k (0); a live row value 11-12k (0.9-2.3k) -> 9.9k
 (0); a list screen's entry 239-261k (99-121k) -> 141k (1.3-1.8k); the first paint after open
-583k -> 155k; a popup 143k -> 42k; closing it 431k -> 141k. Board numbers pending.
+583k -> 155k; a popup 143k -> 42k; closing it 431k -> 141k. A second commit paces the
+writes: every 2 KB a paint writes, inputTask busy-waits 150 us in ROM (`esp_rom_delay_us`, no
+PSRAM or flash access), about one VGA callback, so the interrupt gets a callback or two between
+bursts (`MenuCanvas::setPace`, set in menu.cpp). A full window paint gets about 75 waits, 11 ms
+(under a frame); a cursor move about 12, under 2 ms. `taskYIELD` would not pause (nothing else
+of inputTask's priority is usually ready) and `vTaskDelay(1)` is a 1 ms tick, which would make
+a full paint 70 ms slower. Board numbers pending, for each commit (A/B).
 
 The figures below were taken before either skip, with the old 40x20 cell menu. The whole-screen overlay adds about 4000 cycles to the callback and 12 points of core 0,
 because every line now also draws 40 cells over the picture it has rendered. 25360 is
