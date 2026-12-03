@@ -1,9 +1,11 @@
 // license:BSD-3-Clause
 // copyright-holders:reyco
 // The F3 menu's look: a port of the supervisor of TTGO-VGA32-COCO (same author), from
-// src/supervisor/sv_render.{h,cpp} (wide green frame, list rows), sv_menu.cpp (row icons)
-// and supervisor.cpp (the About screen's logo). The main menu and the dialogs are the
-// Midnight redesign's (the second half of this file, docs/gui-redesign/STYLE_GUIDE.md).
+// src/supervisor/sv_render.{h,cpp} (wide green frame), sv_filebrowser.cpp (the file list),
+// sv_keymap.cpp and supervisor.cpp (the About screen's logo), for the screens not yet
+// restyled (Browser, About, Key Mapper, Debug). The main menu, the dialogs and the list
+// screens (with WiFi and DriveWire) are the Midnight redesign's (the second half of this
+// file, docs/gui-redesign/STYLE_GUIDE.md).
 // Kept as close to the source as the canvas allows: the same constants, the same
 // shapes in the same order. Each function takes the canvas, any class with
 // MenuCanvas's methods (menu_canvas.h), where the source used its global one.
@@ -54,7 +56,6 @@ constexpr int SVW_LIST_X = SVW_BOX_X + 8;
 constexpr int SVW_LIST_W = SVW_BOX_W - 16;
 constexpr int SVW_LIST_Y = SVW_BOX_Y + 36;
 constexpr int SVW_LIST_ROWS = (SVW_HINT_Y - 4 - SVW_LIST_Y) / SVW_ROW_H;
-constexpr int SVW_ICON_X = SVW_LIST_X + 12;
 
 constexpr int SVP_MSG_COLS = 40;      // a popup's message, before ui_wrap cuts it into lines
 
@@ -85,179 +86,32 @@ void sv_render_wide_clear(C& tft)
     tft.fillRect(SVW_BOX_X, SVW_BOX_Y, SVW_BOX_W, SVW_BOX_H, OSD_BLACK);
 }
 
-// List rows inside the wide frame: 16-pixel rows, a 32x12 icon slot, label on the left,
-// value right-aligned in the accent colour. The selected row is a full-width accent bar
-// with white text. The caller draws the icon afterwards at (SVW_ICON_X, y + 2).
-template<class C>
-void sv_render_wide_row(C& tft, int y, const char* label, const char* value, bool highlighted)
-{
-    uint16_t bg = highlighted ? SVW_DKBLUE : SVW_GREEN;
-    tft.fillRect(SVW_LIST_X, y, SVW_LIST_W, SVW_ROW_H, bg);
-    tft.setTextFont(2);
-    tft.setTextDatum(TL_DATUM);
-    tft.setTextColor(highlighted ? SVW_WHITE : SVW_BLACK, bg);
-    tft.drawString(label, SVW_LIST_X + 56, y + 1);
-    if (value) {
-        tft.setTextColor(highlighted ? SVW_WHITE : SVW_DKBLUE, bg);
-        tft.setTextDatum(TR_DATUM);
-        tft.drawString(value, SVW_LIST_X + SVW_LIST_W - 12, y + 1);
-        tft.setTextDatum(TL_DATUM);
-    }
-}
-
-// sv_menu.cpp: row icons -------------------------------------------------------
-// Only those this menu uses, with the source's names.
+// The row icons (STYLE_GUIDE 6.3), as an index into kRowIcons: the call sites name the enum,
+// the table gives the generated icon (menu_icons.h). The source's names, and ours after them.
 enum RowIcon : uint8_t {
     ROW_ICON_MACHINE, ROW_ICON_KEYBOARD, ROW_ICON_JOYSTICK, ROW_ICON_WIFI, ROW_ICON_CHIP, ROW_ICON_PAGE,
     ROW_ICON_SD, ROW_ICON_CHECK, ROW_ICON_CROSS, ROW_ICON_FOLDER, ROW_ICON_HARDDISK, ROW_ICON_LANGUAGE,
     ROW_ICON_KEYCAP, ROW_ICON_STOP,
-    ROW_ICON_SPEEDO,    // ours, not the source's: Perf overlay (Task 47)
-    ROW_ICON_CART,      // the Cartridge screen (Task 55)
+    ROW_ICON_SPEEDO,            // ours, not the source's: Perf overlay (Task 47)
+    ROW_ICON_CART,              // the Cartridge screen (Task 55)
+    ROW_ICON_FLOPPY,            // the Disks rows (Phase 3): a floppy drive with a disk in
+    ROW_ICON_FLOPPY_EMPTY,      // and without
+    ROW_ICON_HARDDISK_EMPTY,    // a hard disk with no image
+    ROW_ICON_COUNT
 };
 
-// 32x12 row icons on a 16x12 unit grid (inclusive corners, 2-pixel units).
-template<class C>
-inline void row_icon_box(C& tft, int x, int y, int ux1, int uy1, int ux2, int uy2, uint16_t color)
-{
-    tft.fillRect(x + ux1 * 2, y + uy1, (ux2 - ux1 + 1) * 2, uy2 - uy1 + 1, color);
-}
+inline constexpr const MenuIcon* kRowIcons[ROW_ICON_COUNT] = {
+    &RICON_MONITOR, &RICON_KEYBOARD, &RICON_JOYSTICK, &RICON_WIFI,  &RICON_CHIP,     &RICON_PAGE,
+    &RICON_SD,      &RICON_CHECK,    &RICON_CROSS,    &RICON_FOLDER, &RICON_HARDDISK, &RICON_LANGUAGE,
+    &RICON_KEYCAP,  &RICON_STOP,     &RICON_SPEEDO,   &RICON_CART,   &RICON_FLOPPY,   &RICON_FLOPPY_EMPTY,
+    &RICON_HARDDISK_EMPTY,
+};
 
-// bg/fg are the row's own colours so each icon reads on both the green box and the
-// accent-colour selection bar.
-template<class C>
-void draw_row_icon(C& tft, int icon, int x, int y, uint16_t bg, uint16_t fg)
-{
-    switch (icon) {
-    case ROW_ICON_CHECK:        // tick mark
-        for (int t = 0; t < 3; t++) {
-            tft.drawLine(x + 7 + t, y + 6, x + 12 + t, y + 10, fg);
-            tft.drawLine(x + 12 + t, y + 10, x + 23 + t, y + 1, fg);
-        }
-        break;
+// The icon of a RowIcon, null for none (out of range).
+inline const MenuIcon* row_icon(int icon) { return icon >= 0 && icon < ROW_ICON_COUNT ? kRowIcons[icon] : nullptr; }
 
-    case ROW_ICON_STOP:         // stop square
-        row_icon_box(tft, x, y, 5, 1, 10, 10, SVW_RED);
-        break;
-
-    case ROW_ICON_CROSS:        // X
-        for (int t = 0; t < 3; t++) {
-            tft.drawLine(x + 9 + t, y + 1, x + 20 + t, y + 10, SVW_RED);
-            tft.drawLine(x + 20 + t, y + 1, x + 9 + t, y + 10, SVW_RED);
-        }
-        break;
-
-    case ROW_ICON_MACHINE:      // computer: case, keyboard area, red badge
-        row_icon_box(tft, x, y, 1, 2, 14, 10, SVW_GRAY);
-        row_icon_box(tft, x, y, 3, 5, 12, 8, SVW_DKGRAY);
-        row_icon_box(tft, x, y, 3, 3, 5, 3, SVW_RED);
-        break;
-
-    case ROW_ICON_KEYBOARD:     // keyboard: case, two rows of keys, space bar
-        row_icon_box(tft, x, y, 0, 1, 15, 10, SVW_DKGRAY);
-        for (int r = 0; r < 2; r++)
-            for (int k = 0; k < 6; k++) row_icon_box(tft, x, y, 2 + k * 2, 3 + r * 2, 2 + k * 2, 3 + r * 2, SVW_WHITE);
-        row_icon_box(tft, x, y, 4, 8, 11, 8, SVW_WHITE);
-        break;
-
-    case ROW_ICON_JOYSTICK:     // joystick: base, stick, red ball, fire button
-        row_icon_box(tft, x, y, 2, 8, 13, 11, SVW_DKGRAY);
-        row_icon_box(tft, x, y, 7, 3, 8, 8, fg);
-        tft.fillEllipse(x + 16, y + 2, 10, 5, SVW_RED);
-        row_icon_box(tft, x, y, 11, 7, 12, 7, SVW_RED);
-        break;
-
-    case ROW_ICON_WIFI:         // signal bars, rising left to right
-        for (int b = 0; b < 4; b++) row_icon_box(tft, x, y, 2 + b * 3, 9 - b * 3, 3 + b * 3, 11, fg);
-        break;
-
-    case ROW_ICON_LANGUAGE:     // flag on a pole
-        row_icon_box(tft, x, y, 3, 0, 3, 11, fg);
-        row_icon_box(tft, x, y, 4, 1, 13, 7, SVW_WHITE);
-        row_icon_box(tft, x, y, 4, 3, 13, 5, SVW_RED);
-        break;
-
-    case ROW_ICON_KEYCAP:       // single key: skirt and top
-        row_icon_box(tft, x, y, 3, 0, 12, 11, SVW_DKGRAY);
-        row_icon_box(tft, x, y, 5, 1, 10, 7, SVW_WHITE);
-        break;
-
-    case ROW_ICON_CHIP:         // chip with pins top and bottom
-        for (int p = 0; p < 4; p++) row_icon_box(tft, x, y, 4 + p * 2, 0, 4 + p * 2, 11, fg);
-        row_icon_box(tft, x, y, 2, 2, 13, 9, SVW_DKGRAY);
-        row_icon_box(tft, x, y, 3, 4, 3, 7, SVW_WHITE);
-        break;
-
-    case ROW_ICON_PAGE:         // page with lines of text
-        row_icon_box(tft, x, y, 2, 0, 13, 11, SVW_WHITE);
-        for (int l = 0; l < 4; l++) row_icon_box(tft, x, y, 4, 2 + l * 2, (l == 3) ? 8 : 11, 2 + l * 2, SVW_DKGRAY);
-        break;
-
-    case ROW_ICON_SD:           // SD card: body with a cut corner and contacts
-        row_icon_box(tft, x, y, 3, 0, 12, 11, SVW_ORANGE);
-        row_icon_box(tft, x, y, 11, 0, 12, 1, bg);
-        for (int c = 0; c < 3; c++) row_icon_box(tft, x, y, 4 + c * 2, 1, 4 + c * 2, 4, SVW_WHITE);
-        break;
-
-    case ROW_ICON_CART:         // cartridge: shell, label, edge connector
-        row_icon_box(tft, x, y, 2, 0, 13, 8, SVW_DKGRAY);
-        row_icon_box(tft, x, y, 4, 2, 11, 6, SVW_WHITE);
-        row_icon_box(tft, x, y, 4, 2, 11, 3, SVW_RED);
-        row_icon_box(tft, x, y, 4, 9, 11, 11, SVW_ORANGE);
-        break;
-
-    case ROW_ICON_HARDDISK:     // hard disk: case, platter with spindle, head arm, LED
-        row_icon_box(tft, x, y, 0, 0, 15, 11, SVW_DKGRAY);
-        row_icon_box(tft, x, y, 2, 2, 9, 9, SVW_GRAY);
-        row_icon_box(tft, x, y, 1, 4, 10, 7, SVW_GRAY);
-        row_icon_box(tft, x, y, 5, 5, 6, 6, SVW_BLACK);
-        row_icon_box(tft, x, y, 12, 1, 13, 2, SVW_WHITE);
-        row_icon_box(tft, x, y, 10, 2, 12, 3, SVW_WHITE);
-        row_icon_box(tft, x, y, 8, 3, 10, 4, SVW_WHITE);
-        row_icon_box(tft, x, y, 13, 9, 14, 10, SVW_GREEN);
-        break;
-
-    case ROW_ICON_SPEEDO: {     // speedometer: grey rim, white dial, ticks, red needle, hub
-        // Half-widths of the rim and of the dial, per pixel row from the top: a half circle on
-        // the screen's 2:1 pixels, with its centre on row 10 and a base on row 11.
-        static const uint8_t kRim[11] = {5, 8, 10, 11, 12, 13, 14, 14, 15, 15, 15};
-        static const uint8_t kDial[11] = {0, 4, 7, 9, 10, 11, 12, 12, 13, 13, 13};
-        const int cx = x + 16;
-        for (int r = 0; r < 11; r++) {
-            tft.fillRect(cx - kRim[r], y + r, 2 * kRim[r], 1, SVW_DKGRAY);
-            if (kDial[r]) tft.fillRect(cx - kDial[r], y + r, 2 * kDial[r], 1, SVW_WHITE);
-        }
-        tft.fillRect(cx - 15, y + 11, 30, 1, SVW_DKGRAY);
-        // Ticks at the left, upper left, top, upper right and right.
-        tft.fillRect(cx - 12, y + 9, 2, 1, SVW_DKGRAY);
-        tft.fillRect(cx - 9, y + 4, 2, 1, SVW_DKGRAY);
-        tft.fillRect(cx - 1, y + 2, 2, 1, SVW_DKGRAY);
-        tft.fillRect(cx + 7, y + 4, 2, 1, SVW_DKGRAY);
-        tft.fillRect(cx + 10, y + 9, 2, 1, SVW_DKGRAY);
-        // The needle, two pixels thick, towards the fast end; the hub over its root.
-        for (int t = 0; t < 2; t++) tft.drawLine(cx - 1 + t, y + 10, cx + 7 + t, y + 3, SVW_RED);
-        tft.fillRect(cx - 2, y + 9, 4, 2, SVW_DKGRAY);
-        break;
-    }
-
-    case ROW_ICON_FOLDER:       // folder: tab and body
-        row_icon_box(tft, x, y, 1, 1, 6, 2, SVW_ORANGE);
-        row_icon_box(tft, x, y, 1, 3, 14, 10, SVW_ORANGE);
-        row_icon_box(tft, x, y, 1, 4, 14, 4, SVW_BLACK);
-        break;
-
-    default:
-        break;
-    }
-}
-
-// sv_wifi.cpp: the WiFi screen --------------------------------------------------
-// A white status panel under the title, then the action rows. The panel is two lines taller
-// than the source's (DriveWire, and "Not saved: ..."), at a 9-pixel pitch, and there are four
-// actions, not six.
-constexpr int WIFI_PANEL_Y = SVW_BOX_Y + 31;
-constexpr int WIFI_PANEL_H = 48;
-constexpr int WIFI_PANEL_PITCH = 9;
-constexpr int WIFI_LIST_Y = WIFI_PANEL_Y + WIFI_PANEL_H + 3;
+// sv_wifi.cpp: the WiFi screen's glyphs --------------------------------------------
+// (Its geometry is with the Midnight list screens, below.)
 
 // 32x12 signal-strength bars: one to four filled, by RSSI.
 template<class C>
@@ -341,7 +195,8 @@ void draw_list_scrollbar(C& tft, int count, int scroll)
     tft.fillRect(FB_SB_X, FB_LIST_Y + pos, 4, len, SVW_DKBLUE);
 }
 
-// The status line, between the list rows and the hint: the 8x8 font, centred.
+// The status line of the old screens (the file list, Debug), between the list rows and the
+// hint: the 8x8 font, centred. The restyled screens have ui_status_line.
 constexpr int STATUS_Y = SVW_HINT_Y - 14;
 template<class C>
 void draw_status(C& tft, const char* text)
@@ -702,8 +557,9 @@ void km_draw_test(C& tft, bool frame, const char* const line[2])
 
 // ============================================================================================
 // The Midnight redesign (docs/gui-redesign/STYLE_GUIDE.md, REDESIGN_PLAN.md Phase 1).
-// Colours, the theme and the ui_* helpers. Nothing calls them yet: the screens move to them
-// in Phases 2 to 5. Coordinates are physical buffer pixels in the 640x240 frame of
+// Colours, the theme and the ui_* helpers: the main menu and the dialogs (Phase 2), the list
+// screens (Phase 3); the other screens follow in Phases 4 and 5. Coordinates are physical
+// buffer pixels in the 640x240 frame of
 // STYLE_GUIDE section 2. Every helper returns (or, for ui_dialog, has a companion that
 // returns) its footprint: the rectangle it may paint, so a caller can repaint just it.
 // ============================================================================================
@@ -856,15 +712,43 @@ UiRect ui_faux_bold(C& c, const char* s, int x, int y, uint16_t fg, uint8_t font
 }
 
 // The window (STYLE_GUIDE 2): black around it when clear (the whole screen is the
-// footprint then), its K shadow at (+2,+2), the line rim and the win fill, all r3.
+// footprint then), its K shadow at (+2,+2), the line rim and the win fill, all r3. The same
+// pixels as those three round rects drawn in that order, but each written once (every byte
+// written while the menu shows costs the VGA interrupt): the shadow only where the window
+// does not cover it (none of it after a clear, which made it black already), the rim only
+// around the fill.
 template<class C>
 UiRect ui_window(C& c, bool clear = true)
 {
     const MenuTheme& t = theme();
     if (clear) c.fillScreen(MC_K);
-    c.fillRoundRect(UI_WX + 2, UI_WY + 2, UI_WW, UI_WH, 3, MC_K);
-    c.fillRoundRect(UI_WX, UI_WY, UI_WW, UI_WH, 3, t.line);
-    c.fillRoundRect(UI_WX + 1, UI_WY + 1, UI_WW - 2, UI_WH - 2, 3, t.win);
+    for (int j = 0; j < UI_WH + 2; j++) {
+        const int y = UI_WY + j;
+        int wl = 0, wr = -1;                    // the window's span on this row, if any
+        if (j < UI_WH) {
+            const int k = MenuCanvas::roundInset(3, j, UI_WH);
+            wl = UI_WX + k;
+            wr = UI_WX + UI_WW - 1 - k;
+            if (j == 0 || j == UI_WH - 1) {
+                c.fillRect(wl, y, wr - wl + 1, 1, t.line);
+            } else {
+                const int ki = MenuCanvas::roundInset(3, j - 1, UI_WH - 2);
+                const int il = UI_WX + 1 + ki, ir = UI_WX + UI_WW - 2 - ki;
+                c.fillRect(wl, y, il - wl, 1, t.line);
+                c.fillRect(il, y, ir - il + 1, 1, t.win);
+                c.fillRect(ir + 1, y, wr - ir, 1, t.line);
+            }
+        }
+        if (clear || j < 2) continue;
+        const int ks = MenuCanvas::roundInset(3, j - 2, UI_WH);
+        const int sl = UI_WX + 2 + ks, sr = UI_WX + 2 + UI_WW - 1 - ks;
+        if (wr < wl) {
+            c.fillRect(sl, y, sr - sl + 1, 1, MC_K);
+            continue;
+        }
+        if (sl < wl) c.fillRect(sl, y, wl - sl, 1, MC_K);
+        if (sr > wr) c.fillRect(wr + 1 > sl ? wr + 1 : sl, y, sr - (wr + 1 > sl ? wr + 1 : sl) + 1, 1, MC_K);
+    }
     if (clear) return {0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT};
     return {UI_WX, UI_WY, UI_WW + 2, UI_WH + 2};
 }
@@ -1445,6 +1329,146 @@ UiRect ui_strip_drive(C& c, int k, const char* id, const char* name)
         s = buf;
     }
     if (cols > 0) ui_text(c, 1, s, nx, r.y, mounted ? t.text : t.faint);
+    return r;
+}
+
+// --- the list screens (STYLE_GUIDE 5.3, 7.3, 7.5; REDESIGN_PLAN Phase 3) -----------------------
+// Setup, Machine, Keyboard, Network, Cartridge and Disks: rows at pitch 17 from y 30, a help
+// panel under them, the status line over the footer. The WiFi and DriveWire screens: a status
+// panel on a card, then their rows; WiFi's network list has the rows from y 30.
+constexpr int UI_ROW_X = UI_BODY_X, UI_ROW_W = UI_BODY_W, UI_ROW_Y0 = UI_BODY_Y;
+constexpr int UI_ROW_RX = UI_ROW_X + UI_ROW_W - 8;      // the controls' right edge (exclusive)
+constexpr int UI_ROW_LABEL_DX = 44;                     // the label, 8x14 at (x+44, y+1)
+constexpr int UI_LIST_ROWS_MAX = 6;                     // Disks, the longest list
+constexpr int UI_HELP_H = 22;
+constexpr int UI_STATUS_Y = UI_FOOT_SEP_Y - 12;         // 202: the status line, 8x8
+constexpr int UI_STATUS_COLS = 72;
+// The WiFi screen (sv_wifi.cpp): the status panel (a card), then four action rows. The panel is
+// two lines taller than the source's (DriveWire, and "Not saved: ..."), at a 9-pixel pitch. The
+// DriveWire screen has the same panel and rows. The network list: 7 rows (today's page).
+constexpr int WIFI_PANEL_Y = UI_BODY_Y;
+constexpr int WIFI_PANEL_H = 48;
+constexpr int WIFI_PANEL_PITCH = 9;
+constexpr int WIFI_LIST_Y = WIFI_PANEL_Y + WIFI_PANEL_H + 6;   // 84: the card's shadow, then 4 px
+constexpr int UI_NET_ROWS = 7;
+static_assert(UI_NET_ROWS == SVW_LIST_ROWS, "the network list keeps the page it had");
+
+constexpr int ui_row_y(int i, int y0 = UI_ROW_Y0) { return y0 + i * UI_ROW_PITCH; }
+// What a row may paint: the row and its focus ring, 1 px around it. Rows at the pitch share
+// no pixel, so a row repaints alone.
+constexpr UiRect ui_row_rect(int y) { return {UI_ROW_X - 1, y - 1, UI_ROW_W + 2, UI_ROW_PITCH}; }
+// The help panel under a list of nrows: 6 px below the last row.
+constexpr UiRect ui_help_rect(int nrows) { return {UI_ROW_X, ui_row_y(nrows - 1) + UI_ROW_H + 6, UI_ROW_W, UI_HELP_H}; }
+constexpr UiRect ui_status_line_rect() { return {UI_WX + 4, UI_STATUS_Y - 1, UI_WW - 8, 10}; }
+static_assert(ui_help_rect(UI_LIST_ROWS_MAX).y + UI_HELP_H < ui_status_line_rect().y, "the longest list and its help fit");
+static_assert(ui_row_y(3, WIFI_LIST_Y) + UI_ROW_PITCH < ui_status_line_rect().y, "the WiFi rows fit");
+static_assert(ui_row_y(UI_NET_ROWS) < ui_status_line_rect().y, "the network list fits");
+static_assert(ui_status_line_rect().y + ui_status_line_rect().h <= UI_FOOT_SEP_Y, "the status is over the footer");
+
+// A list screen's frame: the window (clear: black around it first; otherwise what is outside it
+// must be black already), the header, the footer's separator and the key bar.
+template<class C>
+void ui_frame(C& c, bool clear, const char* title, const char* const* chips, int nchips, bool sd, bool wifi,
+              const UiKey* keys, int nkeys)
+{
+    ui_window(c, clear);
+    ui_header(c, title, chips, nchips, sd, wifi);
+    c.fillRect(UI_WX + 1, UI_FOOT_SEP_Y, UI_WW - 2, 1, theme().card);
+    ui_keybar(c, keys, nkeys);
+}
+
+// A row's background (STYLE_GUIDE 5.3): its footprint as if cleared to win and then given a
+// card_lo r1 zebra band (zebra), or, selected, a sel_ring r2 ring 1 px outside and a sel r2
+// face; but each pixel written once. Only the 8 pixels at each end differ from the middle.
+template<class C>
+UiRect ui_row_bg(C& c, int y, bool zebra, bool selected)
+{
+    const MenuTheme& t = theme();
+    const UiRect fp = ui_row_rect(y);
+    const int h = fp.h;
+    // The colour at offset o from either end of footprint row j.
+    auto at = [&](int j, int o) -> uint16_t {
+        const bool inner = j >= 1 && j <= h - 2;
+        if (selected) {
+            if (inner && o - 1 >= MenuCanvas::roundInset(2, j - 1, h - 2)) return t.sel;
+            const int k = MenuCanvas::roundInset(2, j, h);
+            if (j == 0 || j == h - 1) return o >= k ? t.sel_ring : t.win;
+            const int kp = MenuCanvas::roundInset(2, j - 1, h), kn = MenuCanvas::roundInset(2, j + 1, h);
+            int span = 1;
+            if (kp != k || kn != k) {
+                const int d = (kp > kn ? kp : kn) - k;
+                span = d > 1 ? d : 1;
+            }
+            return o >= k && o < k + span ? t.sel_ring : t.win;
+        }
+        if (zebra && inner && o - 1 >= MenuCanvas::roundInset(1, j - 1, h - 2)) return t.card_lo;
+        return t.win;
+    };
+    constexpr int E = 8;
+    for (int j = 0; j < h; j++) {
+        const int yy = fp.y + j;
+        const uint16_t mid = at(j, E);
+        int o = 0;
+        while (o < E) {
+            const uint16_t col = at(j, o);
+            int e = o + 1;
+            while (e < E && at(j, e) == col) e++;
+            if (e == E && col == mid) break;            // joins the middle
+            c.fillRect(fp.x + o, yy, e - o, 1, col);
+            c.fillRect(fp.x + fp.w - e, yy, e - o, 1, col);
+            o = e;
+        }
+        c.fillRect(fp.x + o, yy, fp.w - 2 * o, 1, mid);
+    }
+    return fp;
+}
+
+// A list row: the background, the row icon at (x+6, y+2) (its shadow K on the selected row),
+// and the label in 8x14 at (x+44, y+1), text or label_sel. The caller adds the control.
+// Returns the footprint.
+template<class C>
+UiRect ui_row(C& c, int y, const MenuIcon* icon, const char* label, bool zebra, bool selected)
+{
+    const MenuTheme& t = theme();
+    const UiRect fp = ui_row_bg(c, y, zebra, selected);
+    if (icon) c.drawIcon(icon, UI_ROW_X + 6, y + 2, selected ? MC_K : t.icon_shadow);
+    c.setTextFont(2);
+    c.setTextDatum(TL_DATUM);
+    c.setTextColor(selected ? t.label_sel : t.text, selected ? t.sel : zebra ? t.card_lo : t.win);
+    c.drawString(label ? label : "", UI_ROW_X + UI_ROW_LABEL_DX, y + 1);
+    return fp;
+}
+
+// A plain value on a row: 8x8 in fg, right-aligned to rx, at most cols characters (a longer
+// one cut, its last shown character a ~). Returns what it painted.
+template<class C>
+UiRect ui_row_value(C& c, int rx, int y, const char* s, uint16_t fg, int cols = 64)
+{
+    char buf[72];
+    if (cols > int(sizeof buf) - 1) cols = int(sizeof buf) - 1;
+    int n = ui_strlen(s);
+    if (cols < 1 || n == 0) return {rx, y + 4, 0, 8};
+    if (n > cols) {
+        for (int i = 0; i < cols - 1; i++) buf[i] = s[i];
+        buf[cols - 1] = '~';
+        buf[cols] = 0;
+        s = buf;
+        n = cols;
+    }
+    ui_text(c, 1, s, rx - n * 8, y + 4, fg);
+    return {rx - n * 8, y + 4, n * 8, 8};
+}
+
+// The status line over the footer: its band cleared to win, the text in 8x8 warn, centred.
+template<class C>
+UiRect ui_status_line(C& c, const char* text)
+{
+    const MenuTheme& t = theme();
+    const UiRect r = ui_status_line_rect();
+    c.fillRect(r.x, r.y, r.w, r.h, t.win);
+    int n = ui_strlen(text);
+    if (n > UI_STATUS_COLS) n = UI_STATUS_COLS;
+    if (n > 0) ui_text(c, 1, text, UI_WX + (UI_WW - n * 8) / 2, UI_STATUS_Y, t.warn, n);
     return r;
 }
 

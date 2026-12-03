@@ -66,10 +66,11 @@ static bool isMidnight(uint8_t rrggbb)
         if (rgb565to222(k) == rrggbb) return true;
     return false;
 }
-static int g_offPalette;
+static int g_offPalette, g_nonMidnight;
 static uint16_t onPalette(uint16_t c)
 {
     bool known = isMidnight(rgb565to222(c));
+    if (!known) g_nonMidnight++;        // the restyled screens draw with the Midnight colours only
     for (uint8_t k : kMenuColours) known = known || k == rgb565to222(c);
     if (!known) g_offPalette++;
     return c;
@@ -193,6 +194,46 @@ static bool highlighted(const char* text)
         if (it->s.find(text) != std::string::npos && it->bg != kNoBg) t = &*it;
     TEST_ASSERT_NOT_NULL_MESSAGE(t, text);
     return t->bg == SVW_DKBLUE || t->bg == theme().sel;
+}
+
+// --- the list rows (Phase 3) -----------------------------------------------------
+// A row's texts: its label at y + 1 (8x14), its control's at y + 4 (8x8), y its top.
+static bool onRowBand(const Text& t, int y) { return t.y >= y && t.y < y + UI_ROW_H; }
+// Exactly this text, drawn on the row whose top is y.
+static bool onRow(const char* text, int y)
+{
+    for (const Text& t : g_canvas.texts)
+        if (t.s == text && onRowBand(t, y)) return true;
+    return false;
+}
+// The first text drawn on the row whose top is y that is not its label, or "".
+static std::string valueAt(int y, const char* label)
+{
+    for (const Text& t : g_canvas.texts)
+        if (onRowBand(t, y) && t.s != label) return t.s;
+    return "";
+}
+// The value drawn right of a row's label on the list on show (a whole render), or "".
+static std::string rowValue(MenuModel& m, int row, const char* label)
+{
+    render(m);
+    return valueAt(m.rowY(row), label);
+}
+static std::array<int, 4> r4(UiRect r) { return {r.x, r.y, r.w, r.h}; }
+// The header's WiFi glyph slot (ui_header_wifi), which a change of the connection repaints.
+static constexpr std::array<int, 4> kHeaderWifi = {UI_WX + UI_WW - 42, UI_WY + 5, 32, 12};
+// A row's toggle (STYLE_GUIDE 5.4) as painted: 1 on (MGREEN track), 0 off (D), -1 none.
+static int toggleAt(int y)
+{
+    const uint8_t c = px(UI_ROW_RX - 25, y + 8);
+    return c == raw(MC_MGREEN) ? 1 : c == raw(MC_D) ? 0 : -1;
+}
+// A row's segmented control: the option drawn in K, on the fill of the current one; or "".
+static std::string segmentAt(int y)
+{
+    for (const Text& t : g_canvas.texts)
+        if (onRowBand(t, y) && t.fg == MC_K && t.bg == kNoBg) return t.s;
+    return "";
 }
 
 // --- the volume -----------------------------------------------------------------
@@ -980,11 +1021,11 @@ void test_function_keys_work_from_any_screen()
     TEST_ASSERT_TRUE(m.key(MenuKey::CtrlF12, true) == MenuAct::HardReset);
     openTile(m, MenuTile::Setup);
     render(m);
-    TEST_ASSERT_TRUE(shown("On"));
+    TEST_ASSERT_EQUAL_INT(1, toggleAt(m.rowY(int(SetupRow::Perf))));
     TEST_ASSERT_TRUE(m.key(MenuKey::F11, true) == MenuAct::Perf);
     renderChanges(m);       // the Perf row, live
     TEST_ASSERT_TRUE(shown("Perf overlay"));
-    TEST_ASSERT_TRUE(shown("Off"));
+    TEST_ASSERT_EQUAL_INT(0, toggleAt(m.rowY(int(SetupRow::Perf))));
     m.key(MenuKey::Esc, true);
     openTile(m, MenuTile::Disks);
     m.showList(0);
@@ -1165,9 +1206,13 @@ void test_machine_rows_show_the_machine()
     m.setCpu6309(true);
     openTile(m, MenuTile::Machine);
     render(m);
-    TEST_ASSERT_TRUE(shown("2048K"));
-    TEST_ASSERT_TRUE(shown("HD6309"));
-    TEST_ASSERT_TRUE(shown("RGB"));
+    // Segmented controls (STYLE_GUIDE 7.3), the current option filled.
+    TEST_ASSERT_EQUAL_STRING("2048K", segmentAt(m.rowY(int(MachineRow::Memory))).c_str());
+    TEST_ASSERT_EQUAL_STRING("6309", segmentAt(m.rowY(int(MachineRow::Cpu))).c_str());
+    TEST_ASSERT_EQUAL_STRING("RGB", segmentAt(m.rowY(int(MachineRow::Monitor))).c_str());
+    TEST_ASSERT_EQUAL_STRING("Off", segmentAt(m.rowY(int(MachineRow::Artifact))).c_str());
+    TEST_ASSERT_TRUE(onRow("512K", m.rowY(int(MachineRow::Memory))));       // the other option too
+    TEST_ASSERT_TRUE(onRow("6809", m.rowY(int(MachineRow::Cpu))));
     TEST_ASSERT_TRUE(highlighted("Memory"));
     TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::None);     // a picker's row: Enter only
 }
@@ -1183,8 +1228,8 @@ void test_monitor_brings_the_artifact_mode_it_implies()
     TEST_ASSERT_EQUAL_UINT8(0, m.settings().artifact);
     m.key(MenuKey::Left, true);
     render(m);
-    TEST_ASSERT_TRUE(drawnAt("Composite", m.rowY(int(MachineRow::Monitor)) + 1));
-    TEST_ASSERT_TRUE(drawnAt("A", m.rowY(int(MachineRow::Artifact)) + 1));
+    TEST_ASSERT_EQUAL_STRING("Composite", segmentAt(m.rowY(int(MachineRow::Monitor))).c_str());
+    TEST_ASSERT_EQUAL_STRING("A", segmentAt(m.rowY(int(MachineRow::Artifact))).c_str());
 }
 void test_artifact_cycles_both_ways()
 {
@@ -1207,18 +1252,20 @@ void test_machine_artifact_label()
     openMachineRow(m, MachineRow::Artifact);
     for (int a = 0; a < 3; a++) {
         render(m);
-        const int y = m.rowY(int(MachineRow::Artifact)) + 1;
-        TEST_ASSERT_TRUE(drawnAt("COMPOSITE-RGB Artifact", y));
+        const int y = m.rowY(int(MachineRow::Artifact));
+        TEST_ASSERT_TRUE(drawnAt("COMPOSITE-RGB Artifact", y + 1));
         TEST_ASSERT_TRUE(highlighted("COMPOSITE-RGB Artifact"));
+        const char* const want[3] = {"Off", "A", "B"};
+        TEST_ASSERT_EQUAL_STRING(want[a], segmentAt(y).c_str());
         const Text* label = find("COMPOSITE-RGB Artifact");
-        const Text* value = nullptr;
+        const Text* value = nullptr;        // the segments' left-most text
         for (const Text& t : g_canvas.texts)
-            if (t.y == y && &t != label) value = &t;
+            if (onRowBand(t, y) && &t != label && (!value || t.x < value->x)) value = &t;
         TEST_ASSERT_NOT_NULL(value);
-        TEST_ASSERT_TRUE(label->x + g_canvas.textWidth(label->s.c_str()) + 16 <= value->x - g_canvas.textWidth(value->s.c_str()));
+        TEST_ASSERT_TRUE(label->x + g_canvas.textWidth(label->s.c_str()) + 16 <= value->x);
         m.key(MenuKey::Right, true);
     }
-    TEST_ASSERT_FALSE(drawnAt("Artifact", m.rowY(int(MachineRow::Artifact)) + 1));
+    TEST_ASSERT_FALSE(onRow("Artifact", m.rowY(int(MachineRow::Artifact))));
 }
 
 // --- setup ------------------------------------------------------------------
@@ -1231,7 +1278,7 @@ void test_setup_rows_toggle_live()
     openTile(m, MenuTile::Setup);
     render(m);
     TEST_ASSERT_TRUE(shown("Settings"));
-    TEST_ASSERT_TRUE(shown("Right"));
+    TEST_ASSERT_EQUAL_STRING("Right", segmentAt(m.rowY(int(SetupRow::Joystick))).c_str());
     TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Joystick);
     TEST_ASSERT_TRUE(m.settings().joyLeft);
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Joystick);
@@ -1262,24 +1309,25 @@ void test_setup_has_four_rows_in_order()
     MenuModel m;
     openTile(m, MenuTile::Setup);
     TEST_ASSERT_EQUAL_INT(4, int(SetupRow::Count));
-    TEST_ASSERT_EQUAL_INT(7, SVW_LIST_ROWS);
     render(m);
     const char* const labels[] = {"Joystick", "Keyboard", "Perf overlay", "Network"};
-    for (int i = 0; i < 4; i++) TEST_ASSERT_TRUE_MESSAGE(drawnAt(labels[i], m.rowY(i) + 1), labels[i]);
+    for (int i = 0; i < 4; i++) TEST_ASSERT_TRUE_MESSAGE(onRow(labels[i], m.rowY(i)), labels[i]);
     // The moved rows are not on Setup any more.
     for (const char* t : {"Keyboard Mode", "Keyboard Language", "Key Mapper", "WiFi", "DriveWire", "Debug Server"})
         TEST_ASSERT_FALSE_MESSAGE(shown(t), t);
-    TEST_ASSERT_EQUAL_INT(SVW_LIST_Y + (SVW_LIST_ROWS - 4) / 2 * SVW_ROW_H, m.rowY(0));
-    TEST_ASSERT_TRUE(m.rowY(3) + SVW_ROW_H < STATUS_Y - 1);
+    // STYLE_GUIDE 5.3: from the top of the body at pitch 17, the help panel under them.
+    TEST_ASSERT_EQUAL_INT(UI_BODY_Y, m.rowY(0));
+    TEST_ASSERT_EQUAL_INT(UI_BODY_Y + 3 * UI_ROW_PITCH, m.rowY(3));
+    TEST_ASSERT_TRUE(ui_help_rect(4).y + UI_HELP_H < ui_status_line_rect().y);
     // Four rows fit (no list scrolls): the cursor stops on the last, and a move repaints two
-    // rows only.
+    // rows (with their rings) and the help panel only.
     for (int i = 0; i < 6; i++) m.key(MenuKey::Down, true);
     TEST_ASSERT_EQUAL_INT(int(SetupRow::Network), m.row());
     render(m);
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::Up, true);
     renderChanges(m);
-    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(2), SVW_LIST_W, SVW_ROW_H * 2}}, "move");
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(2))), r4(ui_row_rect(m.rowY(3))), r4(ui_help_rect(4))}, "move");
 }
 
 void test_keyboard_and_network_screens_open_and_esc_back()
@@ -1290,7 +1338,7 @@ void test_keyboard_and_network_screens_open_and_esc_back()
     render(m);
     TEST_ASSERT_TRUE(shown("Keyboard"));                        // the title
     const char* const kb[] = {"Keyboard Mode", "Keyboard Language", "Key Mapper"};
-    for (int i = 0; i < 3; i++) TEST_ASSERT_TRUE_MESSAGE(drawnAt(kb[i], m.rowY(i) + 1), kb[i]);
+    for (int i = 0; i < 3; i++) TEST_ASSERT_TRUE_MESSAGE(onRow(kb[i], m.rowY(i)), kb[i]);
     TEST_ASSERT_TRUE(highlighted("Keyboard Mode"));
     TEST_ASSERT_FALSE(shown("Joystick"));
     m.key(MenuKey::Down, true);
@@ -1312,7 +1360,7 @@ void test_keyboard_and_network_screens_open_and_esc_back()
     TEST_ASSERT_EQUAL_INT(4, int(NetworkRow::Count));
     render(n);
     const char* const net[] = {"Network", "WiFi", "DriveWire", "Debug Server"};
-    for (int i = 0; i < 4; i++) TEST_ASSERT_TRUE_MESSAGE(drawnAt(net[i], n.rowY(i) + 1), net[i]);
+    for (int i = 0; i < 4; i++) TEST_ASSERT_TRUE_MESSAGE(onRow(net[i], n.rowY(i)), net[i]);
     TEST_ASSERT_FALSE(shown("Joystick"));
     for (int i = 0; i < 5; i++) n.key(MenuKey::Down, true);     // no wrap
     TEST_ASSERT_EQUAL_INT(int(NetworkRow::Debug), n.row());
@@ -1322,16 +1370,6 @@ void test_keyboard_and_network_screens_open_and_esc_back()
     TEST_ASSERT_TRUE(n.key(MenuKey::Esc, true) == MenuAct::None);
     TEST_ASSERT_TRUE(n.screen() == MenuScreen::Main);
     TEST_ASSERT_EQUAL_INT(int(MenuTile::Setup), n.tile());
-}
-
-// The value drawn right of a row's label on the list on show, or "".
-static std::string rowValue(MenuModel& m, int row, const char* label)
-{
-    render(m);
-    const int y = m.rowY(row) + 1;
-    for (const Text& t : g_canvas.texts)
-        if (t.y == y && t.s != label) return t.s;
-    return "";
 }
 
 void test_keyboard_and_network_rows_show_a_summary()
@@ -1346,8 +1384,9 @@ void test_keyboard_and_network_rows_show_a_summary()
     memcpy(g_before, g_fb, sizeof g_fb);
     TEST_ASSERT_TRUE(m.setWifi("192.168.8.190", WifiState::Connected));
     renderChanges(m);
-    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(SetupRow::Network)), SVW_LIST_W, SVW_ROW_H}}, "network summary");
-    TEST_ASSERT_TRUE(drawnAt("On 192.168.8.190", m.rowY(int(SetupRow::Network)) + 1));
+    // and the header's WiFi glyph, which lights up.
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(int(SetupRow::Network)))), kHeaderWifi}, "network summary");
+    TEST_ASSERT_TRUE(onRow("On 192.168.8.190", m.rowY(int(SetupRow::Network))));
     // Not connected: no IP (the state says so, not the text).
     const std::pair<const char*, WifiState> notUp[] = {{"No SSID", WifiState::NoConfig}, {"Disconnected", WifiState::Stopped}};
     for (const auto& w : notUp) {
@@ -1372,8 +1411,8 @@ void test_keyboard_and_network_rows_show_a_summary()
     memcpy(g_before, g_fb, sizeof g_fb);
     m.setLanguage(uint8_t(emu::KbdLang::Fr));
     renderChanges(m);
-    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(SetupRow::Keyboard)), SVW_LIST_W, SVW_ROW_H}}, "keyboard summary");
-    TEST_ASSERT_TRUE(drawnAt("Positional, French", m.rowY(int(SetupRow::Keyboard)) + 1));
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(int(SetupRow::Keyboard))))}, "keyboard summary");
+    TEST_ASSERT_TRUE(onRow("Positional, French", m.rowY(int(SetupRow::Keyboard))));
     // The widest summaries stay right of their labels.
     m.setLanguage(uint8_t(emu::KbdLang::PtBr));
     render(m);
@@ -1381,10 +1420,11 @@ void test_keyboard_and_network_rows_show_a_summary()
         const Text* label = nullptr;
         const Text* value = nullptr;
         for (const Text& t : g_canvas.texts)
-            if (t.y == m.rowY(r) + 1) (label ? value : label) = &t;
+            if (onRowBand(t, m.rowY(r))) (label ? value : label) = &t;
         TEST_ASSERT_NOT_NULL(value);
-        TEST_ASSERT_TRUE(label->x + g_canvas.textWidth(label->s.c_str()) + 16 <= value->x - g_canvas.textWidth(value->s.c_str()));
-        TEST_ASSERT_TRUE(value->x <= SVW_LIST_X + SVW_LIST_W - 12);
+        // Its control (the pill's box or the status dot, 10 px left of the text) clear of the label.
+        TEST_ASSERT_TRUE(label->x + g_canvas.textWidth(label->s.c_str()) + 16 <= value->x - 10);
+        TEST_ASSERT_TRUE(value->x + g_canvas.textWidth(value->s.c_str()) <= UI_ROW_RX);
     }
 }
 
@@ -1403,7 +1443,7 @@ void test_setup_debug_row()
     memcpy(g_before, g_fb, sizeof g_fb);
     TEST_ASSERT_TRUE(m.setDebugText("http://1.2.3.4"));
     renderChanges(m);
-    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(NetworkRow::Debug)), SVW_LIST_W, SVW_ROW_H}}, "debug");
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(int(NetworkRow::Debug))))}, "debug");
     TEST_ASSERT_TRUE(shown("http://1.2.3.4"));
     memcpy(g_before, g_fb, sizeof g_fb);
     TEST_ASSERT_FALSE(m.setDebugText("http://1.2.3.4"));
@@ -1440,13 +1480,13 @@ void test_language_cycles_both_ways_and_wraps()
     TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::Language);
     TEST_ASSERT_EQUAL_UINT8(1, m.settings().lang);
     render(m);
-    TEST_ASSERT_TRUE(drawnAt("Spanish Latam", m.rowY(int(KeyboardRow::Language)) + 1));
+    TEST_ASSERT_TRUE(onRow("Spanish Latam", m.rowY(int(KeyboardRow::Language))));
     TEST_ASSERT_EQUAL_STRING("", m.statusText());       // Symbol mode: nothing to say
     // A language set from outside while the Keyboard screen shows: its row repaints alone.
     memcpy(g_before, g_fb, sizeof g_fb);
     m.setLanguage(uint8_t(emu::KbdLang::It));
     renderChanges(m);
-    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(KeyboardRow::Language)), SVW_LIST_W, SVW_ROW_H}}, "language");
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(int(KeyboardRow::Language))))}, "language");
     TEST_ASSERT_TRUE(shown("Italian"));
     for (int i = 0; i < int(emu::KbdLang::Count); i++) {
         m.setLanguage(uint8_t(i));
@@ -1460,11 +1500,11 @@ void test_language_in_positional_mode_says_so()
     MenuModel m;
     openKeyboardRow(m, KeyboardRow::Mode);
     render(m);
-    TEST_ASSERT_TRUE(drawnAt("Symbol", m.rowY(int(KeyboardRow::Mode)) + 1));
+    TEST_ASSERT_TRUE(onRow("Symbol", m.rowY(int(KeyboardRow::Mode))));
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Keyboard);
     TEST_ASSERT_TRUE(m.settings().positional);
     renderChanges(m);
-    TEST_ASSERT_TRUE(drawnAt("Positional", m.rowY(int(KeyboardRow::Mode)) + 1));
+    TEST_ASSERT_TRUE(onRow("Positional", m.rowY(int(KeyboardRow::Mode))));
     TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::Keyboard);
     TEST_ASSERT_FALSE(m.settings().positional);
     TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Keyboard);
@@ -1482,11 +1522,11 @@ void test_key_mapper_row_value_and_opening()
     openKeyboardRow(m, KeyboardRow::KeyMapper);
     m.setMappedCount(3);
     render(m);
-    TEST_ASSERT_TRUE(drawnAt("3 mapped", m.rowY(int(KeyboardRow::KeyMapper)) + 1));
+    TEST_ASSERT_TRUE(onRow("3 mapped", m.rowY(int(KeyboardRow::KeyMapper))));
     memcpy(g_before, g_fb, sizeof g_fb);
     m.setMappedCount(0);
     renderChanges(m);
-    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(KeyboardRow::KeyMapper)), SVW_LIST_W, SVW_ROW_H}}, "mapped");
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(int(KeyboardRow::KeyMapper))))}, "mapped");
     render(m);
     TEST_ASSERT_FALSE(shown("mapped"));
     TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::None);     // only Enter opens it
@@ -1505,10 +1545,13 @@ void test_disks_rows_and_their_values()
     openTile(m, MenuTile::Disks);
     render(m);
     TEST_ASSERT_TRUE(shown("Disk Manager"));
-    TEST_ASSERT_EQUAL_UINT16(SVW_DKBLUE, findFirst("Drive 0")->bg);
-    TEST_ASSERT_TRUE(shown("GAME.DSK"));
-    TEST_ASSERT_TRUE(shown("NITROS9.VHD"));
-    TEST_ASSERT_TRUE(shown("(empty)"));
+    TEST_ASSERT_EQUAL_UINT16(theme().sel, findFirst("Drive 0")->bg);
+    // The image names in text (white on the selected row), "- empty -" in dim.
+    TEST_ASSERT_TRUE(onRow("GAME.DSK", m.rowY(0)));
+    TEST_ASSERT_TRUE(onRow("NITROS9.VHD", m.rowY(kMenuHardDisk0)));
+    TEST_ASSERT_EQUAL_UINT16(theme().text, find("NITROS9.VHD")->fg);
+    TEST_ASSERT_TRUE(onRow("- empty -", m.rowY(1)));
+    TEST_ASSERT_EQUAL_UINT16(theme().dim, find("- empty -")->fg);
     TEST_ASSERT_TRUE(shown("Hard disk 1"));
     TEST_ASSERT_TRUE(shown("New blank disk"));
     // Up/Down don't wrap.
@@ -1537,7 +1580,7 @@ void test_eject_steps_through_all_four_drives()
     const char* const names[] = {"Drive 0", "Drive 1", "Hard disk 0", "Hard disk 1"};
     for (int i = 0; i < 5; i++) {
         render(m);
-        TEST_ASSERT_TRUE_MESSAGE(drawnAt(names[i % 4], m.rowY(int(DisksRow::Eject)) + 1), names[i % 4]);
+        TEST_ASSERT_TRUE_MESSAGE(onRow(names[i % 4], m.rowY(int(DisksRow::Eject))), names[i % 4]);
         m.key(MenuKey::Right, true);
     }
     m.key(MenuKey::Left, true);
@@ -1568,7 +1611,7 @@ void test_new_blank_targets_either_drive()
     TEST_ASSERT_EQUAL_INT(0, m.actDrive());
     TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
     render(m);
-    TEST_ASSERT_TRUE(drawnAt("Drive 1", m.rowY(int(DisksRow::NewBlank)) + 1));
+    TEST_ASSERT_TRUE(onRow("Drive 1", m.rowY(int(DisksRow::NewBlank))));
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::NewBlank);
     TEST_ASSERT_EQUAL_INT(1, m.actDrive());
     m.key(MenuKey::Left, true);
@@ -1583,7 +1626,7 @@ void test_status_line_shows_one_line_and_clears_on_a_key()
     render(m);
     const Text* t = find("Bad disk image: bad size");
     TEST_ASSERT_NOT_NULL(t);
-    TEST_ASSERT_EQUAL_INT(STATUS_Y, t->y);
+    TEST_ASSERT_EQUAL_INT(UI_STATUS_Y, t->y);
     m.key(MenuKey::Down, true);
     render(m);
     TEST_ASSERT_FALSE(shown("Bad disk image"));
@@ -1827,9 +1870,9 @@ static void assertOnlyInsideTheBox(const char* what)
 }
 // The Midnight window (STYLE_GUIDE 2) inside, without its rim.
 static bool inWindow(int x, int y) { return x > UI_WX && x < UI_WX + UI_WW - 1 && y > UI_WY && y < UI_WY + UI_WH - 1; }
-// The main menu: every pixel painted; black outside the window and its shadow; only the
-// Midnight base colours anywhere.
-static void assertMainFrame(const char* what)
+// A Midnight screen (the main menu, the list screens, WiFi, DriveWire): every pixel painted;
+// black outside the window and its shadow; only the Midnight base colours anywhere.
+static void assertMidnightFrame(const char* what)
 {
     char msg[96];
     for (int y = 0; y < H; y++)
@@ -1843,6 +1886,18 @@ static void assertMainFrame(const char* what)
         }
     TEST_ASSERT_EQUAL_HEX8(raw(theme().line), px(UI_WX + 10, UI_WY));             // the rim
     TEST_ASSERT_EQUAL_HEX8(raw(theme().win), px(UI_WX + 10, UI_WY + UI_WH - 40));    // the fill
+}
+// The screen on show painted only where it should: an old screen inside its box (and the box
+// whole), a Midnight one its whole frame.
+static void assertPaintedInside(const MenuModel& m, const char* what)
+{
+    const MenuScreen s = m.screen();
+    if (s == MenuScreen::Browser || s == MenuScreen::About || s == MenuScreen::KeyMapper || s == MenuScreen::Debug) {
+        assertOnlyInsideTheBox(what);
+        TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + 1, SVW_BOX_Y));
+    } else {
+        assertMidnightFrame(what);
+    }
 }
 // The last dialog painted: inside the window, and its box (less the r3 corners) in the
 // Midnight base colours only.
@@ -1897,8 +1952,8 @@ void test_every_screen_and_popup_paints_inside_the_box()
         m.key(MenuKey::Down, true);
         renderChanges(m);
         if (s >= 6) assertDialogClean(m, std::to_string(s).c_str());
-        if (s == 0 || s == 6) {         // the main menu (Midnight), under the Reset popup on 6
-            assertMainFrame(std::to_string(s).c_str());
+        if (s != 2 && s != 5) {         // Midnight: the main menu, the lists, under their popups
+            assertMidnightFrame(std::to_string(s).c_str());
             continue;
         }
         assertOnlyInsideTheBox(std::to_string(s).c_str());
@@ -1959,7 +2014,7 @@ void test_main_menu_frame_badges_and_strip()
     MenuModel m;
     m.setSd(true);
     render(m);
-    assertMainFrame("plain");
+    assertMidnightFrame("plain");
     TEST_ASSERT_TRUE(shown("CoCo 3") && shown("6809") && shown("512K"));
     for (const char* id : {"D0", "D1", "HD0", "HD1"}) TEST_ASSERT_TRUE_MESSAGE(shown(id), id);
     int empty = 0;
@@ -1977,7 +2032,7 @@ void test_main_menu_frame_badges_and_strip()
     m.setCart("/coco/carts/pak.ccc", "/coco/carts/pak.ccc", true);
     m.setWifi("10.0.0.2", WifiState::Connected);
     render(m);
-    assertMainFrame("full");
+    assertMidnightFrame("full");
     TEST_ASSERT_TRUE(shown("6309") && shown("2048K"));
     TEST_ASSERT_TRUE(shown("SQTLC-1.DSK"));
     bool two = false;
@@ -2087,7 +2142,7 @@ void test_an_old_screen_after_the_main_menu_has_black_around_its_box()
     // Back on the main menu: painted whole again.
     m.key(MenuKey::Esc, true);
     renderChanges(m);
-    assertMainFrame("back");
+    assertMidnightFrame("back");
 }
 
 void test_a_row_move_repaints_only_the_two_rows()
@@ -2098,7 +2153,8 @@ void test_a_row_move_repaints_only_the_two_rows()
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::Down, true);
     renderChanges(m);
-    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(0), SVW_LIST_W, SVW_ROW_H}, {SVW_LIST_X, m.rowY(1), SVW_LIST_W, SVW_ROW_H}},
+    // The two rows (their rings included) and the help panel, which follows the cursor.
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(0))), r4(ui_row_rect(m.rowY(1))), r4(ui_help_rect(int(DisksRow::Count)))},
                         "down");
     memcpy(g_before, g_fb, sizeof g_fb);
     render(m);
@@ -2112,47 +2168,29 @@ void test_a_value_change_repaints_only_its_row()
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::Right, true);
     renderChanges(m);
-    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(0), SVW_LIST_W, SVW_ROW_H}}, "joystick");
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(0)))}, "joystick");
     // F11 from the Setup screen, on the Perf row not under the cursor.
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::F11, true);
     renderChanges(m);
-    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(SetupRow::Perf)), SVW_LIST_W, SVW_ROW_H}}, "perf");
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(int(SetupRow::Perf))))}, "perf");
 }
-// Task 47: Perf overlay's icon is a speedometer: in its 32x12 slot, in the menu's palette,
-// with a red needle; and the row shows it, not the WiFi bars it had.
+// Task 47: Perf overlay's icon is a speedometer (Phase 3: RICON_SPEEDO, through the row icon
+// table): the row shows it in its slot, not the WiFi bars, selected or not.
 void test_perf_row_has_the_speedometer_icon()
 {
-    memset(g_fb, kUntouched, sizeof g_fb);
-    g_offPalette = 0;
-    const int x = 100, y = 100;
-    draw_row_icon(g_canvas, ROW_ICON_SPEEDO, x, y, SVW_GREEN, SVW_BLACK);
-    TEST_ASSERT_EQUAL_INT(0, g_offPalette);
-    bool red = false, white = false;
-    int n = 0;
-    for (int yy = 0; yy < H; yy++)
-        for (int xx = 0; xx < W; xx++) {
-            const uint8_t c = px(xx, yy);
-            if (c == kUntouched) continue;
-            TEST_ASSERT_TRUE(xx >= x && xx < x + 32 && yy >= y && yy < y + 12);
-            red |= c == raw(SVW_RED);
-            white |= c == raw(SVW_WHITE);
-            n++;
-        }
-    TEST_ASSERT_TRUE(red);
-    TEST_ASSERT_TRUE(white);
-    TEST_ASSERT_TRUE(n > 100);
+    TEST_ASSERT_TRUE(row_icon(ROW_ICON_SPEEDO) == &RICON_SPEEDO);
     for (bool hl : {false, true}) {
         MenuModel m;
         openTile(m, MenuTile::Setup);
         if (hl) toRow(m, int(SetupRow::Perf));
         render(m);
         const int iy = m.rowY(int(SetupRow::Perf)) + 2;
-        const uint16_t bg = hl ? SVW_DKBLUE : SVW_GREEN, fg = hl ? SVW_WHITE : SVW_BLACK;
+        const uint16_t shadow = hl ? MC_K : theme().icon_shadow;
         memcpy(g_before, g_fb, sizeof g_fb);
-        draw_row_icon(g_canvas, ROW_ICON_SPEEDO, SVW_ICON_X, iy, bg, fg);
+        g_canvas.drawIcon(&RICON_SPEEDO, UI_ROW_X + 6, iy, shadow);
         TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);       // already there
-        draw_row_icon(g_canvas, ROW_ICON_WIFI, SVW_ICON_X, iy, bg, fg);
+        g_canvas.drawIcon(&RICON_WIFI, UI_ROW_X + 6, iy, shadow);
         TEST_ASSERT_TRUE(memcmp(g_before, g_fb, sizeof g_fb) != 0);   // not the bars
     }
 }
@@ -2164,13 +2202,13 @@ void test_the_status_line_repaints_on_its_own()
     memcpy(g_before, g_fb, sizeof g_fb);
     m.setStatus("Mounting...");
     renderChanges(m);
-    assertChangesOnlyIn({{SVW_LIST_X, STATUS_Y - 1, SVW_LIST_W, 10}}, "status");
+    assertChangesOnlyIn({r4(ui_status_line_rect())}, "status");
     // The drive row a mount changes, with the status that goes.
     memcpy(g_before, g_fb, sizeof g_fb);
     m.setDrive(1, "GAME.DSK");
     m.setStatus("");
     renderChanges(m);
-    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(1), SVW_LIST_W, SVW_ROW_H}, {SVW_LIST_X, STATUS_Y - 1, SVW_LIST_W, 10}},
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(1))), r4(ui_status_line_rect())},
                         "mount");
 }
 void test_a_file_list_move_repaints_two_rows_and_the_position()
@@ -2734,13 +2772,26 @@ void test_the_capture_window_names_the_key_and_what_it_has()
 // --- the Network row and network.cfg ------------------------------------------------
 
 // The value drawn on the Network row (right of its label), or "".
+// The Network row as painted (Phase 3): its toggle as On or Off, then " (restart)" when that
+// note (in warn) is left of it. From what is on the buffer and in the notes.
+static std::string networkShown(MenuModel& m)
+{
+    const int y = m.rowY(int(NetworkRow::Network));
+    const int on = toggleAt(y);
+    TEST_ASSERT_TRUE_MESSAGE(on >= 0, "the Network row has a toggle");
+    std::string v = on ? "On" : "Off";
+    for (const Text& t : g_canvas.texts)
+        if (onRowBand(t, y) && t.s != "Network") {
+            TEST_ASSERT_EQUAL_STRING("(restart)", t.s.c_str());
+            TEST_ASSERT_EQUAL_UINT16(theme().warn, t.fg);
+            v += " " + t.s;
+        }
+    return v;
+}
 static std::string networkValue(MenuModel& m)
 {
     render(m);
-    const int y = m.rowY(int(NetworkRow::Network)) + 1;
-    for (const Text& t : g_canvas.texts)
-        if (t.y == y && t.s != "Network") return t.s;
-    return "";
+    return networkShown(m);
 }
 
 void test_network_row_toggles_saved_value_and_marks_a_restart()
@@ -2800,7 +2851,7 @@ void test_network_failed_save_puts_back_the_saved_value()
     TEST_ASSERT_EQUAL_STRING("Cannot save network setting", m.statusText());
     renderChanges(m);
     TEST_ASSERT_TRUE(shown("Cannot save network setting"));
-    TEST_ASSERT_TRUE(drawnAt("On (restart)", m.rowY(int(NetworkRow::Network)) + 1));   // the row repainted
+    TEST_ASSERT_EQUAL_STRING("On (restart)", networkShown(m).c_str());     // the row repainted
     TEST_ASSERT_FALSE(shown("Applies after restart"));
 }
 
@@ -2948,7 +2999,7 @@ void test_wifi_row_shows_the_state_and_repaints_alone()
     MenuModel m;
     openNetworkRow(m, NetworkRow::Wifi);
     render(m);
-    TEST_ASSERT_TRUE(drawnAt("Off", m.rowY(int(NetworkRow::Wifi)) + 1));      // before any state
+    TEST_ASSERT_TRUE(onRow("Off", m.rowY(int(NetworkRow::Wifi))));      // before any state
     const MenuSettings before = m.settings();
     TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::None);
     TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
@@ -2965,8 +3016,8 @@ void test_wifi_row_shows_the_state_and_repaints_alone()
     memcpy(g_before, g_fb, sizeof g_fb);
     TEST_ASSERT_TRUE(m.setWifi("Connecting", WifiState::Connecting));
     renderChanges(m);
-    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(NetworkRow::Wifi)), SVW_LIST_W, SVW_ROW_H}}, "wifi");
-    TEST_ASSERT_TRUE(drawnAt("Connecting", m.rowY(int(NetworkRow::Wifi)) + 1));
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(int(NetworkRow::Wifi))))}, "wifi");
+    TEST_ASSERT_TRUE(onRow("Connecting", m.rowY(int(NetworkRow::Wifi))));
     memcpy(g_before, g_fb, sizeof g_fb);
     TEST_ASSERT_FALSE(m.setWifi("Connecting", WifiState::Connecting));
     renderChanges(m);
@@ -2991,7 +3042,7 @@ void test_wifi_row_shows_the_state_and_repaints_alone()
     TEST_ASSERT_TRUE(m.setWifi("192.168.1.50", WifiState::Connected));
     openNetworkRow(m, NetworkRow::Wifi);
     render(m);
-    TEST_ASSERT_TRUE(drawnAt("192.168.1.50", m.rowY(int(NetworkRow::Wifi)) + 1));
+    TEST_ASSERT_TRUE(onRow("192.168.1.50", m.rowY(int(NetworkRow::Wifi))));
 }
 
 // Task 50: Setup's Network summary says what runs, with " (restart)" when the saved setting
@@ -3034,8 +3085,8 @@ void test_setup_network_summary_shows_what_runs()
     memcpy(g_before, g_fb, sizeof g_fb);
     TEST_ASSERT_TRUE(m.setWifi("Failed (201)", WifiState::Stopped));
     renderChanges(m);
-    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(SetupRow::Network)), SVW_LIST_W, SVW_ROW_H}}, "network summary");
-    TEST_ASSERT_TRUE(drawnAt("On", m.rowY(int(SetupRow::Network)) + 1));
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(int(SetupRow::Network))))}, "network summary");
+    TEST_ASSERT_TRUE(onRow("On", m.rowY(int(SetupRow::Network))));
     TEST_ASSERT_FALSE(m.setWifi("Failed (201)", WifiState::Stopped));
 }
 
@@ -3050,16 +3101,17 @@ void test_setup_network_summary_widest_fits_the_row()
         m.setWifi(w.first, w.second);
         const std::string v = rowValue(m, int(SetupRow::Network), "Network");
         TEST_ASSERT_TRUE(v == "On 255.255.255.255 (restart)" || v == "On (connecting) (restart)");
-        const int y = m.rowY(int(SetupRow::Network)) + 1;
+        const int y = m.rowY(int(SetupRow::Network));
         const Text* label = nullptr;
         const Text* value = nullptr;
         for (const Text& t : g_canvas.texts)
-            if (t.y == y) (t.s == "Network" ? label : value) = &t;
+            if (onRowBand(t, y) && (t.s == "Network" || t.s == v)) (t.s == "Network" ? label : value) = &t;
         TEST_ASSERT_NOT_NULL(label);
         TEST_ASSERT_NOT_NULL(value);
         TEST_ASSERT_EQUAL_INT(8 * int(v.size()), g_canvas.textWidth(value->s.c_str()));
-        TEST_ASSERT_TRUE(label->x + g_canvas.textWidth(label->s.c_str()) + 16 <= value->x - g_canvas.textWidth(value->s.c_str()));
-        TEST_ASSERT_TRUE(value->x <= SVW_LIST_X + SVW_LIST_W - 12);
+        // The status dot is 10 px left of the text; the ► after it ends at the right edge.
+        TEST_ASSERT_TRUE(label->x + g_canvas.textWidth(label->s.c_str()) + 16 <= value->x - 10);
+        TEST_ASSERT_TRUE(value->x + g_canvas.textWidth(value->s.c_str()) <= UI_ROW_RX - 8);
     }
 }
 
@@ -3562,20 +3614,23 @@ void test_wifi_config_scans_and_lists_the_networks()
     render(m);
     for (const char* t : {"Home", "Cafe", "Lab", "Other network...", "open"}) TEST_ASSERT_TRUE_MESSAGE(shown(t), t);
     TEST_ASSERT_TRUE(highlighted("Home"));
-    TEST_ASSERT_EQUAL_INT(SVW_LIST_Y + 1, find("Home")->y);
-    TEST_ASSERT_EQUAL_INT(SVW_LIST_Y + 3 * SVW_ROW_H + 1, find("Other network...")->y);
-    // The lock on the secured rows only: its body at the value's place.
-    const int lx = SVW_LIST_X + SVW_LIST_W - 28 + 2, ly = 9;
-    TEST_ASSERT_EQUAL_HEX8(raw(SVW_WHITE), px(lx, SVW_LIST_Y + ly));                    // Home, selected
-    TEST_ASSERT_EQUAL_HEX8(raw(SVW_GREEN), px(lx, SVW_LIST_Y + SVW_ROW_H + ly));        // Cafe, open
-    TEST_ASSERT_EQUAL_HEX8(raw(SVW_BLACK), px(lx, SVW_LIST_Y + 2 * SVW_ROW_H + ly));    // Lab
+    TEST_ASSERT_EQUAL_INT(ui_row_y(0) + 1, find("Home")->y);
+    TEST_ASSERT_EQUAL_INT(ui_row_y(3) + 1, find("Other network...")->y);
+    // The lock (dim) on the secured rows only, at the value's place: its shackle's corner.
+    const int lx = UI_ROW_RX - 12 + 3;
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().dim), px(lx, ui_row_y(0) + 2));     // Home, selected
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().win), px(lx, ui_row_y(1) + 2));     // Cafe, open
+    TEST_ASSERT_TRUE(onRow("open", ui_row_y(1)));
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().dim), px(lx, ui_row_y(2) + 2));     // Lab
+    // The signal bars in the icon slot, in accent.
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().accent), px(UI_ROW_X + 6 + 4 + 18, ui_row_y(2) + 2 + 11));
     for (int i = 0; i < 6; i++) m.key(MenuKey::Down, false);           // held: stops on the last
     TEST_ASSERT_EQUAL_INT(3, m.netCursor());
     renderChanges(m);
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::Up, true);
     renderChanges(m);
-    assertChangesOnlyIn({{SVW_LIST_X, SVW_LIST_Y + 2 * SVW_ROW_H, SVW_LIST_W, 2 * SVW_ROW_H}}, "net move");
+    assertChangesOnlyIn({r4(ui_row_rect(ui_row_y(2))), r4(ui_row_rect(ui_row_y(3)))}, "net move");
     TEST_ASSERT_TRUE(m.key(MenuKey::KeyR, true) == MenuAct::WifiScan);  // rescan
     TEST_ASSERT_TRUE(m.wifiScanning());
     TEST_ASSERT_TRUE(m.wifiScanResult(g_nets, 0));
@@ -3604,11 +3659,13 @@ void test_wifi_long_list_scrolls()
     render(m);
     for (int i = 0; i < 40; i++) m.key(MenuKey::Down, false);
     TEST_ASSERT_EQUAL_INT(kWifiNetsMax, m.netCursor());               // Other network..., last
-    TEST_ASSERT_EQUAL_INT(kWifiNetsMax + 1 - SVW_LIST_ROWS, m.netTop());
+    TEST_ASSERT_EQUAL_INT(kWifiNetsMax + 1 - UI_NET_ROWS, m.netTop());
     renderChanges(m);
-    TEST_ASSERT_TRUE(drawnAt("Other network...", SVW_LIST_Y + (SVW_LIST_ROWS - 1) * SVW_ROW_H + 1));
+    TEST_ASSERT_TRUE(drawnAt("Other network...", ui_row_y(UI_NET_ROWS - 1) + 1));
     // The scrollbar's thumb at the bottom.
-    TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_LIST_X + SVW_LIST_W - 3, SVW_LIST_Y + SVW_LIST_ROWS * SVW_ROW_H - 1));
+    // The scrollbar right of the rows: its thumb (accent) at the bottom of the card track.
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().accent), px(UI_ROW_X + UI_ROW_W + 2, UI_ROW_Y0 - 1 + UI_NET_ROWS * UI_ROW_PITCH - 1));
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().card), px(UI_ROW_X + UI_ROW_W + 2, UI_ROW_Y0 - 1));
 }
 
 void test_wifi_secured_network_asks_for_the_password()
@@ -3794,7 +3851,7 @@ void test_wifi_panel_repaints_alone_and_shows_a_note()
     WifiPanel q = {"Connected", "Home", "10.0.0.7"};
     TEST_ASSERT_TRUE(m.setWifiPanel(q));
     renderChanges(m);
-    assertChangesOnlyIn({{SVW_LIST_X, WIFI_PANEL_Y, SVW_LIST_W, WIFI_PANEL_H}}, "panel");
+    assertChangesOnlyIn({{UI_ROW_X, WIFI_PANEL_Y, UI_ROW_W, WIFI_PANEL_H}}, "panel");
     TEST_ASSERT_TRUE(shown("10.0.0.7"));
     TEST_ASSERT_FALSE(m.setWifiPanel(q));
     memcpy(g_before, g_fb, sizeof g_fb);
@@ -3808,8 +3865,8 @@ void test_wifi_panel_repaints_alone_and_shows_a_note()
     // The status line under the rows.
     m.setStatus("No saved network");
     renderChanges(m);
-    TEST_ASSERT_TRUE(drawnAt("No saved network", STATUS_Y));
-    TEST_ASSERT_TRUE(WIFI_LIST_Y + int(WifiRow::Count) * SVW_ROW_H <= STATUS_Y - 1);
+    TEST_ASSERT_TRUE(drawnAt("No saved network", UI_STATUS_Y));
+    TEST_ASSERT_TRUE(ui_row_y(int(WifiRow::Count), WIFI_LIST_Y) <= ui_status_line_rect().y);
 }
 
 // Board finding on 0d46156: a select() every ms while idle cost core 0 ~50 points. Idle is
@@ -4615,7 +4672,7 @@ void test_wifi_panel_shows_the_drivewire_line()
     WifiPanel p = {"Connected", "Home", "10.0.0.7", "Connected 192.168.1.20:65504"};
     TEST_ASSERT_TRUE(m.setWifiPanel(p));
     renderChanges(m);
-    assertChangesOnlyIn({{SVW_LIST_X, WIFI_PANEL_Y, SVW_LIST_W, WIFI_PANEL_H}}, "panel");
+    assertChangesOnlyIn({{UI_ROW_X, WIFI_PANEL_Y, UI_ROW_W, WIFI_PANEL_H}}, "panel");
     const Text* dw = find("Connected 192.168.1.20:65504");
     TEST_ASSERT_NOT_NULL(dw);
     TEST_ASSERT_EQUAL_INT(find("DriveWire")->y, dw->y);
@@ -4634,7 +4691,7 @@ void test_wifi_panel_shows_the_drivewire_line()
     TEST_ASSERT_NOT_NULL(longest);
     TEST_ASSERT_TRUE(longest->s.size() < 63);
     TEST_ASSERT_EQUAL_CHAR('~', longest->s.back());
-    TEST_ASSERT_TRUE(longest->x + g_canvas.textWidth(longest->s.c_str()) <= SVW_LIST_X + SVW_LIST_W - 8);
+    TEST_ASSERT_TRUE(longest->x + g_canvas.textWidth(longest->s.c_str()) <= UI_ROW_X + UI_ROW_W - 8);
     // A 32-character SSID ends inside the panel too (cut with a ~ only if it is wider).
     WifiPanel r = q;
     snprintf(r.ssid, sizeof r.ssid, "%s", std::string(32, 'S').c_str());
@@ -4643,7 +4700,7 @@ void test_wifi_panel_shows_the_drivewire_line()
     const Text* ssid = find("SSSS");
     TEST_ASSERT_NOT_NULL(ssid);
     TEST_ASSERT_TRUE(ssid->s.size() == 32 || ssid->s.back() == '~');
-    TEST_ASSERT_TRUE(ssid->x + g_canvas.textWidth(ssid->s.c_str()) <= SVW_LIST_X + SVW_LIST_W - 8);
+    TEST_ASSERT_TRUE(ssid->x + g_canvas.textWidth(ssid->s.c_str()) <= UI_ROW_X + UI_ROW_W - 8);
     const Text* note = find("Not saved: cannot write the card");
     TEST_ASSERT_TRUE(note->y >= longest->y + 9);
     TEST_ASSERT_TRUE(note->y + 8 <= WIFI_PANEL_Y + WIFI_PANEL_H);
@@ -4674,8 +4731,7 @@ void test_every_wifi_view_paints_inside_the_box()
         render(m);
         m.key(MenuKey::Down, true);
         renderChanges(m);
-        assertOnlyInsideTheBox(("wifi " + std::to_string(s)).c_str());
-        TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + 1, SVW_BOX_Y));
+        assertPaintedInside(m, ("wifi " + std::to_string(s)).c_str());
         if (s == 1 || s == 4 || s == 5) assertDialogClean(m, ("wifi " + std::to_string(s)).c_str());
     }
     TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
@@ -5173,9 +5229,8 @@ void test_setup_reaches_the_drivewire_row_and_its_values()
     TEST_ASSERT_EQUAL_INT(int(NetworkRow::Wifi) + 1, int(NetworkRow::DriveWire));
     render(m);
     TEST_ASSERT_TRUE(highlighted("DriveWire"));
-    const Text* label = find("DriveWire");
-    const int labelY = label->y;
-    auto valueOnRow = [&](const char* v) { return drawnAt(v, labelY); };     // the WiFi and Debug rows show Off too
+    // On its row: the WiFi and Debug rows show Off too.
+    auto valueOnRow = [&](const char* v) { return onRow(v, m.rowY(int(NetworkRow::DriveWire))); };
     TEST_ASSERT_TRUE(valueOnRow("Off"));
     // Left and Right do nothing on it; a new saved value repaints the row alone.
     TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
@@ -5183,7 +5238,7 @@ void test_setup_reaches_the_drivewire_row_and_its_values()
     memcpy(g_before, g_fb, sizeof g_fb);
     m.setDwSaved(true, dwOf("10.0.0.9", 65504));
     renderChanges(m);
-    assertChangesOnlyIn({{SVW_LIST_X, m.rowY(int(NetworkRow::DriveWire)), SVW_LIST_W, SVW_ROW_H}}, "dw row");
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(int(NetworkRow::DriveWire))))}, "dw row");
     TEST_ASSERT_TRUE(valueOnRow("On"));
     m.setDwSaved(true, dwOf("", 65504));
     renderChanges(m);
@@ -5243,7 +5298,7 @@ void test_dw_screen_rows_and_toggle()
     m.dwSaveResult(false);
     TEST_ASSERT_FALSE(m.dwSavedOn());
     renderChanges(m);
-    TEST_ASSERT_TRUE(drawnAt("cannot write the card", STATUS_Y));
+    TEST_ASSERT_TRUE(drawnAt("cannot write the card", UI_STATUS_Y));
     // The ROM variant goes back as the file had it (dw_rom stays file-only).
     m.setDwSaved(false, dwOf("10.0.0.9", 65504, true));
     m.key(MenuKey::Enter, true);
@@ -5278,7 +5333,7 @@ void test_dw_server_entry_accept_cancel_reject()
     TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::None);
     TEST_ASSERT_TRUE(m.wantsText());
     render(m);
-    TEST_ASSERT_TRUE(drawnAt("Host: letters, digits, . and - only", STATUS_Y));
+    TEST_ASSERT_TRUE(drawnAt("Host: letters, digits, . and - only", UI_STATUS_Y));
     // At most 63 characters go in.
     for (int i = 0; i < 5; i++) m.textKey(TextKey::Backspace, 8, true);
     type(m, std::string(70, 'h').c_str());
@@ -5298,7 +5353,7 @@ void test_dw_server_entry_accept_cancel_reject()
     m.dwSaveResult(true);
     render(m);
     TEST_ASSERT_TRUE(shown("pc-1.lan"));
-    TEST_ASSERT_FALSE(drawnAt("Host: letters, digits, . and - only", STATUS_Y));
+    TEST_ASSERT_FALSE(drawnAt("Host: letters, digits, . and - only", UI_STATUS_Y));
     // An empty host is allowed: the row says none.
     m.key(MenuKey::Enter, true);
     for (int i = 0; i < 8; i++) m.textKey(TextKey::Backspace, 8, true);
@@ -5315,7 +5370,7 @@ void test_dw_server_entry_accept_cancel_reject()
     m.dwSaveResult(false);
     render(m);
     TEST_ASSERT_TRUE(shown("none"));
-    TEST_ASSERT_TRUE(drawnAt("cannot write the card", STATUS_Y));
+    TEST_ASSERT_TRUE(drawnAt("cannot write the card", UI_STATUS_Y));
 }
 
 void test_dw_port_entry_digits_only_and_range()
@@ -5331,7 +5386,7 @@ void test_dw_port_entry_digits_only_and_range()
     TEST_ASSERT_EQUAL_STRING("70000", m.wifiText());
     TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::None);
     render(m);
-    TEST_ASSERT_TRUE(drawnAt("Port: a number from 1 to 65535", STATUS_Y));
+    TEST_ASSERT_TRUE(drawnAt("Port: a number from 1 to 65535", UI_STATUS_Y));
     for (int i = 0; i < 5; i++) m.textKey(TextKey::Backspace, 8, true);
     type(m, "0");
     TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::None);
@@ -5496,13 +5551,13 @@ void test_dw_restart_to_apply_only_when_saved_differs()
     TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
     TEST_ASSERT_TRUE(m.setDwPanel("Off", 1234, 5679));
     renderChanges(m);
-    assertChangesOnlyIn({{SVW_LIST_X, WIFI_PANEL_Y, SVW_LIST_W, WIFI_PANEL_H}}, "panel");
+    assertChangesOnlyIn({{UI_ROW_X, WIFI_PANEL_Y, UI_ROW_W, WIFI_PANEL_H}}, "panel");
     // The rows fit above the status line.
-    TEST_ASSERT_TRUE(WIFI_LIST_Y + int(DwRow::Count) * SVW_ROW_H <= STATUS_Y - 1);
+    TEST_ASSERT_TRUE(ui_row_y(int(DwRow::Count), WIFI_LIST_Y) <= ui_status_line_rect().y);
     render(m);
     const Text* last = find("Restart now");
     TEST_ASSERT_NOT_NULL(last);
-    TEST_ASSERT_EQUAL_INT(WIFI_LIST_Y + 3 * SVW_ROW_H + 1, last->y);
+    TEST_ASSERT_EQUAL_INT(ui_row_y(3, WIFI_LIST_Y) + 1, last->y);
 }
 
 void test_dw_restart_now_asks_first()
@@ -5556,16 +5611,16 @@ void test_every_dw_view_paints_inside_the_box()
         default: break;
         }
         render(m);
-        assertOnlyInsideTheBox(("dw " + std::to_string(s)).c_str());
+        assertPaintedInside(m, ("dw " + std::to_string(s)).c_str());
         if (s > 0) assertDialogClean(m, ("dw " + std::to_string(s)).c_str());
         if (s == 0) {
             const Text* bytes = find("4294967295 to the server, 4294967295 from it");
             TEST_ASSERT_NOT_NULL(bytes);
-            TEST_ASSERT_TRUE(bytes->x + g_canvas.textWidth(bytes->s.c_str()) <= SVW_LIST_X + SVW_LIST_W - 1);
-            // The longest link line is cut to the panel, with a ~.
-            const Text* link = find("xxxxxxxxxx~");
+            TEST_ASSERT_TRUE(bytes->x + g_canvas.textWidth(bytes->s.c_str()) <= UI_ROW_X + UI_ROW_W - 1);
+            // The longest link line fits the panel (cut with a ~ if it would not).
+            const Text* link = find("xxxxxxxxxx");
             TEST_ASSERT_NOT_NULL(link);
-            TEST_ASSERT_TRUE(link->x + g_canvas.textWidth(link->s.c_str()) <= SVW_LIST_X + SVW_LIST_W - 1);
+            TEST_ASSERT_TRUE(link->x + g_canvas.textWidth(link->s.c_str()) <= UI_ROW_X + UI_ROW_W - 1);
         }
     }
     TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
@@ -6169,14 +6224,15 @@ void test_cartridge_name_at_its_widest_fits_the_row()
     m.setCart(path.c_str(), path.c_str(), false);
     const std::string v = cartValue(m);
     TEST_ASSERT_EQUAL_STRING((std::string(31, 'N') + "~ (not loaded)").c_str(), v.c_str());
-    const int y = m.rowY(int(CartRow::Name)) + 1;
+    const int y = m.rowY(int(CartRow::Name));
     const Text* label = nullptr;
     const Text* value = nullptr;
     for (const Text& t : g_canvas.texts)
-        if (t.y == y) (t.s == "Cartridge" ? label : value) = &t;
+        if (onRowBand(t, y)) (t.s == "Cartridge" ? label : value) = &t;
     TEST_ASSERT_NOT_NULL(label);
     TEST_ASSERT_NOT_NULL(value);
-    TEST_ASSERT_TRUE(label->x + g_canvas.textWidth(label->s.c_str()) + 16 <= value->x - g_canvas.textWidth(value->s.c_str()));
+    TEST_ASSERT_TRUE(label->x + g_canvas.textWidth(label->s.c_str()) + 16 <= value->x);
+    TEST_ASSERT_EQUAL_INT(UI_ROW_RX, value->x + g_canvas.textWidth(value->s.c_str()));      // right-aligned
 }
 
 // Load opens the Disks browser on /coco/carts/ (or the card's root, sv_cart.cpp), listing
@@ -6348,7 +6404,7 @@ void test_cartridge_screen_and_popup_paint_inside_the_box()
             m.cartPicked(0x1F000);
             render(m);
         }
-        assertOnlyInsideTheBox(std::to_string(s).c_str());
+        assertPaintedInside(m, std::to_string(s).c_str());
         if (s == 2) assertDialogClean(m, ("cart " + std::to_string(s)).c_str());   // Restart now?
     }
     TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
@@ -6358,7 +6414,7 @@ void test_cart_icons_stay_in_their_slot()
 {
     for (int sel = 0; sel < 2; sel++) {
         memset(g_fb, kUntouched, sizeof g_fb);
-        draw_row_icon(g_canvas, ROW_ICON_CART, 100, 100, sel ? SVW_DKBLUE : SVW_GREEN, sel ? SVW_WHITE : SVW_BLACK);
+        g_canvas.drawIcon(row_icon(ROW_ICON_CART), 100, 100, sel ? MC_K : theme().icon_shadow);
         int painted = 0;
         for (int y = 0; y < H; y++)
             for (int x = 0; x < W; x++) {
@@ -6397,10 +6453,381 @@ void test_debug_and_cartridge_paint_inside_the_box()
         m.debug().setDump(v);
         m.debug().setNote(std::string(40, 'N').c_str());
         render(m);
-        assertOnlyInsideTheBox(std::to_string(s).c_str());
+        assertPaintedInside(m, std::to_string(s).c_str());
     }
     TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
 }
+// --- Phase 3: the list screens in the Midnight style ------------------------------------
+
+// Each list screen in scope, opened on a fresh model, with its cursor on row `row`.
+enum class ListScr { Setup, Machine, Keyboard, Network, Cartridge, Disks, Count };
+static void openList(MenuModel& m, ListScr s)
+{
+    switch (s) {
+    case ListScr::Setup:     openTile(m, MenuTile::Setup); break;
+    case ListScr::Machine:   openTile(m, MenuTile::Machine); break;
+    case ListScr::Keyboard:  openKeyboardRow(m, KeyboardRow::Mode); break;
+    case ListScr::Network:   openNetworkRow(m, NetworkRow::Network); break;
+    case ListScr::Cartridge: openTile(m, MenuTile::Cartridge); break;
+    default:                 openTile(m, MenuTile::Disks); break;
+    }
+}
+static int listRows(ListScr s)
+{
+    static const int kRows[] = {int(SetupRow::Count), int(MachineRow::Count), int(KeyboardRow::Count),
+                                int(NetworkRow::Count), int(CartRow::Count), int(DisksRow::Count)};
+    return kRows[int(s)];
+}
+// A model with values in every row: two drives, a pak, the WiFi connected, the debug server.
+static void fillValues(MenuModel& m)
+{
+    m.setNetwork(true, true);
+    m.setWifi("192.168.8.190", WifiState::Connected);
+    m.setDebugText("http://192.168.8.190");
+    m.setDrive(0, "GAME.DSK");
+    m.setDrive(kMenuHardDisk0, "NITROS9.VHD");
+    m.setCart("/coco/carts/game.ccc", "/coco/carts/game.ccc", true);
+    m.setMappedCount(2);
+}
+
+// Every list screen, WiFi's views and DriveWire paint their whole frame: black outside the
+// window, every colour a Midnight base colour, and every colour drawn with one too.
+void test_list_screens_paint_the_window_in_midnight_colours_only()
+{
+    for (int s = 0; s < int(ListScr::Count) + 6; s++) {
+        memset(g_fb, kUntouched, sizeof g_fb);
+        g_nonMidnight = 0;
+        MenuModel m;
+        fillValues(m);
+        if (s < int(ListScr::Count)) {
+            openList(m, ListScr(s));
+            toRow(m, listRows(ListScr(s)) - 1);
+        } else {
+            switch (s - int(ListScr::Count)) {
+            case 0: openWifiScreen(m); break;
+            case 1: openWifiScreen(m, false); break;
+            case 2: openWifiScreen(m); m.key(MenuKey::Enter, true); break;    // scanning
+            case 3: openWifiScreen(m); scanTo(m, kWifiNetsMax); m.key(MenuKey::Down, true); break;
+            case 4: openWifiScreen(m); scanTo(m, 0); break;
+            default: openDwScreen(m); m.setDwPanel("Connected", 10, 20); break;
+            }
+        }
+        m.setStatus("A status line");
+        render(m);
+        const std::string what = "screen " + std::to_string(s);
+        assertMidnightFrame(what.c_str());
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, g_nonMidnight, what.c_str());
+        // WiFi with Network Off, and Scanning: one line and no status, as before.
+        if (s == int(ListScr::Count) + 1 || s == int(ListScr::Count) + 2) continue;
+        TEST_ASSERT_TRUE_MESSAGE(shown("A status line"), what.c_str());
+        TEST_ASSERT_EQUAL_INT_MESSAGE(UI_STATUS_Y, find("A status line")->y, what.c_str());
+    }
+}
+
+// A move repaints the two rows (each footprint holds its ring) and the help panel, nothing
+// else, and leaves the screen as a whole repaint would.
+void test_a_list_move_touches_only_two_rows_and_the_help()
+{
+    TEST_ASSERT_TRUE(ui_row_rect(ui_row_y(0)).y + ui_row_rect(ui_row_y(0)).h <= ui_row_rect(ui_row_y(1)).y);
+    for (int s = 0; s < int(ListScr::Count); s++) {
+        MenuModel m;
+        fillValues(m);
+        openList(m, ListScr(s));
+        render(m);
+        const int n = listRows(ListScr(s));
+        for (int r = 1; r < n; r++) {
+            const std::string what = "screen " + std::to_string(s) + " row " + std::to_string(r);
+            memcpy(g_before, g_fb, sizeof g_fb);
+            m.key(MenuKey::Down, true);
+            renderChanges(m);
+            assertChangesOnlyIn({r4(ui_row_rect(m.rowY(r - 1))), r4(ui_row_rect(m.rowY(r))), r4(ui_help_rect(n))},
+                                what.c_str());
+            memcpy(g_before, g_fb, sizeof g_fb);
+            render(m);
+            TEST_ASSERT_EQUAL_MEMORY_MESSAGE(g_before, g_fb, sizeof g_fb, what.c_str());
+        }
+    }
+    // WiFi's and DriveWire's rows: the two rows only.
+    MenuModel w;
+    openWifiScreen(w);
+    render(w);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    w.key(MenuKey::Down, true);
+    renderChanges(w);
+    assertChangesOnlyIn({r4(ui_row_rect(ui_row_y(0, WIFI_LIST_Y))), r4(ui_row_rect(ui_row_y(1, WIFI_LIST_Y)))}, "wifi");
+    MenuModel d;
+    openDwScreen(d);
+    render(d);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    d.key(MenuKey::Down, true);
+    renderChanges(d);
+    assertChangesOnlyIn({r4(ui_row_rect(ui_row_y(0, WIFI_LIST_Y))), r4(ui_row_rect(ui_row_y(1, WIFI_LIST_Y)))}, "dw");
+}
+
+// A value that changes on its own (menuPoll, a mount) repaints its row or panel alone, as a
+// whole repaint would have it.
+void test_a_live_value_touches_only_its_row()
+{
+    auto same = [](MenuModel& m, const char* what) {
+        memcpy(g_before, g_fb, sizeof g_fb);
+        render(m);
+        TEST_ASSERT_EQUAL_MEMORY_MESSAGE(g_before, g_fb, sizeof g_fb, what);
+    };
+    MenuModel m;
+    fillValues(m);
+    openTile(m, MenuTile::Disks);
+    render(m);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setDrive(1, "ZAXXON.DSK");
+    renderChanges(m);
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(1)))}, "drive name");
+    same(m, "drive name");
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setDrive(0, nullptr);                     // the cursor's row: empty, its icon too
+    renderChanges(m);
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(0)))}, "eject");
+    same(m, "eject");
+
+    MenuModel n;
+    fillValues(n);
+    openNetworkRow(n, NetworkRow::Network);
+    render(n);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_TRUE(n.setWifi("10.0.0.1", WifiState::Connected));      // still connected: no glyph change
+    renderChanges(n);
+    assertChangesOnlyIn({r4(ui_row_rect(n.rowY(int(NetworkRow::Wifi))))}, "wifi row");
+    same(n, "wifi row");
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_TRUE(n.setDebugText("On (failed)"));
+    renderChanges(n);
+    assertChangesOnlyIn({r4(ui_row_rect(n.rowY(int(NetworkRow::Debug))))}, "debug row");
+    same(n, "debug row");
+    // A change of the connection: the WiFi row and the header's glyph.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_TRUE(n.setWifi("Connecting", WifiState::Connecting));
+    renderChanges(n);
+    assertChangesOnlyIn({r4(ui_row_rect(n.rowY(int(NetworkRow::Wifi)))), kHeaderWifi}, "wifi drops");
+    same(n, "wifi drops");
+
+    MenuModel d;
+    openDwScreen(d);
+    render(d);
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_TRUE(d.setDwPanel("Connected", 1234, 5678));
+    renderChanges(d);
+    assertChangesOnlyIn({{UI_ROW_X, WIFI_PANEL_Y, UI_ROW_W, WIFI_PANEL_H}}, "dw panel");
+    same(d, "dw panel");
+}
+
+// Every ROW_ICON_* has its icon (STYLE_GUIDE 6.3), and the Disks rows show the floppy or the
+// hard disk, the empty one when the drive is.
+void test_row_icon_table_is_complete()
+{
+    for (int i = 0; i < ROW_ICON_COUNT; i++) {
+        const MenuIcon* ic = row_icon(i);
+        TEST_ASSERT_NOT_NULL_MESSAGE(ic, std::to_string(i).c_str());
+        TEST_ASSERT_EQUAL_INT(16, ic->w);
+        TEST_ASSERT_EQUAL_INT(12, ic->h);
+    }
+    TEST_ASSERT_NULL(row_icon(ROW_ICON_COUNT));
+    TEST_ASSERT_NULL(row_icon(-1));
+    TEST_ASSERT_TRUE(row_icon(ROW_ICON_FLOPPY) == &RICON_FLOPPY);
+    TEST_ASSERT_TRUE(row_icon(ROW_ICON_FLOPPY_EMPTY) == &RICON_FLOPPY_EMPTY);
+    TEST_ASSERT_TRUE(row_icon(ROW_ICON_HARDDISK_EMPTY) == &RICON_HARDDISK_EMPTY);
+    MenuModel m;
+    m.setDrive(0, "GAME.DSK");
+    m.setDrive(kMenuHardDisk0 + 1, "OS9.VHD");
+    openTile(m, MenuTile::Disks);
+    toRow(m, int(DisksRow::Eject));
+    render(m);
+    const MenuIcon* const want[4] = {&RICON_FLOPPY, &RICON_FLOPPY_EMPTY, &RICON_HARDDISK_EMPTY, &RICON_HARDDISK};
+    for (int d = 0; d < 4; d++) {
+        memcpy(g_before, g_fb, sizeof g_fb);
+        g_canvas.drawIcon(want[d], UI_ROW_X + 6, m.rowY(d) + 2, theme().icon_shadow);
+        TEST_ASSERT_EQUAL_MEMORY_MESSAGE(g_before, g_fb, sizeof g_fb, std::to_string(d).c_str());
+    }
+}
+
+// STYLE_GUIDE 7.3: the control of each row.
+enum class Kind { None, Text, Pill, Toggle, Seg, Status };
+static Kind controlAt(int y, const char* label)
+{
+    const uint8_t mark = px(UI_ROW_RX - 3, y + 7);
+    if (toggleAt(y) >= 0) return Kind::Toggle;
+    if (!segmentAt(y).empty()) return Kind::Seg;
+    for (const Text& t : g_canvas.texts)
+        if (onRowBand(t, y) && t.s == "\x10" && t.x == UI_ROW_RX - 8 && t.fg == theme().dim) return Kind::Status;
+    if (mark == raw(theme().chip_bg)) return Kind::Pill;
+    return valueAt(y, label).empty() ? Kind::None : Kind::Text;
+}
+void test_each_row_has_the_control_the_style_guide_gives_it()
+{
+    struct Want {
+        ListScr s;
+        const char* label;
+        Kind kind;
+    };
+    static const Want kWant[] = {
+        {ListScr::Setup, "Joystick", Kind::Seg},         {ListScr::Setup, "Keyboard", Kind::Pill},
+        {ListScr::Setup, "Perf overlay", Kind::Toggle},  {ListScr::Setup, "Network", Kind::Status},
+        {ListScr::Machine, "Memory", Kind::Seg},         {ListScr::Machine, "CPU", Kind::Seg},
+        {ListScr::Machine, "Monitor", Kind::Seg},        {ListScr::Machine, "COMPOSITE-RGB Artifact", Kind::Seg},
+        {ListScr::Keyboard, "Keyboard Mode", Kind::Pill}, {ListScr::Keyboard, "Keyboard Language", Kind::Pill},
+        {ListScr::Keyboard, "Key Mapper", Kind::Pill},
+        {ListScr::Network, "Network", Kind::Toggle},     {ListScr::Network, "WiFi", Kind::Status},
+        {ListScr::Network, "DriveWire", Kind::Pill},     {ListScr::Network, "Debug Server", Kind::Status},
+        {ListScr::Cartridge, "Cartridge", Kind::Text},   {ListScr::Cartridge, "Load cartridge...", Kind::None},
+        {ListScr::Cartridge, "Unload cartridge", Kind::None},
+        {ListScr::Disks, "Drive 0", Kind::Text},         {ListScr::Disks, "Drive 1", Kind::Text},
+        {ListScr::Disks, "Hard disk 0", Kind::Text},     {ListScr::Disks, "Hard disk 1", Kind::Text},
+        {ListScr::Disks, "Eject", Kind::Pill},           {ListScr::Disks, "New blank disk", Kind::Pill},
+    };
+    for (const Want& w : kWant) {
+        for (bool hl : {false, true}) {
+            MenuModel m;
+            fillValues(m);
+            openList(m, w.s);
+            int row = -1;
+            render(m);
+            for (int r = 0; r < listRows(w.s) && row < 0; r++)
+                if (onRow(w.label, m.rowY(r))) row = r;
+            TEST_ASSERT_TRUE_MESSAGE(row >= 0, w.label);
+            toRow(m, hl ? row : (row + 1) % listRows(w.s));
+            render(m);
+            const std::string what = std::string(w.label) + (hl ? " (selected)" : "");
+            TEST_ASSERT_EQUAL_INT_MESSAGE(int(w.kind), int(controlAt(m.rowY(row), w.label)), what.c_str());
+        }
+    }
+    // The segment of the row with the focus is YELLOW, the others accent.
+    MenuModel m;
+    openTile(m, MenuTile::Machine);
+    render(m);
+    const int seg = UI_ROW_RX - (int(strlen("2048K")) * 8 + 12) + 2;     // 512K is current: left of 2048K
+    TEST_ASSERT_EQUAL_HEX8(raw(MC_YELLOW), px(seg - (4 * 8 + 12), m.rowY(0) + 3));
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().accent), px(UI_ROW_RX - (4 * 8 + 12) - (4 * 8 + 12) + 2, m.rowY(1) + 3));
+    // Network's (restart) in warn when the saved setting is not what runs; the WiFi dot GREEN
+    // while connected.
+    MenuModel n;
+    fillValues(n);
+    n.setNetwork(false, true);
+    openNetworkRow(n, NetworkRow::Wifi);
+    render(n);
+    TEST_ASSERT_TRUE(onRow("(restart)", n.rowY(0)));
+    TEST_ASSERT_EQUAL_UINT16(theme().warn, find("(restart)")->fg);
+    TEST_ASSERT_EQUAL_UINT16(MC_GREEN, find("192.168.8.190")->fg);
+}
+
+// Lists key bar (STYLE_GUIDE 5.5): only the keys that work. Left/Right change nothing on
+// Cartridge, so its bar has no Change.
+void test_the_key_bar_lists_only_the_keys_that_work()
+{
+    for (int s = 0; s < int(ListScr::Count); s++) {
+        MenuModel m;
+        openList(m, ListScr(s));
+        render(m);
+        const bool cart = ListScr(s) == ListScr::Cartridge;
+        TEST_ASSERT_EQUAL_MESSAGE(!cart, shown("Change"), std::to_string(s).c_str());
+        TEST_ASSERT_EQUAL_MESSAGE(!cart, shown("\x1b\x1a"), std::to_string(s).c_str());
+        for (const char* k : {"\x18\x19", "Select", "ENTER", "Open", "ESC", "Back"}) TEST_ASSERT_TRUE_MESSAGE(shown(k), k);
+        for (const Text& t : g_canvas.texts)
+            if (t.s == "ENTER") TEST_ASSERT_EQUAL_INT(UI_KEYBAR_Y + 1, t.y);
+    }
+    // Cartridge: Left and Right do nothing on any row.
+    MenuModel c;
+    c.setCart("/coco/carts/game.ccc", "", false);
+    openTile(c, MenuTile::Cartridge);
+    for (int r = 0; r < int(CartRow::Count); r++) {
+        toRow(c, r);
+        TEST_ASSERT_TRUE(c.key(MenuKey::Left, true) == MenuAct::None);
+        TEST_ASSERT_TRUE(c.key(MenuKey::Right, true) == MenuAct::None);
+        TEST_ASSERT_TRUE(c.screen() == MenuScreen::Cartridge && c.popup() == MenuPopup::None);
+    }
+}
+
+// The help panel (STYLE_GUIDE 5.3): a pair of lines for every row, 6 px under the last row,
+// none cut (the panel holds 68 columns), and it follows the cursor.
+void test_every_row_has_its_help()
+{
+    for (int s = 0; s < int(ListScr::Count); s++) {
+        MenuModel m;
+        openList(m, ListScr(s));
+        const int n = listRows(ListScr(s));
+        const UiRect h = ui_help_rect(n);
+        TEST_ASSERT_EQUAL_INT(m.rowY(n - 1) + UI_ROW_H + 6, h.y);
+        std::string last;
+        for (int r = 0; r < n; r++) {
+            toRow(m, r);
+            render(m);
+            const Text* a = nullptr;
+            const Text* b = nullptr;
+            for (const Text& t : g_canvas.texts) {
+                if (t.y == h.y + 3 && t.x == h.x + 24) a = &t;
+                if (t.y == h.y + 12 && t.x == h.x + 24) b = &t;
+            }
+            const std::string what = "screen " + std::to_string(s) + " row " + std::to_string(r);
+            TEST_ASSERT_NOT_NULL_MESSAGE(a, what.c_str());
+            TEST_ASSERT_NOT_NULL_MESSAGE(b, what.c_str());
+            TEST_ASSERT_TRUE_MESSAGE(a->s.size() >= 10 && a->s.size() <= 68, what.c_str());
+            TEST_ASSERT_TRUE_MESSAGE(b->s.size() >= 10 && b->s.size() <= 68, what.c_str());
+            TEST_ASSERT_EQUAL_UINT16(theme().text, a->fg);
+            TEST_ASSERT_EQUAL_UINT16(theme().dim, b->fg);
+            TEST_ASSERT_TRUE_MESSAGE(a->s + b->s != last, what.c_str());      // its own
+            last = a->s + b->s;
+            TEST_ASSERT_EQUAL_HEX8(raw(theme().panel), px(h.x + h.w - 5, h.y + 11));
+        }
+    }
+}
+
+// A list screen, then an old one (the Browser, the Key Mapper), then back: the old screen has
+// black around its box (no Midnight left), and back the frame is whole again.
+static void assertOldScreenClean(const char* what)
+{
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const bool inside = x >= SVW_BOX_X && x < SVW_BOX_X + SVW_BOX_W && y >= SVW_BOX_Y && y < SVW_BOX_Y + SVW_BOX_H;
+            if (inside) continue;
+            if (px(x, y) != raw(MC_K)) {
+                char msg[96];
+                snprintf(msg, sizeof msg, "%s: pixel (%d, %d) is %02X", what, x, y, px(x, y));
+                TEST_FAIL_MESSAGE(msg);
+            }
+        }
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + 1, SVW_BOX_Y));          // the box, whole
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_GREEN), px(SVW_BOX_X + 2, SVW_BOX_Y + SVW_BOX_H - 2));
+}
+void test_a_list_screen_to_an_old_screen_and_back_paints_cleanly()
+{
+    touch(g_root, "A.DSK");
+    memset(g_fb, kUntouched, sizeof g_fb);
+    MenuModel m;
+    openTile(m, MenuTile::Disks);
+    renderChanges(m);
+    assertMidnightFrame("disks");
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
+    browse(m, "/");
+    renderChanges(m);
+    assertOldScreenClean("browser");
+    m.hideList();
+    renderChanges(m);
+    assertMidnightFrame("disks again");
+    memcpy(g_before, g_fb, sizeof g_fb);
+    render(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);          // as a fresh whole paint
+    // The Keyboard screen and the Key Mapper.
+    m.key(MenuKey::Esc, true);
+    openKeyboardRow(m, KeyboardRow::KeyMapper);
+    renderChanges(m);
+    assertMidnightFrame("keyboard");
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::KeyMapper);
+    renderChanges(m);
+    assertOldScreenClean("key mapper");
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Keyboard);
+    renderChanges(m);
+    assertMidnightFrame("keyboard again");
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -6624,5 +7051,13 @@ int main(int, char**)
     RUN_TEST(test_cartridge_screen_and_popup_paint_inside_the_box);
     RUN_TEST(test_cart_icons_stay_in_their_slot);
     RUN_TEST(test_debug_and_cartridge_paint_inside_the_box);
+    RUN_TEST(test_list_screens_paint_the_window_in_midnight_colours_only);
+    RUN_TEST(test_a_list_move_touches_only_two_rows_and_the_help);
+    RUN_TEST(test_a_live_value_touches_only_its_row);
+    RUN_TEST(test_row_icon_table_is_complete);
+    RUN_TEST(test_each_row_has_the_control_the_style_guide_gives_it);
+    RUN_TEST(test_the_key_bar_lists_only_the_keys_that_work);
+    RUN_TEST(test_every_row_has_its_help);
+    RUN_TEST(test_a_list_screen_to_an_old_screen_and_back_paints_cleanly);
     return UNITY_END();
 }

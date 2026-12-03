@@ -310,10 +310,10 @@ enum class NetworkRow : uint8_t { Network, Wifi, DriveWire, Debug, Count };
 static_assert(int(SetupRow::Count) <= 16 && int(KeyboardRow::Count) <= 16 && int(NetworkRow::Count) <= 16 &&
               int(DisksRow::Count) <= 16 && int(MachineRow::Count) <= 16 && int(CartRow::Count) <= 16,
               "dirtyRows_ is 16 bits");
-static_assert(int(SetupRow::Count) <= menudraw::SVW_LIST_ROWS && int(KeyboardRow::Count) <= menudraw::SVW_LIST_ROWS &&
-              int(NetworkRow::Count) <= menudraw::SVW_LIST_ROWS && int(DisksRow::Count) <= menudraw::SVW_LIST_ROWS &&
-              int(MachineRow::Count) <= menudraw::SVW_LIST_ROWS && int(CartRow::Count) <= menudraw::SVW_LIST_ROWS,
-              "every list must fit its window");
+static_assert(int(SetupRow::Count) <= menudraw::UI_LIST_ROWS_MAX && int(KeyboardRow::Count) <= menudraw::UI_LIST_ROWS_MAX &&
+              int(NetworkRow::Count) <= menudraw::UI_LIST_ROWS_MAX && int(DisksRow::Count) <= menudraw::UI_LIST_ROWS_MAX &&
+              int(MachineRow::Count) <= menudraw::UI_LIST_ROWS_MAX && int(CartRow::Count) <= menudraw::UI_LIST_ROWS_MAX,
+              "every list and its help panel must fit the window");
 
 class MenuModel {
 public:
@@ -366,6 +366,7 @@ public:
         dwConfirm_ = false;
         wipeText();
         full_ = true;
+        blackOutside_ = false;      // the buffer is not known: the first paint clears it
     }
     // The next render paints the whole screen.
     void invalidate() { full_ = true; }
@@ -841,12 +842,8 @@ public:
     int row() const { return row_; }                 // on the list screens (Disks, Machine, Setup...)
     int popupCursor() const { return popSel_; }
     bool confirming() const { return confirming_; }  // a picker's No / Yes step
-    // Top of row i of the list screen on show, centred as render_icon_list does.
-    int rowY(int i) const
-    {
-        using namespace menudraw;
-        return SVW_LIST_Y + (SVW_LIST_ROWS - rowCount()) / 2 * SVW_ROW_H + i * SVW_ROW_H;
-    }
+    // Top of row i of the list screen on show (STYLE_GUIDE 5.3: from y 30 at pitch 17).
+    int rowY(int i) const { return menudraw::ui_row_y(i); }
     // What the status line shows: the last message, or on the file list its note.
     const char* statusText() const
     {
@@ -869,11 +866,12 @@ public:
     template<class C>
     void render(C& c)
     {
-        // The screens not yet restyled paint only their 560x192 box: after the main menu,
-        // which paints the whole buffer, the rest goes black again first, as it was.
-        if (full_ && mainShown_ && screen_ != MenuScreen::Main) {
+        // The screens not yet restyled paint only their 560x192 box: after a Midnight screen,
+        // which has its window and header around it, the rest goes black again first.
+        if (full_ && midnightShown_ && !midnightScreen()) {
             c.fillScreen(menudraw::MC_K);
-            mainShown_ = false;
+            midnightShown_ = false;
+            blackOutside_ = true;
         }
         if (screen_ == MenuScreen::KeyMapper) {
             renderKeymap(c);
@@ -1315,9 +1313,24 @@ private:
     // repainted alone. Elsewhere the main menu is painted whole on the way back.
     static constexpr uint16_t kMainHeader = 1, kMainWifi = 2, kMainDisksBadge = 4, kMainCartBadge = 8,
                               kMainStrip0 = 16;     // and the next three bits, a drive each
+    // On the other Midnight screens the header shows the same chips and glyphs: those two
+    // bits repaint it (or its WiFi glyph) alone there.
     void markMain(uint16_t bits)
     {
         if (screen_ == MenuScreen::Main) mainDirty_ |= bits;
+        else if (midnightScreen()) hdrDirty_ |= bits & (kMainHeader | kMainWifi);
+    }
+    // The screens in the Midnight style (the main menu, the list screens, WiFi and DriveWire):
+    // they paint the whole window. The rest (Browser, About, Key Mapper, Debug) their old box.
+    bool midnightScreen() const
+    {
+        switch (screen_) {
+        case MenuScreen::Browser:
+        case MenuScreen::About:
+        case MenuScreen::KeyMapper:
+        case MenuScreen::Debug: return false;
+        default:                return true;
+        }
     }
     bool wifiConnected() const { return wifiState_ == WifiState::Connected; }
     // The rows that show the Network setting: its own, DriveWire's (On (Network Off)) and
@@ -1817,7 +1830,7 @@ private:
             break;
         }
         if (netSel_ < netTop_) netTop_ = netSel_;
-        if (netSel_ >= netTop_ + menudraw::SVW_LIST_ROWS) netTop_ = netSel_ - menudraw::SVW_LIST_ROWS + 1;
+        if (netSel_ >= netTop_ + menudraw::UI_NET_ROWS) netTop_ = netSel_ - menudraw::UI_NET_ROWS + 1;
         return MenuAct::None;
     }
 
@@ -1853,14 +1866,12 @@ private:
         }
         if (!netRunning_) {
             if (wfDrawn_ < 0) {
-                sv_render_wide_frame(c, "WiFi", "ESC Back   F3 Exit");
-                c.setTextFont(2);
-                c.setTextDatum(TC_DATUM);
-                c.setTextColor(SVW_BLACK, SVW_GREEN);
-                c.drawString("Set Network On and restart", SVW_BOX_X + SVW_BOX_W / 2, SVW_BOX_Y + 84);
-                c.setTextDatum(TL_DATUM);
+                static const UiKey kKeys[2] = {{"ESC", "Back"}, {"F3", "Exit"}};
+                paintFrame(c, kKeys, 2);
+                paintMessage(c, "Set Network On and restart");
                 wfDrawn_ = 0;
             }
+            paintHeaderChanges(c);
             return;
         }
         switch (wfView_) {
@@ -1869,12 +1880,9 @@ private:
             break;
         case WifiView::Scanning:
             if (wfDrawn_ < 0) {
-                sv_render_wide_frame(c, "Config WiFi", "Scanning...   ESC Cancel   F3 Exit");
-                c.setTextFont(2);
-                c.setTextDatum(TC_DATUM);
-                c.setTextColor(SVW_BLACK, SVW_GREEN);
-                c.drawString("Scanning for WiFi networks...", SVW_BOX_X + SVW_BOX_W / 2, SVW_BOX_Y + 84);
-                c.setTextDatum(TL_DATUM);
+                static const UiKey kKeys[2] = {{"ESC", "Cancel"}, {"F3", "Exit"}};
+                paintFrame(c, kKeys, 2);
+                paintMessage(c, "Scanning for WiFi networks...");
                 wfDrawn_ = 0;
             }
             break;
@@ -1889,6 +1897,19 @@ private:
             paintTextPopup(c);
             break;
         }
+        paintHeaderChanges(c);
+    }
+
+    // A line of 8x14 text in the middle of the window, for the screens with no rows.
+    template<class C>
+    static void paintMessage(C& c, const char* text)
+    {
+        using namespace menudraw;
+        c.setTextFont(2);
+        c.setTextDatum(TC_DATUM);
+        c.setTextColor(theme().text, theme().win);
+        c.drawString(text, UI_WX + UI_WW / 2, UI_WY + 100);
+        c.setTextDatum(TL_DATUM);
     }
 
     template<class C>
@@ -1896,7 +1917,7 @@ private:
     {
         if (!force && strcmp(wfDrawnStatus_, status_) == 0) return;
         strcpy(wfDrawnStatus_, status_);
-        menudraw::draw_status(c, status_);
+        menudraw::ui_status_line(c, status_);
     }
 
     // render_main: the whole screen, or what changed (the panel, the rows, the status).
@@ -1905,14 +1926,15 @@ private:
     {
         using namespace menudraw;
         if (wfDrawn_ < 0) {
-            sv_render_wide_frame(c, "WiFi", "Up/Dn   ENTER Select   ESC Back   F3 Exit");
-            paintWifiPanel(c);
+            static const UiKey kKeys[4] = {{"\x18\x19", "Move"}, {"ENTER", "Select"}, {"ESC", "Back"}, {"F3", "Exit"}};
+            paintFrame(c, kKeys, 4);
+            paintWifiPanel(c, true);
             for (int i = 0; i < int(WifiRow::Count); i++) paintWifiRow(c, i, i == wfRow_);
             wfPanelDirty_ = wfRowsDirty_ = false;
             paintWifiStatus(c, true);
         } else if (!wfForget_) {
             if (wfPanelDirty_) {
-                paintWifiPanel(c);
+                paintWifiPanel(c, false);
                 wfPanelDirty_ = false;
             }
             if (wfRowsDirty_) {
@@ -1940,39 +1962,49 @@ private:
         }
     }
 
-    // draw_status_panel: big signal bars (accent when connected, grey otherwise), the State,
-    // SSID, IP and DriveWire lines, and a fifth for a note. Never the password.
+    // The WiFi and DriveWire screens' status panel: a card (STYLE_GUIDE 7.5). full: with its
+    // shadow, on the screen's first paint; otherwise its face alone, which covers what was on it.
     template<class C>
-    void paintWifiPanel(C& c) const
+    static void paintPanelCard(C& c, bool full)
     {
         using namespace menudraw;
-        const int x = SVW_LIST_X, y = WIFI_PANEL_Y, w = SVW_LIST_W;
+        const MenuTheme& t = theme();
+        if (full) {
+            ui_card(c, UI_ROW_X, WIFI_PANEL_Y, UI_ROW_W, WIFI_PANEL_H, false);
+            return;
+        }
+        c.fillRoundRect(UI_ROW_X, WIFI_PANEL_Y, UI_ROW_W, WIFI_PANEL_H, 2, t.card);
+        c.fillRect(UI_ROW_X + 4, WIFI_PANEL_Y, UI_ROW_W - 8, 1, t.card_hi);
+    }
+
+    // draw_status_panel: big signal bars (accent when connected, dim otherwise), the State,
+    // SSID, IP and DriveWire lines (labels dim, values text), and a fifth for a note (an
+    // error). Never the password.
+    template<class C>
+    void paintWifiPanel(C& c, bool full) const
+    {
+        using namespace menudraw;
+        const MenuTheme& t = theme();
+        const int x = UI_ROW_X, y = WIFI_PANEL_Y, w = UI_ROW_W;
         const bool up = panel_.ip[0] != 0;
-        c.fillRect(x, y, w, WIFI_PANEL_H, SVW_WHITE);
-        c.drawRect(x, y, w, WIFI_PANEL_H, SVW_DKBLUE);
+        paintPanelCard(c, full);
         for (int b = 0; b < 4; b++) {           // 64x28 signal bars
             const int h = 7 + b * 7;
-            c.fillRect(x + 16 + b * 16, y + 10 + 28 - h, 12, h, up ? SVW_DKBLUE : SVW_GRAY);
+            c.fillRect(x + 16 + b * 16, y + 10 + 28 - h, 12, h, up ? t.accent : t.dim);
         }
         const char* const labels[4] = {"State", "SSID", "IP", "DriveWire"};
         // The SSID and the DriveWire line can be wider than the panel: cut, with a ~.
+        c.setTextFont(1);
         char ssid[sizeof panel_.ssid], dw[sizeof panel_.dw];
         cutToWidth(c, ssid, sizeof ssid, panel_.ssid[0] ? panel_.ssid : "-", w - 160 - 8);
         cutToWidth(c, dw, sizeof dw, panel_.dw[0] ? panel_.dw : "Off", w - 160 - 8);
         const char* const values[4] = {panel_.state, ssid, panel_.ip, dw};
-        c.setTextFont(1);
-        c.setTextDatum(TL_DATUM);
         for (int i = 0; i < 4; i++) {
             const int ty = y + 2 + i * WIFI_PANEL_PITCH;
-            c.setTextColor(SVW_BLACK, SVW_WHITE);
-            c.drawString(labels[i], x + 104, ty);
-            c.setTextColor(SVW_DKBLUE, SVW_WHITE);
-            c.drawString(values[i], x + 160, ty);
+            ui_text(c, 1, labels[i], x + 104, ty, t.dim);
+            ui_text(c, 1, values[i], x + 160, ty, t.text);
         }
-        if (wfNote_[0]) {
-            c.setTextColor(SVW_RED, SVW_WHITE);
-            c.drawString(wfNote_, x + 104, y + 2 + 4 * WIFI_PANEL_PITCH);
-        }
+        if (wfNote_[0]) ui_text(c, 1, wfNote_, x + 104, y + 2 + 4 * WIFI_PANEL_PITCH, MC_ERROR);
     }
 
     template<class C>
@@ -1982,9 +2014,9 @@ private:
         static const char* const kLabel[] = {"Config WiFi", "Connect (saved)", "Stop / Disconnect", "Forget Credentials"};
         static const uint8_t kIcon[] = {ROW_ICON_WIFI, ROW_ICON_CHECK, ROW_ICON_STOP, ROW_ICON_CROSS};
         const char* value = WifiRow(i) == WifiRow::Connect ? (wfSaved_[0] ? wfSaved_ : "none") : nullptr;
-        const int y = WIFI_LIST_Y + i * SVW_ROW_H;
-        sv_render_wide_row(c, y, kLabel[i], value, hl);
-        draw_row_icon(c, kIcon[i], SVW_ICON_X, y + 2, hl ? SVW_DKBLUE : SVW_GREEN, hl ? SVW_WHITE : SVW_BLACK);
+        const int y = ui_row_y(i, WIFI_LIST_Y);
+        ui_row(c, y, row_icon(kIcon[i]), kLabel[i], i % 2 == 0, hl);
+        if (value) ui_row_value(c, UI_ROW_RX, y, value, hl ? theme().label_sel : theme().dim);
     }
 
     template<class C>
@@ -2005,54 +2037,58 @@ private:
     void paintNets(C& c)
     {
         using namespace menudraw;
+        const MenuTheme& t = theme();
         const int total = netCount_ + 1;
         if (netDrawn_ < 0 || netDrawnTop_ != netTop_) {
             if (netDrawn_ < 0) {
-                sv_render_wide_frame(c, "Config WiFi", "Up/Dn   ENTER Select   R Rescan   ESC Back   F3 Exit");
+                static const UiKey kKeys[5] = {
+                    {"\x18\x19", "Move"}, {"ENTER", "Select"}, {"R", "Rescan"}, {"ESC", "Back"}, {"F3", "Exit"}};
+                paintFrame(c, kKeys, 5);
                 if (netCount_ == 0) {
-                    c.setTextFont(1);
-                    c.setTextDatum(TC_DATUM);
-                    c.setTextColor(SVW_DIM, SVW_GREEN);
-                    c.drawString("(no networks found - press R to scan again)", SVW_BOX_X + SVW_BOX_W / 2,
-                                 SVW_LIST_Y + SVW_ROW_H + 8);
-                    c.setTextDatum(TL_DATUM);
+                    static const char kNone[] = "(no networks found - press R to scan again)";
+                    ui_text(c, 1, kNone, UI_WX + (UI_WW - int(sizeof kNone - 1) * 8) / 2, ui_row_y(1) + 4, t.dim);
                 }
                 paintWifiStatus(c, true);
             }
-            for (int r = 0; r < SVW_LIST_ROWS && netTop_ + r < total; r++) paintNetRow(c, netTop_ + r, netTop_ + r == netSel_);
+            for (int r = 0; r < UI_NET_ROWS && netTop_ + r < total; r++) paintNetRow(c, netTop_ + r, netTop_ + r == netSel_);
+            // Thin scrollbar right of the rows, only when the list is longer than the page:
+            // track card, thumb accent (STYLE_GUIDE 7.2).
+            if (total > UI_NET_ROWS) {
+                const int x = UI_ROW_X + UI_ROW_W + 2, y0 = UI_ROW_Y0 - 1, h = UI_NET_ROWS * UI_ROW_PITCH;
+                int len = h * UI_NET_ROWS / total;
+                if (len < 8) len = 8;
+                const int pos = (h - len) * netTop_ / (total - UI_NET_ROWS);
+                c.fillRect(x, y0, 3, pos, t.card);
+                c.fillRect(x, y0 + pos, 3, len, t.accent);
+                c.fillRect(x, y0 + pos + len, 3, h - pos - len, t.card);
+            }
         } else if (netDrawn_ != netSel_) {
             paintNetRow(c, netDrawn_, false);
             paintNetRow(c, netSel_, true);
-        }
-        // Thin scrollbar on the right, only when the list is longer than the page.
-        if (total > SVW_LIST_ROWS) {
-            const int x = SVW_LIST_X + SVW_LIST_W - 4, h = SVW_LIST_ROWS * SVW_ROW_H;
-            int len = h * SVW_LIST_ROWS / total;
-            if (len < 8) len = 8;
-            const int pos = (h - len) * netTop_ / (total - SVW_LIST_ROWS);
-            c.fillRect(x, SVW_LIST_Y, 3, h, SVW_GREEN);
-            c.fillRect(x, SVW_LIST_Y + pos, 3, len, SVW_DKBLUE);
         }
         netDrawn_ = netSel_;
         netDrawnTop_ = netTop_;
         paintWifiStatus(c, false);
     }
 
+    // A network: the signal bars in the icon slot (accent), the SSID, and a lock (dim) when
+    // it is secured, "open" when not.
     template<class C>
     void paintNetRow(C& c, int idx, bool hl) const
     {
         using namespace menudraw;
-        const int y = SVW_LIST_Y + (idx - netTop_) * SVW_ROW_H;
-        const uint16_t fg = hl ? SVW_WHITE : SVW_BLACK, bg = hl ? SVW_DKBLUE : SVW_GREEN;
+        const MenuTheme& t = theme();
+        const int r = idx - netTop_, y = ui_row_y(r);
+        const bool zebra = r % 2 == 0;
         if (idx >= netCount_) {
-            sv_render_wide_row(c, y, "Other network...", nullptr, hl);
-            draw_row_icon(c, ROW_ICON_KEYBOARD, SVW_ICON_X, y + 2, bg, fg);
+            ui_row(c, y, row_icon(ROW_ICON_KEYBOARD), "Other network...", zebra, hl);
             return;
         }
         const WifiNet& n = nets_[idx];
-        sv_render_wide_row(c, y, n.ssid, n.secure ? nullptr : "open", hl);
-        draw_signal(c, SVW_ICON_X, y + 2, n.rssi, fg);
-        if (n.secure) draw_lock(c, SVW_LIST_X + SVW_LIST_W - 28, y + 2, fg, bg);
+        ui_row(c, y, nullptr, n.ssid, zebra, hl);
+        draw_signal(c, UI_ROW_X + 6, y + 2, n.rssi, t.accent);
+        if (n.secure) draw_lock(c, UI_ROW_RX - 12, y + 2, t.dim, hl ? t.sel : zebra ? t.card_lo : t.win);
+        else ui_row_value(c, UI_ROW_RX, y, "open", hl ? t.label_sel : t.dim);
     }
 
     // render_text_popup: one input field over the list, the text as typed with its tail
@@ -2277,15 +2313,17 @@ private:
         }
         const bool over = dwConfirm_ || dwEdit_ != DwEdit::None;
         if (dwDrawn_ < 0) {
-            sv_render_wide_frame(c, "DriveWire setup", kListHint);
-            paintDwPanel(c);
+            static const UiKey kKeys[5] = {
+                {"\x18\x19", "Move"}, {"\x1b\x1a", "Change"}, {"ENTER", "Select"}, {"ESC", "Back"}, {"F3", "Exit"}};
+            paintFrame(c, kKeys, 5);
+            paintDwPanel(c, true);
             for (int i = 0; i < int(DwRow::Count); i++) paintDwRow(c, i, i == dwRow_);
             dwPanelDirty_ = dwRowsDirty_ = false;
             paintWifiStatus(c, true);
         } else {
             if (!over) {
                 if (dwPanelDirty_) {
-                    paintDwPanel(c);
+                    paintDwPanel(c, false);
                     dwPanelDirty_ = false;
                 }
                 if (dwRowsDirty_) {
@@ -2297,41 +2335,36 @@ private:
                 }
             }
             paintWifiStatus(c, false);  // under the box: a reason shows with it
+            paintHeaderChanges(c);
         }
         dwDrawn_ = dwRow_;
         if (dwConfirm_) paintDwConfirm(c);
         else if (dwEdit_ != DwEdit::None) paintDwText(c);
     }
 
-    // The WiFi panel's box: the link, the bytes, and "Restart to apply" while the file
+    // The WiFi panel's card: the link, the bytes, and "Restart to apply" (warn) while the file
     // differs from what runs.
     template<class C>
-    void paintDwPanel(C& c) const
+    void paintDwPanel(C& c, bool full) const
     {
         using namespace menudraw;
-        const int x = SVW_LIST_X, y = WIFI_PANEL_Y, w = SVW_LIST_W;
-        c.fillRect(x, y, w, WIFI_PANEL_H, SVW_WHITE);
-        c.drawRect(x, y, w, WIFI_PANEL_H, SVW_DKBLUE);
+        const MenuTheme& t = theme();
+        const int x = UI_ROW_X, y = WIFI_PANEL_Y, w = UI_ROW_W;
+        paintPanelCard(c, full);
         char bytes[48];
         snprintf(bytes, sizeof bytes, "%u to the server, %u from it", unsigned(dwTo_), unsigned(dwFrom_));
         const char* const labels[2] = {"Link", "Bytes"};
-        c.setTextFont(1);
-        c.setTextDatum(TL_DATUM);
         // A long host can make the link line wider than the panel: cut, with a ~.
+        c.setTextFont(1);
         char link[sizeof dwLink_];
         cutToWidth(c, link, sizeof link, dwLink_, w - 64 - 8);
         const char* const values[2] = {link, bytes};
         for (int i = 0; i < 2; i++) {
             const int ty = y + 6 + i * WIFI_PANEL_PITCH;
-            c.setTextColor(SVW_BLACK, SVW_WHITE);
-            c.drawString(labels[i], x + 16, ty);
-            c.setTextColor(SVW_DKBLUE, SVW_WHITE);
-            c.drawString(values[i], x + 64, ty);
+            ui_text(c, 1, labels[i], x + 16, ty, t.dim);
+            ui_text(c, 1, values[i], x + 64, ty, t.text);
         }
-        if (dwNeedsRestart()) {
-            c.setTextColor(SVW_RED, SVW_WHITE);
-            c.drawString("Restart to apply", x + 64, y + 6 + 3 * WIFI_PANEL_PITCH);
-        }
+        if (dwNeedsRestart()) ui_text(c, 1, "Restart to apply", x + 64, y + 6 + 3 * WIFI_PANEL_PITCH, t.warn);
     }
 
     template<class C>
@@ -2357,9 +2390,9 @@ private:
             break;
         default: break;
         }
-        const int y = WIFI_LIST_Y + i * SVW_ROW_H;
-        sv_render_wide_row(c, y, kLabel[i], value, hl);
-        draw_row_icon(c, kIcon[i], SVW_ICON_X, y + 2, hl ? SVW_DKBLUE : SVW_GREEN, hl ? SVW_WHITE : SVW_BLACK);
+        const int y = ui_row_y(i, WIFI_LIST_Y);
+        ui_row(c, y, row_icon(kIcon[i]), kLabel[i], i % 2 == 0, hl);
+        if (value) ui_row_value(c, UI_ROW_RX, y, value, hl ? theme().label_sel : theme().dim);
     }
 
     template<class C>
@@ -2418,7 +2451,11 @@ private:
         }
     }
 
-    static constexpr const char* kListHint = "Up/Dn   <- -> Change   ENTER Select   ESC Back   F3 Exit";
+    // The Lists key bar (STYLE_GUIDE 5.5), with only the keys that work: Left/Right change a
+    // value on every list but Cartridge, where they do nothing.
+    static constexpr menudraw::UiKey kListKeys[4] = {
+        {"\x18\x19", "Select"}, {"\x1b\x1a", "Change"}, {"ENTER", "Open"}, {"ESC", "Back"}};
+    static constexpr menudraw::UiKey kListKeysNoChange[3] = {{"\x18\x19", "Select"}, {"ENTER", "Open"}, {"ESC", "Back"}};
 
     template<class C>
     void paintScreen(C& c)
@@ -2448,15 +2485,13 @@ private:
             return;
         }
         default: {
-            const char* title = screen_ == MenuScreen::Disks      ? "Disk Manager"
-                                : screen_ == MenuScreen::Machine  ? "Machine"
-                                : screen_ == MenuScreen::Cartridge ? "Cartridge"
-                                : screen_ == MenuScreen::Keyboard ? "Keyboard"
-                                : screen_ == MenuScreen::Network  ? "Network"
-                                                                  : "Settings";
-            sv_render_wide_frame(c, title, kListHint);
+            // The list screens (STYLE_GUIDE 5.3, 7.3): the frame, the help panel of the row
+            // under the cursor, the rows, the status line.
+            const bool change = screen_ != MenuScreen::Cartridge;
+            paintFrame(c, change ? kListKeys : kListKeysNoChange, change ? 4 : 3);
+            paintHelp(c);
             for (int i = 0; i < rowCount(); i++) paintRow(c, i, i == row_);
-            draw_status(c, statusText());
+            ui_status_line(c, statusText());
             return;
         }
         }
@@ -2475,7 +2510,7 @@ private:
                 paintTile(c, cursor, true);
                 ui_desc(c, kTileDesc[cursor]);
             }
-            if (parts & kMainHeader) paintMainHeader(c);
+            if (parts & kMainHeader) paintHeader(c);
             else if (parts & kMainWifi) ui_header_wifi(c, wifiConnected());
             if (parts & kMainDisksBadge) paintBadge(c, int(MenuTile::Disks));
             if (parts & kMainCartBadge) paintBadge(c, int(MenuTile::Cartridge));
@@ -2501,10 +2536,15 @@ private:
             }
             break;
         default: {
+            // A move: the two rows (each row's footprint holds its ring) and the help panel.
             uint16_t rows = dirtyRows_;
-            if (drawnCursor_ != cursor) rows |= uint16_t((1u << drawnCursor_) | (1u << cursor));
+            if (drawnCursor_ != cursor) {
+                rows |= uint16_t((1u << drawnCursor_) | (1u << cursor));
+                paintHelp(c);
+            }
             for (int i = 0; i < rowCount(); i++)
                 if (rows & (1u << i)) paintRow(c, i, i == cursor);
+            paintHeaderChanges(c);
             break;
         }
         }
@@ -2514,8 +2554,56 @@ private:
         drawnTop_ = listTop_;
         if (screen_ != MenuScreen::Main && screen_ != MenuScreen::About && strcmp(drawnStatus_, statusText()) != 0) {
             strcpy(drawnStatus_, statusText());
-            draw_status(c, drawnStatus_);
+            if (screen_ == MenuScreen::Browser) draw_status(c, drawnStatus_);
+            else ui_status_line(c, drawnStatus_);
         }
+    }
+
+    // --- the Midnight frame and header (STYLE_GUIDE 2, 2.1), on every restyled screen ----------
+
+    // The header's title: today's screen titles; MENU on the main menu.
+    const char* screenTitle() const
+    {
+        switch (screen_) {
+        case MenuScreen::Main:      return "MENU";
+        case MenuScreen::Disks:     return "Disk Manager";
+        case MenuScreen::Machine:   return "Machine";
+        case MenuScreen::Cartridge: return "Cartridge";
+        case MenuScreen::Keyboard:  return "Keyboard";
+        case MenuScreen::Network:   return "Network";
+        case MenuScreen::Wifi:      return !netRunning_ || wfView_ == WifiView::Main ? "WiFi" : "Config WiFi";
+        case MenuScreen::DriveWire: return "DriveWire setup";
+        default:                    return "Settings";
+        }
+    }
+
+    // The header: the title, the chips CoCo 3, the CPU and the RAM the machine has (or will
+    // after the reset asked for), the SD glyph, the WiFi glyph.
+    template<class C>
+    void paintHeader(C& c) const
+    {
+        const char* const chips[3] = {"CoCo 3", cpu6309Applied_ ? "6309" : "6809", ram2MApplied_ ? "2048K" : "512K"};
+        menudraw::ui_header(c, screenTitle(), chips, 3, sd_, wifiConnected());
+    }
+
+    // What markMain asked of the header on a screen other than the main menu.
+    template<class C>
+    void paintHeaderChanges(C& c)
+    {
+        if (hdrDirty_ & kMainHeader) paintHeader(c);
+        else if (hdrDirty_ & kMainWifi) menudraw::ui_header_wifi(c, wifiConnected());
+        hdrDirty_ = 0;
+    }
+
+    // A restyled screen's frame: the window (black around it the first time, or after the
+    // buffer was unknown), the header, the footer's separator and these keys.
+    template<class C>
+    void paintFrame(C& c, const menudraw::UiKey* keys, int nkeys)
+    {
+        const char* const chips[3] = {"CoCo 3", cpu6309Applied_ ? "6309" : "6809", ram2MApplied_ ? "2048K" : "512K"};
+        menudraw::ui_frame(c, !blackOutside_, screenTitle(), chips, 3, sd_, wifiConnected(), keys, nkeys);
+        blackOutside_ = midnightShown_ = true;
+        hdrDirty_ = 0;
     }
 
     // The main menu (STYLE_GUIDE 7.1): the window and header, the 4x2 cards, the description
@@ -2535,22 +2623,16 @@ private:
     void paintMain(C& c)
     {
         using namespace menudraw;
-        ui_window(c, true);
-        mainShown_ = true;
-        paintMainHeader(c);
+        ui_window(c, !blackOutside_);
+        blackOutside_ = midnightShown_ = true;
+        hdrDirty_ = 0;
+        paintHeader(c);
         for (int i = 0; i < kTiles; i++) paintTile(c, i, i == tile_);
         ui_desc(c, kTileDesc[tile_]);
         ui_status_bar(c);
         for (int d = 0; d < kMenuDrives; d++) paintStripDrive(c, d);
         static const UiKey kKeys[4] = {{"\x18\x19\x1b\x1a", "Move"}, {"ENTER", "Open"}, {"ESC", "Close"}, {"F3", "Resume"}};
         ui_keybar(c, kKeys, 4, UI_KEYBAR_Y, theme().foot);
-    }
-
-    template<class C>
-    void paintMainHeader(C& c) const
-    {
-        const char* const chips[3] = {"CoCo 3", cpu6309Applied_ ? "6309" : "6809", ram2MApplied_ ? "2048K" : "512K"};
-        menudraw::ui_header(c, "MENU", chips, 3, sd_, wifiConnected());
     }
 
     // The badge a tile shows: the mounted drives on Disks, ON on Cartridge with a pak in, ON
@@ -2597,122 +2679,276 @@ private:
         menudraw::ui_strip_drive(c, d, kId[d], driveName_[d]);
     }
 
-    // One row of a list screen: its label, value and icon.
-    template<class C>
-    void paintRow(C& c, int i, bool hl) const
+    // --- the list rows (STYLE_GUIDE 5.3, 5.4, 7.3) -----------------------------------------
+
+    // What a row shows on its right (STYLE_GUIDE 7.3): nothing, a plain value, a pill (it opens
+    // a screen or a popup, or steps through names), a toggle, a segmented choice, a status.
+    enum class Ctl : uint8_t { None, Text, Pill, Toggle, Seg, Status };
+    struct RowView {
+        const char* label = "";
+        int icon = menudraw::ROW_ICON_PAGE;
+        Ctl ctl = Ctl::None;
+        const char* value = nullptr;            // Text, Pill, Status
+        bool dim = false;                       // Text: in dim, not text
+        const char* const* opts = nullptr;      // Seg: the options, and the current one
+        int nopts = 0, cur = 0;
+        bool on = false;                        // Toggle
+        const char* note = nullptr;             // Toggle: in warn on its left
+        menudraw::UiStatus status = menudraw::UI_STATUS_OFF;
+        const char* help[2] = {"", ""};         // the help panel's two lines
+    };
+
+    // Row i of the list on show: its label, icon, control and help, from the same fields as
+    // today's values. buf (n bytes, 48 do) holds a value made up here.
+    RowView rowView(int i, char* buf, size_t n) const
     {
         using namespace menudraw;
-        static const char* const kArtifact[3] = {"Off", "A", "B"};
-        const char* label = "";
-        const char* value = nullptr;
-        char buf[48];           // a value: up to kMenuNameCols, or Setup's Network summary
-        int icon = ROW_ICON_PAGE;
+        RowView v;
         if (screen_ == MenuScreen::Disks) {
             static const char* const kLabel[] = {"Drive 0", "Drive 1", "Hard disk 0", "Hard disk 1", "Eject", "New blank disk"};
-            label = kLabel[i];
+            static const char* const kHelp[][2] = {
+                {"Floppy drive 0. ENTER lists the .dsk images on the card;", "the one picked is mounted in this drive."},
+                {"Floppy drive 1. ENTER lists the .dsk images on the card;", "the one picked is mounted in this drive."},
+                {"Hard disk 0. ENTER lists the .vhd images on the card;", "the one picked is mounted as this hard disk."},
+                {"Hard disk 1. ENTER lists the .vhd images on the card;", "the one picked is mounted as this hard disk."},
+                {"Takes the image out of the drive on the right.", "LEFT and RIGHT pick the drive, ENTER ejects."},
+                {"Makes an empty NEWnnn.dsk in /coco/disks/ and mounts it.", "LEFT and RIGHT pick the drive, ENTER makes it."},
+            };
+            static_assert(sizeof kLabel / sizeof kLabel[0] == size_t(DisksRow::Count), "a label a row");
+            static_assert(sizeof kHelp / sizeof kHelp[0] == size_t(DisksRow::Count), "a help a row");
+            v.label = kLabel[i];
+            v.help[0] = kHelp[i][0];
+            v.help[1] = kHelp[i][1];
             switch (DisksRow(i)) {
             case DisksRow::Eject:
-                driveLabel(ejectDrive_, buf, sizeof buf);
-                value = buf;
-                icon = ROW_ICON_CROSS;
+                driveLabel(ejectDrive_, buf, n);
+                v.ctl = Ctl::Pill;
+                v.value = buf;
+                v.icon = ROW_ICON_CROSS;
                 break;
             case DisksRow::NewBlank:
-                driveLabel(blankDrive_, buf, sizeof buf);
-                value = buf;
-                icon = ROW_ICON_PAGE;
+                driveLabel(blankDrive_, buf, n);
+                v.ctl = Ctl::Pill;
+                v.value = buf;
+                v.icon = ROW_ICON_PAGE;
                 break;
-            default:
-                value = driveEmpty(i) ? "(empty)" : driveName_[i];
-                icon = i >= kMenuHardDisk0 ? ROW_ICON_HARDDISK : ROW_ICON_SD;
+            default: {
+                const bool hd = i >= kMenuHardDisk0, empty = driveEmpty(i);
+                v.ctl = Ctl::Text;
+                v.value = empty ? "- empty -" : driveName_[i];
+                v.dim = empty;
+                v.icon = hd ? (empty ? ROW_ICON_HARDDISK_EMPTY : ROW_ICON_HARDDISK)
+                            : (empty ? ROW_ICON_FLOPPY_EMPTY : ROW_ICON_FLOPPY);
                 break;
+            }
             }
         } else if (screen_ == MenuScreen::Machine) {
             static const char* const kLabel[] = {"Memory", "CPU", "Monitor", "COMPOSITE-RGB Artifact"};
             static const uint8_t kIcon[] = {ROW_ICON_PAGE, ROW_ICON_CHIP, ROW_ICON_MACHINE, ROW_ICON_CHECK};
-            label = kLabel[i];
-            icon = kIcon[i];
+            static const char* const kHelp[][2] = {
+                {"The CoCo 3's memory: 512K, or 2048K (2 MB).", "ENTER to choose. A change hard-resets the CoCo."},
+                {"The CPU: the Motorola MC6809, or the Hitachi HD6309.", "ENTER to choose. A change hard-resets the CoCo."},
+                {"The colours of an RGB or a composite monitor, at once.", "A change also sets the artifact colours to suit it."},
+                {"Artifact colours on a composite monitor: Off, A or B.", "LEFT and RIGHT step through them. Applies at once."},
+            };
+            static const char* const kMemory[2] = {"512K", "2048K"};
+            static const char* const kCpu[2] = {"6809", "6309"};
+            static const char* const kMonitor[2] = {"RGB", "Composite"};
+            static const char* const kArtifact[3] = {"Off", "A", "B"};
+            static_assert(sizeof kHelp / sizeof kHelp[0] == size_t(MachineRow::Count), "a help a row");
+            v.label = kLabel[i];
+            v.icon = kIcon[i];
+            v.help[0] = kHelp[i][0];
+            v.help[1] = kHelp[i][1];
+            v.ctl = Ctl::Seg;
             switch (MachineRow(i)) {
-            case MachineRow::Memory:  value = settings_.ram2M ? "2048K" : "512K"; break;
-            case MachineRow::Cpu:     value = settings_.cpu6309 ? "HD6309" : "MC6809"; break;
-            case MachineRow::Monitor: value = settings_.composite ? "Composite" : "RGB"; break;
-            default:                  value = kArtifact[settings_.artifact % 3]; break;
+            case MachineRow::Memory:  v.opts = kMemory, v.nopts = 2, v.cur = settings_.ram2M; break;
+            case MachineRow::Cpu:     v.opts = kCpu, v.nopts = 2, v.cur = settings_.cpu6309; break;
+            case MachineRow::Monitor: v.opts = kMonitor, v.nopts = 2, v.cur = settings_.composite; break;
+            default:                  v.opts = kArtifact, v.nopts = 3, v.cur = settings_.artifact % 3; break;
             }
         } else if (screen_ == MenuScreen::Cartridge) {
             static const char* const kLabel[] = {"Cartridge", "Load cartridge...", "Unload cartridge"};
             static const uint8_t kIcon[] = {ROW_ICON_CART, ROW_ICON_FOLDER, ROW_ICON_CROSS};
+            static const char* const kHelp[][2] = {
+                {"The program pak saved for the next boot.", "(restart): not the one running. (not loaded): it failed."},
+                {"Lists the .ccc and .rom files on the card.", "Pick one, then restart now or at the next boot."},
+                {"Empties the cartridge slot.", "Restart now, or the slot is empty from the next boot."},
+            };
             static_assert(sizeof kLabel / sizeof kLabel[0] == size_t(CartRow::Count), "a label a row");
             static_assert(sizeof kIcon == size_t(CartRow::Count), "an icon a row");
-            label = kLabel[i];
-            icon = kIcon[i];
+            static_assert(sizeof kHelp / sizeof kHelp[0] == size_t(CartRow::Count), "a help a row");
+            v.label = kLabel[i];
+            v.icon = kIcon[i];
+            v.help[0] = kHelp[i][0];
+            v.help[1] = kHelp[i][1];
             if (CartRow(i) == CartRow::Name) {
-                cartNameText(buf, sizeof buf);
-                value = buf;
+                cartNameText(buf, n);
+                v.ctl = Ctl::Text;
+                v.value = buf;
             }
         } else if (screen_ == MenuScreen::Keyboard) {
             static const char* const kLabel[] = {"Keyboard Mode", "Keyboard Language", "Key Mapper"};
             static const uint8_t kIcon[] = {ROW_ICON_KEYBOARD, ROW_ICON_LANGUAGE, ROW_ICON_KEYCAP};
+            static const char* const kHelp[][2] = {
+                {"Symbol: a PC key types the symbol printed on it.", "Positional: the CoCo key in the same place. ENTER switches."},
+                {"The PC keyboard's layout, for Symbol mode.", "LEFT and RIGHT step through them. Saved on the card."},
+                {"Binds PC keys to CoCo keys, and tests them.", "ENTER opens it. The bindings are saved on the card."},
+            };
             static_assert(sizeof kLabel / sizeof kLabel[0] == size_t(KeyboardRow::Count), "a label a row");
             static_assert(sizeof kIcon == size_t(KeyboardRow::Count), "an icon a row");
-            label = kLabel[i];
-            icon = kIcon[i];
+            static_assert(sizeof kHelp / sizeof kHelp[0] == size_t(KeyboardRow::Count), "a help a row");
+            v.label = kLabel[i];
+            v.icon = kIcon[i];
+            v.help[0] = kHelp[i][0];
+            v.help[1] = kHelp[i][1];
+            v.ctl = Ctl::Pill;
             switch (KeyboardRow(i)) {
-            case KeyboardRow::Mode:     value = keyModeName(); break;
-            case KeyboardRow::Language: value = emu::kbdLangName(emu::KbdLang(settings_.lang)); break;
+            case KeyboardRow::Mode:     v.value = keyModeName(); break;
+            case KeyboardRow::Language: v.value = emu::kbdLangName(emu::KbdLang(settings_.lang)); break;
             default:
-                if (const int n = mappedNow()) snprintf(buf, sizeof buf, "%d mapped", n);
+                if (const int k = mappedNow()) snprintf(buf, n, "%d mapped", k);
                 else buf[0] = 0;
-                value = buf;
+                v.value = buf;
                 break;
             }
         } else if (screen_ == MenuScreen::Network) {
             static const char* const kLabel[] = {"Network", "WiFi", "DriveWire", "Debug Server"};
             static const uint8_t kIcon[] = {ROW_ICON_WIFI, ROW_ICON_WIFI, ROW_ICON_HARDDISK, ROW_ICON_CHECK};
+            static const char* const kHelp[][2] = {
+                {"WiFi and the network services, for the next boot.", "ENTER, LEFT or RIGHT switch it. Restart the board to apply."},
+                {"The WiFi station: its state, or its IP when connected.", "ENTER opens the WiFi screen: scan, connect, forget."},
+                {"DriveWire disks from a server on the network.", "ENTER opens the DriveWire screen: on, server, port."},
+                {"The HTTP debug API: its address while it runs.", "ENTER, LEFT or RIGHT switch it. Saved in network.cfg."},
+            };
             static_assert(sizeof kLabel / sizeof kLabel[0] == size_t(NetworkRow::Count), "a label a row");
             static_assert(sizeof kIcon == size_t(NetworkRow::Count), "an icon a row");
-            label = kLabel[i];
-            icon = kIcon[i];
+            static_assert(sizeof kHelp / sizeof kHelp[0] == size_t(NetworkRow::Count), "a help a row");
+            v.label = kLabel[i];
+            v.icon = kIcon[i];
+            v.help[0] = kHelp[i][0];
+            v.help[1] = kHelp[i][1];
             switch (NetworkRow(i)) {
             case NetworkRow::Network:
                 // "(restart)": saved for the next boot, not what this boot has.
-                snprintf(buf, sizeof buf, "%s%s", settings_.network ? "On" : "Off",
-                         settings_.network != netRunning_ ? " (restart)" : "");
-                value = buf;
+                v.ctl = Ctl::Toggle;
+                v.on = settings_.network;
+                v.note = settings_.network != netRunning_ ? "(restart)" : nullptr;
                 break;
-            case NetworkRow::Wifi:      value = wifi_; break;
-            case NetworkRow::DriveWire: value = dwSetupText(); break;
-            default:                    value = debugText_[0] ? debugText_ : "Off"; break;
+            case NetworkRow::Wifi:
+                v.ctl = Ctl::Status;
+                v.value = wifi_;
+                v.status = wifiState_ == WifiState::Connected                                        ? UI_STATUS_CONNECTED
+                           : wifiState_ == WifiState::Connecting || wifiState_ == WifiState::Failed ? UI_STATUS_CONNECTING
+                                                                                                     : UI_STATUS_OFF;
+                break;
+            case NetworkRow::DriveWire:
+                v.ctl = Ctl::Pill;
+                v.value = dwSetupText();
+                break;
+            default:
+                // Off, On (...) on its way or failed, or its address when it runs.
+                v.ctl = Ctl::Status;
+                v.value = debugText_[0] ? debugText_ : "Off";
+                v.status = strncmp(v.value, "http", 4) == 0 ? UI_STATUS_CONNECTED
+                           : strcmp(v.value, "Off") == 0    ? UI_STATUS_OFF
+                                                            : UI_STATUS_CONNECTING;
+                break;
             }
         } else {
             static const char* const kLabel[] = {"Joystick", "Keyboard", "Perf overlay", "Network"};
             static const uint8_t kIcon[] = {ROW_ICON_JOYSTICK, ROW_ICON_KEYBOARD, ROW_ICON_SPEEDO, ROW_ICON_WIFI};
+            static const char* const kHelp[][2] = {
+                {"The mouse moves the CoCo's right or left joystick.", "ENTER, LEFT or RIGHT switch the side."},
+                {"Keyboard mode, keyboard language and the Key Mapper.", "ENTER opens the Keyboard screen."},
+                {"The performance overlay over the CoCo's picture, as F11.", "ENTER, LEFT or RIGHT turn it on or off."},
+                {"WiFi, DriveWire and the debug server: what runs now.", "ENTER opens the Network screen."},
+            };
+            static const char* const kSide[2] = {"Right", "Left"};
             static_assert(sizeof kLabel / sizeof kLabel[0] == size_t(SetupRow::Count), "a label a row");
             static_assert(sizeof kIcon == size_t(SetupRow::Count), "an icon a row");
-            label = kLabel[i];
-            icon = kIcon[i];
+            static_assert(sizeof kHelp / sizeof kHelp[0] == size_t(SetupRow::Count), "a help a row");
+            v.label = kLabel[i];
+            v.icon = kIcon[i];
+            v.help[0] = kHelp[i][0];
+            v.help[1] = kHelp[i][1];
             switch (SetupRow(i)) {
-            case SetupRow::Joystick: value = settings_.joyLeft ? "Left" : "Right"; break;
+            case SetupRow::Joystick:
+                v.ctl = Ctl::Seg;
+                v.opts = kSide;
+                v.nopts = 2;
+                v.cur = settings_.joyLeft;
+                break;
             case SetupRow::Keyboard:
                 // A summary of the Keyboard screen: "Symbol, English (US)".
-                snprintf(buf, sizeof buf, "%s, %s", keyModeName(), emu::kbdLangName(emu::KbdLang(settings_.lang)));
-                value = buf;
+                snprintf(buf, n, "%s, %s", keyModeName(), emu::kbdLangName(emu::KbdLang(settings_.lang)));
+                v.ctl = Ctl::Pill;
+                v.value = buf;
                 break;
             case SetupRow::Network: {
                 // What runs: "On 192.168.8.190", "On (connecting)", "On" or "Off", then
                 // " (restart)" as on the Network row when the saved setting differs (the
                 // widest, "On 255.255.255.255 (restart)", fits: test_setup_network_summary_*).
+                // The dot: GREEN with the IP, ORANGE connecting, D otherwise.
                 const WifiSummary w = netRunning_ ? wifiSummary() : WifiSummary::None;
-                snprintf(buf, sizeof buf, "%s%s%.15s%s", netRunning_ ? "On" : "Off",
+                snprintf(buf, n, "%s%s%.15s%s", netRunning_ ? "On" : "Off",
                          w == WifiSummary::Ip ? " " : w == WifiSummary::Connecting ? " (connecting)" : "",
                          w == WifiSummary::Ip ? wifi_ : "", settings_.network != netRunning_ ? " (restart)" : "");
-                value = buf;
+                v.ctl = Ctl::Status;
+                v.value = buf;
+                v.status = w == WifiSummary::Ip           ? UI_STATUS_CONNECTED
+                           : w == WifiSummary::Connecting ? UI_STATUS_CONNECTING
+                                                          : UI_STATUS_OFF;
                 break;
             }
-            default:                 value = settings_.perfOn ? "On" : "Off"; break;
+            default:
+                v.ctl = Ctl::Toggle;
+                v.on = settings_.perfOn;
+                break;
             }
         }
+        return v;
+    }
+
+    // One row of a list screen: the row (zebra on even rows), then its control.
+    template<class C>
+    void paintRow(C& c, int i, bool hl) const
+    {
+        using namespace menudraw;
+        const MenuTheme& t = theme();
+        char buf[48];           // a value: up to kMenuNameCols, or Setup's summaries
+        const RowView v = rowView(i, buf, sizeof buf);
         const int y = rowY(i);
-        sv_render_wide_row(c, y, label, value, hl);
-        draw_row_icon(c, icon, SVW_ICON_X, y + 2, hl ? SVW_DKBLUE : SVW_GREEN, hl ? SVW_WHITE : SVW_BLACK);
+        ui_row(c, y, row_icon(v.icon), v.label, i % 2 == 0, hl);
+        const int rx = UI_ROW_RX;
+        switch (v.ctl) {
+        case Ctl::Text: {
+            // Right-aligned, cut to the room right of the label (16 px apart).
+            const int cols = (rx - (UI_ROW_X + UI_ROW_LABEL_DX + ui_strlen(v.label) * 8 + 16)) / 8;
+            ui_row_value(c, rx, y, v.value, hl ? t.label_sel : v.dim ? t.dim : t.text, cols);
+            break;
+        }
+        case Ctl::Pill:   ui_pill(c, rx, y, v.value); break;
+        case Ctl::Seg:    ui_segmented(c, rx, y, v.opts, v.nopts, v.cur, hl); break;
+        case Ctl::Status: ui_status(c, rx, y, v.status, v.value); break;
+        case Ctl::Toggle: {
+            const UiRect r = ui_toggle(c, rx, y, v.on);
+            if (v.note) ui_row_value(c, r.x - 8, y, v.note, t.warn);
+            break;
+        }
+        default: break;
+        }
+    }
+
+    // The help panel (STYLE_GUIDE 5.3) of the row under the cursor, under the list.
+    template<class C>
+    void paintHelp(C& c) const
+    {
+        using namespace menudraw;
+        char buf[48];
+        const RowView v = rowView(row_, buf, sizeof buf);
+        const UiRect r = ui_help_rect(rowCount());
+        ui_help_panel(c, r.x, r.y, r.w, v.help[0], v.help[1]);
     }
 
     // The Name row's value: the pak saved for the next boot ("None"), at most 32 characters
@@ -2992,6 +3228,8 @@ private:
     int popDrawnH_ = 0;                    // the height of the popup box on show, 0 for none
     menudraw::UiRect dlgDrawn_ = {0, 0, 0, 0};
     bool sd_ = false;                      // the card is mounted (the header's SD glyph)
-    bool mainShown_ = false;               // the main menu was painted: the whole buffer is its
+    bool midnightShown_ = false;           // a Midnight screen is on the buffer: an old one clears it first
+    bool blackOutside_ = false;            // outside the window is black (the buffer is not unknown)
+    uint16_t hdrDirty_ = 0;                // kMainHeader / kMainWifi on the other Midnight screens
     char drawnStatus_[kMenuCols + 1] = {};
 };

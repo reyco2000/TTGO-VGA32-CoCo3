@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <string>
 #include <vector>
 #include "platform/menu_draw.h"
 
@@ -571,6 +572,125 @@ static void test_helpers_use_only_base_colours()
         }
 }
 
+// --- Phase 3: the window and the list rows, each pixel written once ---------------------------
+
+alignas(4) static uint8_t g_ref[W * H];
+
+// Counts the area every fill writes, so a test can tell a pixel written twice.
+struct CountCanvas {
+    MenuCanvas& c;
+    long area = 0;
+    void fillScreen(uint16_t col)
+    {
+        area += long(W) * H;
+        c.fillScreen(col);
+    }
+    void fillRect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t col)
+    {
+        if (w > 0 && h > 0) area += long(w) * h;
+        c.fillRect(x, y, w, h, col);
+    }
+};
+static long paintedCount()
+{
+    long n = 0;
+    for (int i = 0; i < W * H; i++) n += g_fb[i] != kUntouched;
+    return n;
+}
+
+// ui_window: the pixels of its three round rects drawn in turn (STYLE_GUIDE 2), each written once.
+static void test_ui_window_is_the_layered_window_written_once()
+{
+    for (bool clear : {false, true}) {
+        memset(g_fb, kUntouched, sizeof g_fb);
+        memset(g_ref, kUntouched, sizeof g_ref);
+        MenuCanvas c = makeCanvas();
+        CountCanvas cc{c};
+        ui_window(cc, clear);
+        MenuCanvas r(g_ref, g_id);
+        if (clear) r.fillScreen(MC_K);
+        r.fillRoundRect(UI_WX + 2, UI_WY + 2, UI_WW, UI_WH, 3, MC_K);
+        r.fillRoundRect(UI_WX, UI_WY, UI_WW, UI_WH, 3, theme().line);
+        r.fillRoundRect(UI_WX + 1, UI_WY + 1, UI_WW - 2, UI_WH - 2, 3, theme().win);
+        TEST_ASSERT_EQUAL_MEMORY(g_ref, g_fb, sizeof g_fb);
+        // Cleared: the screen once, then the window (rim and fill, none of it K) once more.
+        long window = 0;
+        for (int i = 0; i < W * H; i++) window += g_fb[i] != rgb565to222(MC_K);
+        TEST_ASSERT_EQUAL_INT32(clear ? long(W) * H + window : paintedCount(), cc.area);
+    }
+}
+
+// ui_row_bg: as clearing the footprint to win, then the zebra band, or the ring and the face;
+// each pixel written once, nothing outside the footprint.
+static void test_ui_row_bg_is_the_layered_row_written_once()
+{
+    const MenuTheme& t = theme();
+    const int y = ui_row_y(2);
+    for (int k = 0; k < 3; k++) {
+        const bool zebra = k == 1, selected = k == 2;
+        memset(g_fb, kUntouched, sizeof g_fb);
+        memset(g_ref, kUntouched, sizeof g_ref);
+        MenuCanvas c = makeCanvas();
+        CountCanvas cc{c};
+        const UiRect fp = ui_row_bg(cc, y, zebra, selected);
+        TEST_ASSERT_EQUAL(UI_ROW_X - 1, fp.x);
+        TEST_ASSERT_EQUAL(y - 1, fp.y);
+        TEST_ASSERT_EQUAL(UI_ROW_W + 2, fp.w);
+        TEST_ASSERT_EQUAL(UI_ROW_PITCH, fp.h);
+        MenuCanvas r(g_ref, g_id);
+        r.fillRect(fp.x, fp.y, fp.w, fp.h, t.win);
+        if (zebra) r.fillRoundRect(UI_ROW_X, y, UI_ROW_W, UI_ROW_H, 1, t.card_lo);
+        if (selected) {
+            r.drawRoundRect(fp.x, fp.y, fp.w, fp.h, 2, t.sel_ring);
+            r.fillRoundRect(UI_ROW_X, y, UI_ROW_W, UI_ROW_H, 2, t.sel);
+        }
+        TEST_ASSERT_EQUAL_MEMORY(g_ref, g_fb, sizeof g_fb);
+        TEST_ASSERT_EQUAL_INT32(long(fp.w) * fp.h, cc.area);
+        TEST_ASSERT_EQUAL_INT32(long(fp.w) * fp.h, paintedCount());
+    }
+    // Two rows at the pitch share no pixel.
+    TEST_ASSERT_EQUAL(ui_row_rect(ui_row_y(3)).y, ui_row_rect(ui_row_y(2)).y + ui_row_rect(ui_row_y(2)).h);
+}
+
+static void test_ui_row_and_its_value()
+{
+    const MenuTheme& t = theme();
+    MenuCanvas c = makeCanvas();
+    const int y = ui_row_y(1);
+    for (bool sel : {false, true}) {
+        memset(g_fb, kUntouched, sizeof g_fb);
+        Allowed ok{t.win, t.card_lo, t.sel, t.sel_ring, t.text, t.label_sel, t.dim};
+        ok.icon(RICON_FLOPPY, sel ? MC_K : t.icon_shadow);
+        const UiRect fp = ui_row(c, y, &RICON_FLOPPY, "Drive 0", false, sel);
+        const UiRect v = ui_row_value(c, UI_ROW_RX, y, "A-LONG-NAME.DSK", t.dim, 8);
+        TEST_ASSERT_EQUAL(UI_ROW_RX - 64, v.x);         // cut to 8 columns
+        TEST_ASSERT_EQUAL(64, v.w);
+        TEST_ASSERT_EQUAL(y + 4, v.y);
+        checkPaint(sel ? "row, selected" : "row", fp, ok);
+        TEST_ASSERT_EQUAL_HEX8(rgb565to222(sel ? t.sel : t.win), at(UI_ROW_X + 300, y + 7));
+    }
+}
+
+static void test_ui_status_line_and_frame()
+{
+    const MenuTheme& t = theme();
+    MenuCanvas c = makeCanvas();
+    const UiRect r = ui_status_line(c, std::string(100, 'x').c_str());
+    TEST_ASSERT_EQUAL(UI_STATUS_Y - 1, r.y);
+    TEST_ASSERT_TRUE(r.y + r.h <= UI_FOOT_SEP_Y);
+    checkPaint("status line", r, Allowed{t.win, t.warn});
+    // The frame: window, header, separator, key bar; every pixel, base colours only.
+    memset(g_fb, kUntouched, sizeof g_fb);
+    const char* chips[3] = {"CoCo 3", "6809", "512K"};
+    const UiKey keys[2] = {{"ESC", "Back"}, {"F3", "Exit"}};
+    ui_frame(c, true, "Settings", chips, 3, true, false, keys, 2);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) TEST_ASSERT_TRUE(isBase(at(x, y)));
+    TEST_ASSERT_EQUAL_HEX8(rgb565to222(t.card), at(UI_WX + 100, UI_FOOT_SEP_Y));
+    // The help panel under the longest list, the status line under it.
+    TEST_ASSERT_TRUE(ui_help_rect(UI_LIST_ROWS_MAX).y + UI_HELP_H < ui_status_line_rect().y);
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -594,5 +714,9 @@ int main(int, char**)
     RUN_TEST(test_ui_dialog_confirm);
     RUN_TEST(test_ui_dialog_options);
     RUN_TEST(test_helpers_use_only_base_colours);
+    RUN_TEST(test_ui_window_is_the_layered_window_written_once);
+    RUN_TEST(test_ui_row_bg_is_the_layered_row_written_once);
+    RUN_TEST(test_ui_row_and_its_value);
+    RUN_TEST(test_ui_status_line_and_frame);
     return UNITY_END();
 }

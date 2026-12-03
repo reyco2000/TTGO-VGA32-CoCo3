@@ -250,8 +250,10 @@ About, Resume: the order of the supervisor of
 [TTGO-VGA32-COCO](https://github.com/reyco2000/TTGO-VGA32-COCO), with Machine in its WiFi
 place), drawn in the new Midnight style: a header with the CPU and RAM in use, badges for the
 mounted drives, a running cartridge and the WiFi, and a status bar with the four drives. The
-popups have the same style. The other screens are still the supervisor's green box with icon
-lists, until the redesign reaches them. Arrows move over the tiles and up and down the lists; Left/Right
+popups have the same style, and so do the lists (Setup, Machine, Keyboard, Network, Cartridge,
+Disks) and the WiFi and DriveWire screens: icon rows with their values as switches, choices and
+buttons, and a help line for the row under the cursor. The file list, About, the Key Mapper
+and Debug are still the supervisor's green box, until the redesign reaches them. Arrows move over the tiles and up and down the lists; Left/Right
 change a value; Enter opens or applies; Esc goes back one level (on the tiles it closes);
 F3 closes from anywhere. Disks lists drives 0 and 1 and hard disks 0 and 1 (Enter opens the
 file list, `.dsk` or `.vhd`, with PgUp/PgDn/Home/End), Eject and New blank disk. Memory and
