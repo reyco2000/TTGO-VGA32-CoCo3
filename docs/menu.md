@@ -266,9 +266,7 @@ bars and lock on the network list, and the gap row two popup option rows share. 
 the selected tile's bold label. The budgets are held by
 `test_paints_stay_in_their_write_budget` (test_menu) and
 `test_opaque_helpers_are_the_layered_look_written_once` (test_menu_ui), which use the canvas's
-host-only write counter (`countWrites`). On the board the canvas also paces its writes: after
-every 2 KB it calls `pace()` (menu.cpp), a 150 us wait, so a big paint does not write the PSRAM
-buffer in one burst (docs/perf.md, Task 63).
+host-only write counter (`countWrites`).
 
 `MenuCanvas` (menu_canvas.h) draws in RGB565 colours, as the source did, reduced to RRGGBB
 like FabGL does, and then to its device pixel through the 64-entry map `vgaRawMap()`

@@ -626,30 +626,6 @@ static void test_text_on_and_icon_on_are_opaque_and_counted()
     TEST_ASSERT_EQUAL(0, c.written());
 }
 
-// The pacing hook: called once each time about `every` bytes have been written, counted per
-// filled row and per glyph; never with none set.
-static int g_paces;
-static void countPace() { g_paces++; }
-static void test_pace_is_called_every_so_many_bytes()
-{
-    MenuCanvas c = makeCanvas();
-    g_paces = 0;
-    c.fillRect(0, 0, 100, 50, 0x0540);              // no pace set
-    TEST_ASSERT_EQUAL(0, g_paces);
-    c.setPace(countPace, 1000);
-    c.fillRect(0, 0, 100, 50, 0x0540);              // 5000 bytes, in rows of 100
-    TEST_ASSERT_EQUAL(5, g_paces);
-    c.setTextFont(1);
-    for (int i = 0; i < 100; i++) c.drawTextOn("A", 0, 100, 0xFFFF, 0);    // 100 glyphs of 12 bytes
-    TEST_ASSERT_EQUAL(6, g_paces);
-    c.fillScreen(0);                                // 240 rows of 640: one call every two
-    TEST_ASSERT_EQUAL(6 + 120, g_paces);
-    c.setPace(nullptr);
-    const int before = g_paces;
-    c.fillScreen(0);
-    TEST_ASSERT_EQUAL(before, g_paces);
-}
-
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -678,6 +654,5 @@ int main(int, char**)
     RUN_TEST(test_draw_icon_runs_transparency_and_shadow);
     RUN_TEST(test_draw_icon_clipped);
     RUN_TEST(test_text_on_and_icon_on_are_opaque_and_counted);
-    RUN_TEST(test_pace_is_called_every_so_many_bytes);
     return UNITY_END();
 }
