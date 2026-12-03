@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include "platform/menu_canvas.h"
+#include "platform/menu_icons.h"
 
 namespace menudraw {
 
@@ -188,8 +189,12 @@ constexpr int ICON_W = 64;     // 32 units, each 2 pixels wide
 constexpr int ICON_H = 28;
 
 // The source's SV_MenuAction values for the tiles this menu has, plus one for the
-// Machine tile, which the source does not have. In tile order (MenuTile).
-enum TileIcon : uint8_t { ICON_DISKS, ICON_CART, ICON_SETUP, ICON_MACHINE, ICON_RESET, ICON_DEBUG, ICON_ABOUT, ICON_RESUME };
+// Machine tile, which the source does not have. In tile order (MenuTile). TILE_ICON_*, not
+// ICON_*: those are the generated icons of menu_icons.h.
+enum TileIcon : uint8_t {
+    TILE_ICON_DISKS, TILE_ICON_CART, TILE_ICON_SETUP, TILE_ICON_MACHINE,
+    TILE_ICON_RESET, TILE_ICON_DEBUG, TILE_ICON_ABOUT, TILE_ICON_RESUME,
+};
 static_assert((TILE_COLS - 1) * TILE_PITCH_X + TILE_W <= SVW_BOX_W, "the grid fits the box");
 
 // One icon rectangle in 32x28 unit coordinates (inclusive corners).
@@ -213,7 +218,7 @@ template<class C>
 void draw_icon(C& tft, int action, int x, int y, uint16_t bg, uint16_t fg)
 {
     switch (action) {
-    case ICON_DISKS:      // 5.25" diskette: jacket, label, hub, head slot
+    case TILE_ICON_DISKS:     // 5.25" diskette: jacket, label, hub, head slot
         icon_box(tft, x, y, 4, 1, 27, 26, SVW_DKGRAY);
         icon_box(tft, x, y, 7, 3, 20, 7, SVW_WHITE);
         icon_box(tft, x, y, 7, 3, 20, 4, SVW_RED);
@@ -223,7 +228,7 @@ void draw_icon(C& tft, int action, int x, int y, uint16_t bg, uint16_t fg)
         icon_box(tft, x, y, 15, 20, 16, 24, SVW_BLACK);
         break;
 
-    case ICON_CART:       // game cartridge: shell, grip ridges, label, edge connector
+    case TILE_ICON_CART:      // game cartridge: shell, grip ridges, label, edge connector
         icon_box(tft, x, y, 5, 1, 26, 21, SVW_DKGRAY);
         icon_box(tft, x, y, 8, 3, 23, 3, SVW_GRAY);
         icon_box(tft, x, y, 8, 5, 23, 5, SVW_GRAY);
@@ -235,7 +240,7 @@ void draw_icon(C& tft, int action, int x, int y, uint16_t bg, uint16_t fg)
         for (int c = 0; c < 4; c++) icon_box(tft, x, y, 11 + c * 3, 23, 11 + c * 3, 26, SVW_BLACK);
         break;
 
-    case ICON_DEBUG: {    // ladybug: legs, antennae, head, red shell with spots
+    case TILE_ICON_DEBUG: {   // ladybug: legs, antennae, head, red shell with spots
         static const int8_t legs[3][4] = {{14, 11, 4, 6}, {11, 17, 1, 17}, {14, 23, 4, 27}};
         for (int l = 0; l < 3; l++) {
             for (int t = 0; t < 2; t++) {       // two pixels thick
@@ -257,13 +262,13 @@ void draw_icon(C& tft, int action, int x, int y, uint16_t bg, uint16_t fg)
         break;
     }
 
-    case ICON_MACHINE:    // ROW_ICON_CHIP scaled: chip with pins top and bottom
+    case TILE_ICON_MACHINE:   // ROW_ICON_CHIP scaled: chip with pins top and bottom
         for (int p = 0; p < 4; p++) chip_box(tft, x, y, 4 + p * 2, 0, 4 + p * 2, 11, fg);
         chip_box(tft, x, y, 2, 2, 13, 9, SVW_DKGRAY);
         chip_box(tft, x, y, 3, 4, 3, 7, SVW_WHITE);
         break;
 
-    case ICON_SETUP: {    // three sliders
+    case TILE_ICON_SETUP: {   // three sliders
         static const uint8_t knob[3] = {7, 19, 12};
         for (int r = 0; r < 3; r++) {
             int uy = 5 + r * 8;
@@ -273,20 +278,20 @@ void draw_icon(C& tft, int action, int x, int y, uint16_t bg, uint16_t fg)
         break;
     }
 
-    case ICON_RESET:      // power symbol: ring open at the top, bar through the gap
+    case TILE_ICON_RESET:     // power symbol: ring open at the top, bar through the gap
         tft.fillEllipse(x + 32, y + 15, 52, 23, SVW_ORANGE);
         tft.fillEllipse(x + 32, y + 15, 36, 15, bg);
         icon_box(tft, x, y, 11, 1, 20, 11, bg);
         icon_box(tft, x, y, 14, 1, 17, 14, SVW_ORANGE);
         break;
 
-    case ICON_ABOUT:      // "i" in a disc
+    case TILE_ICON_ABOUT:     // "i" in a disc
         tft.fillEllipse(x + 32, y + 14, 58, 27, SVW_TEAL);
         icon_box(tft, x, y, 15, 5, 16, 7, SVW_WHITE);
         icon_box(tft, x, y, 15, 10, 16, 22, SVW_WHITE);
         break;
 
-    case ICON_RESUME:     // play triangle
+    case TILE_ICON_RESUME:    // play triangle
         for (int r = -12; r <= 12; r++) {
             int len = (12 - std::abs(r)) * 20 / 12;
             icon_box(tft, x, y, 7, 14 + r, 7 + len, 14 + r, SVW_PURPLE);
@@ -917,6 +922,486 @@ void km_draw_test(C& tft, bool frame, const char* const line[2])
         if (line[i][0]) tft.drawString(line[i], cx, y);
     }
     tft.setTextDatum(TL_DATUM);
+}
+
+// ============================================================================================
+// The Midnight redesign (docs/gui-redesign/STYLE_GUIDE.md, REDESIGN_PLAN.md Phase 1).
+// Colours, the theme and the ui_* helpers. Nothing calls them yet: the screens move to them
+// in Phases 2 to 5. Coordinates are physical buffer pixels in the 640x240 frame of
+// STYLE_GUIDE section 2. Every helper returns (or, for ui_dialog, has a companion that
+// returns) its footprint: the rectangle it may paint, so a caller can repaint just it.
+// ============================================================================================
+
+// STYLE_GUIDE 3.1: the base palette, every colour exact in RGB222. The RGB565 values are
+// the table's; each is checked to be the 565 form of its RGB and to land on its RRGGBB.
+constexpr uint16_t mc565(int r, int g, int b) { return uint16_t(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)); }
+constexpr uint8_t mc222(int r, int g, int b) { return uint8_t(((r >> 6) << 4) | ((g >> 6) << 2) | (b >> 6)); }
+
+#define MENU_MC_COLOUR(name, r, g, b, hex)                                                                     \
+    constexpr uint16_t MC_##name = hex;                                                                        \
+    static_assert(hex == mc565(r, g, b) && rgb565to222(hex) == mc222(r, g, b), "MC_" #name " is not exact")
+MENU_MC_COLOUR(K, 0, 0, 0, 0x0000);
+MENU_MC_COLOUR(D, 85, 85, 85, 0x52AA);
+MENU_MC_COLOUR(G, 170, 170, 170, 0xAD55);
+MENU_MC_COLOUR(W, 255, 255, 255, 0xFFFF);
+MENU_MC_COLOUR(NAVY, 0, 0, 85, 0x000A);
+MENU_MC_COLOUR(BLUE, 0, 0, 170, 0x0015);
+MENU_MC_COLOUR(INK, 0, 85, 170, 0x02B5);
+MENU_MC_COLOUR(BBLUE, 0, 85, 255, 0x02BF);
+MENU_MC_COLOUR(SKY, 0, 170, 255, 0x055F);
+MENU_MC_COLOUR(CYAN, 85, 255, 255, 0x57FF);
+MENU_MC_COLOUR(DTEAL, 0, 85, 85, 0x02AA);
+MENU_MC_COLOUR(TEAL, 0, 170, 170, 0x0555);
+MENU_MC_COLOUR(SLATE, 85, 85, 170, 0x52B5);
+MENU_MC_COLOUR(LSLATE, 170, 170, 255, 0xAD5F);
+MENU_MC_COLOUR(RED, 255, 85, 85, 0xFAAA);
+MENU_MC_COLOUR(MRED, 255, 0, 0, 0xF800);
+MENU_MC_COLOUR(DRED, 170, 0, 0, 0xA800);
+MENU_MC_COLOUR(DBROWN, 85, 0, 0, 0x5000);
+MENU_MC_COLOUR(BROWN, 170, 85, 0, 0xAAA0);
+MENU_MC_COLOUR(ORANGE, 255, 170, 0, 0xFD40);
+MENU_MC_COLOUR(GOLD, 255, 255, 0, 0xFFE0);
+MENU_MC_COLOUR(YELLOW, 255, 255, 85, 0xFFEA);
+MENU_MC_COLOUR(CREAM, 255, 255, 170, 0xFFF5);
+MENU_MC_COLOUR(DGREEN, 0, 85, 0, 0x02A0);
+MENU_MC_COLOUR(MGREEN, 0, 170, 0, 0x0540);
+MENU_MC_COLOUR(GREEN, 85, 255, 85, 0x57EA);
+MENU_MC_COLOUR(LIME, 170, 255, 85, 0xAFEA);
+MENU_MC_COLOUR(PURPLE, 170, 85, 255, 0xAABF);
+#undef MENU_MC_COLOUR
+static_assert(MC_NAVY == MenuCanvas::kIconShadow565, "the icons' shadow is NAVY");
+
+// STYLE_GUIDE 3.2, fixed meanings: the same in every theme.
+constexpr uint16_t MC_LED_ACTIVE = MC_GREEN;
+constexpr uint16_t MC_LED_MOUNTED = MC_DGREEN;
+constexpr uint16_t MC_LED_EMPTY = MC_D;
+constexpr uint16_t MC_BADGE_FLOPPY = MC_GREEN;      // D0 / D1, with MC_BADGE_TEXT
+constexpr uint16_t MC_BADGE_HD = MC_ORANGE;         // HD0 / HD1, with MC_BADGE_TEXT
+constexpr uint16_t MC_BADGE_TEXT = MC_K;
+constexpr uint16_t MC_DESTRUCTIVE = MC_MRED;        // destructive button
+constexpr uint16_t MC_DESTRUCTIVE_HI = MC_RED;      // its highlight line
+constexpr uint16_t MC_FOLDER = MC_YELLOW;           // folder names
+constexpr uint16_t MC_ERROR = MC_RED;               // errors in the status line
+
+// STYLE_GUIDE 3.2: the theme tokens, RGB565.
+struct MenuTheme {
+    uint16_t win, head, line, card, card_hi, card_lo, sel, sel_ring, label_sel, text, dim, faint, accent, warn,
+        chip_bg, chip_fg, foot, panel, icon_shadow;
+};
+static_assert(sizeof(MenuTheme) == 19 * sizeof(uint16_t), "19 tokens");
+
+inline constexpr MenuTheme kMidnight = {
+    MC_NAVY,   // win
+    MC_K,      // head
+    MC_SKY,    // line
+    MC_SLATE,  // card
+    MC_LSLATE, // card_hi
+    MC_NAVY,   // card_lo
+    MC_BBLUE,  // sel
+    MC_CYAN,   // sel_ring
+    MC_W,      // label_sel
+    MC_W,      // text
+    MC_G,      // dim
+    MC_LSLATE, // faint
+    MC_CYAN,   // accent
+    MC_ORANGE, // warn
+    MC_DTEAL,  // chip_bg
+    MC_CYAN,   // chip_fg
+    MC_K,      // foot
+    MC_BLUE,   // panel
+    MC_NAVY,   // icon_shadow
+};
+
+// Midnight is the only theme (REDESIGN_PLAN: no setting, no saved key).
+inline const MenuTheme& theme() { return kMidnight; }
+
+// STYLE_GUIDE 2: the window and its parts.
+constexpr int UI_WX = 22, UI_WY = 4, UI_WW = 596, UI_WH = 232;
+constexpr int UI_BODY_X = UI_WX + 8, UI_BODY_Y = UI_WY + 26, UI_BODY_W = UI_WW - 16;
+constexpr int UI_FOOT_SEP_Y = UI_WY + UI_WH - 22;           // 214, the separator over the key bar
+constexpr int UI_FOOT_SEP_Y_MAIN = UI_WY + UI_WH - 36;      // 200 on the main menu (status bar)
+constexpr int UI_KEYBAR_Y = UI_WY + UI_WH - 16;             // 220
+constexpr int UI_ROW_PITCH = 17, UI_ROW_H = 15;             // list rows, STYLE_GUIDE 5.3
+constexpr int UI_DLG_W = 340, UI_DLG_H = 112;               // dialog box, STYLE_GUIDE 5.6
+constexpr int UI_DLG_OPT_PITCH = 16;                        // option rows in a popup
+
+// A footprint: everything a helper paints is inside it.
+struct UiRect {
+    int x, y, w, h;
+};
+
+inline int ui_strlen(const char* s)
+{
+    int n = 0;
+    while (s && s[n]) n++;
+    return n;
+}
+
+// Text without its cell background in one of the canvas fonts (0 6x8, 1 8x8, 2 8x14), at
+// most maxChars characters (-1: all). Returns the width drawn.
+template<class C>
+int ui_text(C& c, uint8_t font, const char* s, int x, int y, uint16_t fg, int maxChars = -1)
+{
+    if (!s) return 0;
+    c.setTextFont(font);
+    const int n = ui_strlen(s);
+    if (maxChars < 0 || n <= maxChars) return int(c.drawText(s, x, y, fg));
+    char buf[96];
+    const int k = maxChars < int(sizeof buf) - 1 ? maxChars : int(sizeof buf) - 1;
+    for (int i = 0; i < k; i++) buf[i] = s[i];
+    buf[k] = 0;
+    return int(c.drawText(buf, x, y, fg));
+}
+
+// Faux bold: the text drawn twice, at x and x + 1 (STYLE_GUIDE 4). Footprint: the text one
+// pixel wider.
+template<class C>
+UiRect ui_faux_bold(C& c, const char* s, int x, int y, uint16_t fg, uint8_t font = 2)
+{
+    c.setTextFont(font);
+    ui_text(c, font, s, x, y, fg);
+    const int w = ui_text(c, font, s, x + 1, y, fg);
+    return {x, y, w + 1, int(c.fontHeight())};
+}
+
+// The window (STYLE_GUIDE 2): black around it when clear (the whole screen is the
+// footprint then), its K shadow at (+2,+2), the line rim and the win fill, all r3.
+template<class C>
+UiRect ui_window(C& c, bool clear = true)
+{
+    const MenuTheme& t = theme();
+    if (clear) c.fillScreen(MC_K);
+    c.fillRoundRect(UI_WX + 2, UI_WY + 2, UI_WW, UI_WH, 3, MC_K);
+    c.fillRoundRect(UI_WX, UI_WY, UI_WW, UI_WH, 3, t.line);
+    c.fillRoundRect(UI_WX + 1, UI_WY + 1, UI_WW - 2, UI_WH - 2, 3, t.win);
+    if (clear) return {0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT};
+    return {UI_WX, UI_WY, UI_WW + 2, UI_WH + 2};
+}
+
+// A chip (STYLE_GUIDE 2.1): 8x8 chip_fg text on a chip_bg r1 box 11 high, padding 5.
+inline int ui_chip_width(const char* s) { return ui_strlen(s) * 8 + 10; }
+
+template<class C>
+UiRect ui_chip(C& c, int x, int y, const char* s)
+{
+    const MenuTheme& t = theme();
+    const int w = ui_chip_width(s);
+    c.fillRoundRect(x, y, w, 11, 1, t.chip_bg);
+    ui_text(c, 1, s, x + 5, y + 2, t.chip_fg);
+    return {x, y, w, 11};
+}
+
+// The header (STYLE_GUIDE 2.1): the head band with its line accent, the CoCo wordmark, the
+// title, nchips status chips right-aligned 84 px before the window's edge, the SD glyph
+// (when sd) and the WiFi glyph (dim when not wifi). chips may be null when nchips is 0.
+template<class C>
+UiRect ui_header(C& c, const char* title, const char* const* chips, int nchips, bool sd, bool wifi)
+{
+    const MenuTheme& t = theme();
+    c.fillRect(UI_WX + 4, UI_WY + 1, UI_WW - 8, 2, t.head);         // the r3 corner's rows
+    c.fillRect(UI_WX + 1, UI_WY + 3, UI_WW - 2, 17, t.head);
+    c.fillRect(UI_WX + 1, UI_WY + 20, UI_WW - 2, 1, t.line);
+    static const uint16_t kWord[4] = {MC_MRED, MC_GOLD, MC_GREEN, MC_SKY};
+    static const char* const kLetters[4] = {"C", "o", "C", "o"};
+    for (int k = 0; k < 4; k++) ui_faux_bold(c, kLetters[k], UI_WX + 6 + k * 9, UI_WY + 4, kWord[k], 2);
+    if (title) ui_faux_bold(c, title, UI_WX + 50, UI_WY + 4, t.text, 2);
+    if (nchips > 0 && chips) {
+        int total = 0;
+        for (int i = 0; i < nchips; i++) total += ui_chip_width(chips[i]) + 4;
+        int x = UI_WX + UI_WW - 84 - total;
+        for (int i = 0; i < nchips; i++) x += ui_chip(c, x, UI_WY + 6, chips[i]).w + 4;
+    }
+    if (sd) c.drawIcon(&RICON_SD, UI_WX + UI_WW - 76, UI_WY + 5, t.head);
+    c.drawIcon(&RICON_WIFI, UI_WX + UI_WW - 42, UI_WY + 5, t.head, !wifi);
+    return {UI_WX + 1, UI_WY + 1, UI_WW - 2, 20};
+}
+
+// One key of the key bar: a cap and the action word after it.
+struct UiKey {
+    const char* cap;        // CP437: 0x18 0x19 up down, 0x1A 0x1B right left
+    const char* action;
+};
+
+// A keycap (STYLE_GUIDE 5.5): G face r1 10 high with a W top highlight, D side 1 px lower,
+// 8x8 K label. Footprint (x, y, the returned width, 12).
+template<class C>
+int ui_keycap(C& c, int x, int y, const char* label)
+{
+    const int w = ui_strlen(label) * 8 + 8;
+    c.fillRoundRect(x, y + 1, w, 11, 1, MC_D);
+    c.fillRoundRect(x, y, w, 10, 1, MC_G);
+    c.fillRect(x + 2, y, w - 4, 1, MC_W);
+    ui_text(c, 1, label, x + 4, y + 1, MC_K);
+    return w;
+}
+
+inline int ui_keybar_width(const UiKey* keys, int n)
+{
+    int total = 0;
+    for (int i = 0; i < n; i++) total += ui_strlen(keys[i].cap) * 8 + 8 + 4 + ui_strlen(keys[i].action) * 8 + 14;
+    return n > 0 ? total - 14 : 0;
+}
+
+// The key bar (STYLE_GUIDE 5.5): the band (UI_WX+4 .. the window's inner edge less 4, y ..
+// y+11) cleared to bg, then the keys centred in the window, 14 px between pairs.
+template<class C>
+UiRect ui_keybar(C& c, const UiKey* keys, int n, int y = UI_KEYBAR_Y, uint16_t bg = theme().win)
+{
+    const MenuTheme& t = theme();
+    c.fillRect(UI_WX + 4, y, UI_WW - 8, 12, bg);
+    int x = UI_WX + (UI_WW - ui_keybar_width(keys, n)) / 2;
+    for (int i = 0; i < n; i++) {
+        x += ui_keycap(c, x, y, keys[i].cap) + 4;
+        x += ui_text(c, 1, keys[i].action, x, y + 1, t.dim) + 14;
+    }
+    return {UI_WX + 4, y, UI_WW - 8, 12};
+}
+
+// A card (STYLE_GUIDE 5.2), w x h at (x, y). Normal: card_lo r2 shadow at (+1,+2), card r2
+// face, card_hi line on row 0 inset 4. Selected: sel_ring r3 ring 2 px outside, sel r2
+// face, no shadow. Footprint: the area of both states, (x-2, y-2, w+4, h+4); to repaint a
+// change of state, clear it to the background first.
+template<class C>
+UiRect ui_card(C& c, int x, int y, int w, int h, bool selected)
+{
+    const MenuTheme& t = theme();
+    if (selected) {
+        c.drawRoundRect(x - 2, y - 2, w + 4, h + 4, 3, t.sel_ring);
+        c.fillRoundRect(x, y, w, h, 2, t.sel);
+    } else {
+        c.fillRoundRect(x + 1, y + 2, w, h, 2, t.card_lo);
+        c.fillRoundRect(x, y, w, h, 2, t.card);
+        c.fillRect(x + 4, y, w - 8, 1, t.card_hi);
+    }
+    return {x - 2, y - 2, w + 4, h + 4};
+}
+
+// The inline controls (STYLE_GUIDE 5.4) are placed on a list row: rx is the right edge
+// (exclusive) they are aligned to, the row's x + width - 8; rowY is the row's top.
+
+// Pill: "value ►", 8x8 chip_fg on a chip_bg r1 box 11 high, padding 5.
+template<class C>
+UiRect ui_pill(C& c, int rx, int rowY, const char* value)
+{
+    const MenuTheme& t = theme();
+    const int n = ui_strlen(value);
+    const int w = (n + 2) * 8 + 10, x = rx - w, y = rowY + 2;
+    c.fillRoundRect(x, y, w, 11, 1, t.chip_bg);
+    ui_text(c, 1, value, x + 5, y + 2, t.chip_fg);
+    ui_text(c, 1, "\x10", x + 5 + (n + 1) * 8, y + 2, t.chip_fg);
+    return {x, y, w, 11};
+}
+
+// Toggle: a 26x10 r1 track, MGREEN on or D off, and a 10x8 W r1 knob right (on) or left.
+template<class C>
+UiRect ui_toggle(C& c, int rx, int rowY, bool on)
+{
+    const int x = rx - 26, y = rowY + 3;
+    c.fillRoundRect(x, y, 26, 10, 1, on ? MC_MGREEN : MC_D);
+    c.fillRoundRect(x + (on ? 14 : 2), y + 1, 10, 8, 1, MC_W);
+    return {x, y, 26, 10};
+}
+
+// Segmented: a K r1 tray 13 high, one segment of len*8+12 an option. The active one is
+// filled YELLOW when the row has focus, else accent, with K text; the others G text.
+template<class C>
+UiRect ui_segmented(C& c, int rx, int rowY, const char* const* opts, int n, int cur, bool focused)
+{
+    const MenuTheme& t = theme();
+    int total = 0;
+    for (int i = 0; i < n; i++) total += ui_strlen(opts[i]) * 8 + 12;
+    int x = rx - total;
+    const UiRect fp = {x - 1, rowY + 1, total + 2, 13};
+    c.fillRoundRect(fp.x, fp.y, fp.w, fp.h, 1, MC_K);
+    for (int i = 0; i < n; i++) {
+        const int w = ui_strlen(opts[i]) * 8 + 12;
+        if (i == cur) {
+            c.fillRoundRect(x, rowY + 2, w, 11, 1, focused ? MC_YELLOW : t.accent);
+            ui_text(c, 1, opts[i], x + 6, rowY + 4, MC_K);
+        } else {
+            ui_text(c, 1, opts[i], x + 6, rowY + 4, MC_G);
+        }
+        x += w;
+    }
+    return fp;
+}
+
+// Level bar, 0..10: ten bars 8 wide at pitch 10, 3 + i/2 high, bottom-aligned, accent up to
+// the level and D after; the value in 8x8 dim right-aligned 10 px left of the bars, on a
+// 16x8 cell cleared to bg (the row's colour).
+template<class C>
+UiRect ui_levelbar(C& c, int rx, int rowY, int level, uint16_t bg)
+{
+    const MenuTheme& t = theme();
+    level = level < 0 ? 0 : level > 10 ? 10 : level;
+    for (int j = 0; j < 10; j++)
+        c.fillRect(rx - 120 + j * 10, rowY + 9 - j / 2, 8, 3 + j / 2, j < level ? t.accent : MC_D);
+    char num[4];
+    snprintf(num, sizeof num, "%d", level);
+    c.fillRect(rx - 146, rowY + 4, 16, 8, bg);
+    ui_text(c, 1, num, rx - 130 - ui_strlen(num) * 8, rowY + 4, t.dim);
+    return {rx - 146, rowY + 4, 124, 8};
+}
+
+// Badges (STYLE_GUIDE 5.4, 3.2): r1, 10 high, 8x8 text.
+enum UiBadge : uint8_t {
+    UI_BADGE_COUNT,     // a count: GREEN, K text (the Disks tile)
+    UI_BADGE_ON,        // "ON": DGREEN, GREEN text
+    UI_BADGE_FLOPPY,    // D0 / D1: GREEN, K text
+    UI_BADGE_HD,        // HD0 / HD1: ORANGE, K text
+};
+
+inline int ui_badge_pad(UiBadge kind) { return kind == UI_BADGE_COUNT ? 6 : kind == UI_BADGE_ON ? 4 : 2; }
+inline int ui_badge_width(UiBadge kind, const char* s) { return ui_strlen(s) * 8 + 2 * ui_badge_pad(kind); }
+
+template<class C>
+UiRect ui_badge(C& c, int x, int y, UiBadge kind, const char* s)
+{
+    const int w = ui_badge_width(kind, s);
+    uint16_t bg = MC_BADGE_FLOPPY, fg = MC_BADGE_TEXT;
+    if (kind == UI_BADGE_ON) {
+        bg = MC_DGREEN;
+        fg = MC_GREEN;
+    } else if (kind == UI_BADGE_HD) {
+        bg = MC_BADGE_HD;
+    }
+    c.fillRoundRect(x, y, w, 10, 1, bg);
+    ui_text(c, 1, s, x + ui_badge_pad(kind), y + 1, fg);
+    return {x, y, w, 10};
+}
+
+// Status: a 6x4 dot and the label in the state's colour (GREEN connected, ORANGE
+// connecting, D off), then ► in dim at the right edge. The label starts 94 px from rx, or
+// further left when it is longer than 10 characters. A shorter label after a longer one:
+// clear the old footprint first.
+enum UiStatus : uint8_t { UI_STATUS_OFF, UI_STATUS_CONNECTING, UI_STATUS_CONNECTED };
+
+template<class C>
+UiRect ui_status(C& c, int rx, int rowY, UiStatus state, const char* label)
+{
+    const MenuTheme& t = theme();
+    const uint16_t col = state == UI_STATUS_CONNECTED ? MC_GREEN : state == UI_STATUS_CONNECTING ? MC_ORANGE : MC_D;
+    const int n = ui_strlen(label);
+    int lx = rx - 94;
+    if (lx + n * 8 > rx - 14) lx = rx - 14 - n * 8;
+    c.fillRect(lx - 10, rowY + 6, 6, 4, col);
+    ui_text(c, 1, label, lx, rowY + 4, col);
+    ui_text(c, 1, "\x10", rx - 8, rowY + 4, t.dim);
+    return {lx - 10, rowY + 4, rx - (lx - 10), 8};
+}
+
+// Help panel (STYLE_GUIDE 5.3): panel r2, 22 high, a faux-bold CYAN "i" in 8x14, then two
+// 8x8 lines, text then dim, cut to the panel's width.
+template<class C>
+UiRect ui_help_panel(C& c, int x, int y, int w, const char* line1, const char* line2)
+{
+    const MenuTheme& t = theme();
+    c.fillRoundRect(x, y, w, 22, 2, t.panel);
+    ui_faux_bold(c, "i", x + 8, y + 3, MC_CYAN, 2);
+    const int cols = (w - 32) / 8;
+    ui_text(c, 1, line1, x + 24, y + 3, t.text, cols);
+    ui_text(c, 1, line2, x + 24, y + 12, t.dim, cols);
+    return {x, y, w, 22};
+}
+
+// Modal dialog (STYLE_GUIDE 5.6). Buttons: [0] the secondary (Cancel), [1] the primary;
+// either may be null. With options > 0 it is an option popup: no buttons, the box grows to
+// hold that many rows at pitch 16, and ui_dialog returns where they start.
+struct UiDialog {
+    const char* title = nullptr;
+    const char* lines[3] = {nullptr, nullptr, nullptr};   // 8x8, up to 31 characters each
+    const MenuIcon* glyph = nullptr;                      // &ICON_WARNING, &ICON_ABOUT (info), or none
+    const char* buttons[2] = {nullptr, nullptr};
+    int focus = 0;                                        // the button with the ring; -1 none
+    bool destructive = false;                             // the primary in MRED
+    int options = 0;
+    const char* hint = nullptr;                           // null: the default for the kind
+};
+
+// Where the option rows start, from the box's top: under the message, and under the glyph.
+inline int ui_dialog_options_offset(const UiDialog& d)
+{
+    int nlines = 0;
+    for (const char* l : d.lines) nlines += l && l[0] ? 1 : 0;
+    int off = 32 + nlines * 10 + (nlines ? 4 : 0);
+    if (d.glyph && off < 44) off = 44;
+    return off;
+}
+
+// The box (without its shadow, which is 3 px more right and down).
+inline UiRect ui_dialog_box(const UiDialog& d)
+{
+    int h = UI_DLG_H;
+    if (d.options > 0) {
+        const int need = ui_dialog_options_offset(d) + d.options * UI_DLG_OPT_PITCH + 18;
+        if (need > h) h = need;
+    }
+    return {(DISPLAY_WIDTH - UI_DLG_W) / 2, (DISPLAY_HEIGHT - h) / 2, UI_DLG_W, h};
+}
+
+// The footprint of ui_dialog: the box and its shadow.
+inline UiRect ui_dialog_rect(const UiDialog& d)
+{
+    const UiRect b = ui_dialog_box(d);
+    return {b.x, b.y, b.w + 3, b.h + 3};
+}
+
+// The button row alone, for a change of focus: its band cleared to win, then the buttons.
+// Secondary: D r2 with a G r2 outline, 84 wide. Primary: 88 wide, MRED with a RED line when
+// destructive, else sel. The focused one has a W r3 ring 2 px outside. Returns the band.
+template<class C>
+UiRect ui_dialog_buttons(C& c, const UiDialog& d)
+{
+    const MenuTheme& t = theme();
+    const UiRect b = ui_dialog_box(d);
+    const int by = b.y + b.h - 34;
+    const UiRect band = {b.x + b.w - 200, by - 2, 192, 20};
+    c.fillRect(band.x, band.y, band.w, band.h, t.win);
+    if (d.buttons[0]) {
+        const int bx = b.x + b.w - 196;
+        c.fillRoundRect(bx, by, 84, 16, 2, MC_D);
+        c.drawRoundRect(bx, by, 84, 16, 2, MC_G);
+        ui_text(c, 1, d.buttons[0], bx + 42 - ui_strlen(d.buttons[0]) * 4, by + 4, MC_W);
+        if (d.focus == 0) c.drawRoundRect(bx - 2, by - 2, 88, 20, 3, MC_W);
+    }
+    if (d.buttons[1]) {
+        const int bx = b.x + b.w - 100;
+        c.fillRoundRect(bx, by, 88, 16, 2, d.destructive ? MC_DESTRUCTIVE : t.sel);
+        if (d.destructive) c.fillRect(bx + 4, by + 1, 80, 1, MC_DESTRUCTIVE_HI);
+        ui_faux_bold(c, d.buttons[1], bx + 44 - ui_strlen(d.buttons[1]) * 4, by + 4, MC_W, 1);
+        if (d.focus == 1) c.drawRoundRect(bx - 2, by - 2, 92, 20, 3, MC_W);
+    }
+    return band;
+}
+
+// The whole dialog: K r3 shadow at (+3,+3), warn r3 rim, win fill, a 3-px warn band, the
+// glyph at (+10,+12) (its shadow as icon_shadow), the title in 8x14 faux bold at (+80,+12),
+// the message lines in 8x8 dim at +32/+42/+52, the buttons (or nothing, for the option
+// rows the caller draws), and the 6x8 hint centred at the bottom. The footprint is
+// ui_dialog_rect(d). Returns the y where the option rows start.
+template<class C>
+int ui_dialog(C& c, const UiDialog& d)
+{
+    const MenuTheme& t = theme();
+    const UiRect b = ui_dialog_box(d);
+    c.fillRoundRect(b.x + 3, b.y + 3, b.w, b.h, 3, MC_K);
+    c.fillRoundRect(b.x, b.y, b.w, b.h, 3, t.warn);
+    c.fillRoundRect(b.x + 1, b.y + 1, b.w - 2, b.h - 2, 3, t.win);
+    c.fillRect(b.x + 4, b.y + 1, b.w - 8, 3, t.warn);
+    if (d.glyph) c.drawIcon(d.glyph, b.x + 10, b.y + 12, t.icon_shadow);
+    if (d.title) ui_faux_bold(c, d.title, b.x + 80, b.y + 12, t.text, 2);
+    int ly = b.y + 32;
+    for (const char* l : d.lines) {
+        if (!l || !l[0]) continue;
+        ui_text(c, 1, l, b.x + 80, ly, t.dim, 31);
+        ly += 10;
+    }
+    if (d.options <= 0) ui_dialog_buttons(c, d);
+    const char* hint = d.hint ? d.hint
+                              : d.options > 0 ? "\x18\x19 choose  ENTER confirm  ESC cancel"
+                                              : "\x1b\x1a choose  ENTER confirm  ESC cancel";
+    ui_text(c, 0, hint, b.x + b.w / 2 - ui_strlen(hint) * 3, b.y + b.h - 10, MC_G, (b.w - 8) / 6);
+    return b.y + ui_dialog_options_offset(d);
 }
 
 } // namespace menudraw

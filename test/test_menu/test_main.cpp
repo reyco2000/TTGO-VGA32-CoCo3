@@ -6133,7 +6133,7 @@ void test_debug_and_cartridge_paint_inside_the_box()
 void test_new_tile_icons_stay_in_their_slot()
 {
     for (int sel = 0; sel < 2; sel++)
-        for (int icon : {int(ICON_CART), int(ICON_DEBUG)}) {
+        for (int icon : {int(TILE_ICON_CART), int(TILE_ICON_DEBUG)}) {
             memset(g_fb, kUntouched, sizeof g_fb);
             draw_icon(g_canvas, icon, 100, 100, sel ? SVW_DKBLUE : SVW_WHITE, sel ? SVW_WHITE : SVW_BLACK);
             int painted = 0;

@@ -1,8 +1,8 @@
 // license:BSD-3-Clause
 // copyright-holders:reyco
 // The F3 menu's canvas: where its pixels land in the overlay buffer, clipping, the
-// shapes, text placement, and the RGB565 -> raw byte mapping (through the raw map; the
-// identity here, so a pixel reads as its RRGGBB).
+// shapes (round rects included), text placement, icon blits, and the RGB565 -> raw byte
+// mapping (through the raw map; the identity here, so a pixel reads as its RRGGBB).
 #include <unity.h>
 #include <cstdio>
 #include <cstring>
@@ -393,6 +393,204 @@ static void test_text_clipped()
     TEST_ASSERT_EQUAL(14, countSet());
 }
 
+// --- Phase 1 of the redesign: text without background, round rects, icons ---------------
+
+static void test_draw_text_keeps_the_background()
+{
+    MenuCanvas c = makeCanvas();
+    c.fillRect(0, 0, 20, 10, 0x0015);
+    c.setTextFont(1);                               // 'A': a 4x3 box outline
+    TEST_ASSERT_EQUAL(8, c.drawText("AA", 2, 2, 0xF800));
+    TEST_ASSERT_EQUAL_HEX8(0x30, at(2, 2));
+    TEST_ASSERT_EQUAL_HEX8(0x02, at(3, 3));         // the hole in the box: under it
+    TEST_ASSERT_EQUAL_HEX8(0x30, at(9, 4));
+    TEST_ASSERT_EQUAL_HEX8(0x02, at(10, 2));        // past the text
+    // faux bold: twice, one pixel apart, keeps both passes
+    c.drawText("A", 12, 2, 0xFFFF);
+    c.drawText("A", 13, 2, 0xFFFF);
+    for (int x = 12; x <= 16; x++) TEST_ASSERT_EQUAL_HEX8(0x3F, at(x, 2));
+    TEST_ASSERT_EQUAL_HEX8(0x3F, at(13, 3));
+    TEST_ASSERT_EQUAL_HEX8(0x02, at(14, 3));
+    // clipped at every edge
+    memset(g_fb, kUntouched, sizeof g_fb);
+    c.drawText("###", -6, -1, 0xFFFF);
+    TEST_ASSERT_EQUAL(12, countSet());
+    c.drawText("###", W - 2, H - 1, 0xFFFF);
+    TEST_ASSERT_EQUAL(14, countSet());
+    c.drawText("###", W, 0, 0xFFFF);
+    c.drawText("###", 0, H, 0xFFFF);
+    TEST_ASSERT_EQUAL(14, countSet());
+}
+
+// The row insets of STYLE_GUIDE 5.1, top rows then mirrored.
+static int refInset(int r, int row, int h)
+{
+    static const int ins[4][3] = {{0, 0, 0}, {2, 0, 0}, {4, 1, 0}, {6, 2, 1}};
+    if (row < r) return ins[r][row];
+    if (h - 1 - row < r) return ins[r][h - 1 - row];
+    return 0;
+}
+
+static void test_fill_round_rect_insets()
+{
+    // exact rows for each radius, 20 wide
+    const int want[4][8] = {{0, 0, 0, 0, 0, 0, 0, 0}, {2, 0, 0, 0, 0, 0, 0, 2}, {4, 1, 0, 0, 0, 0, 1, 4},
+                            {6, 2, 1, 0, 0, 1, 2, 6}};
+    for (int r = 0; r < 4; r++) {
+        memset(g_fb, kUntouched, sizeof g_fb);
+        MenuCanvas c = makeCanvas();
+        c.fillRoundRect(10, 10, 20, 8, r, 0xFFFF);
+        for (int y = 8; y < 20; y++)
+            for (int x = 8; x < 32; x++) {
+                const bool in = y >= 10 && y < 18 && x >= 10 + want[r][y - 10] && x < 30 - want[r][y - 10];
+                TEST_ASSERT_EQUAL_HEX8_MESSAGE(in ? 0x3F : kUntouched, at(x, y), "fillRoundRect");
+            }
+    }
+    // short boxes: a row in both corners takes the top's inset
+    memset(g_fb, kUntouched, sizeof g_fb);
+    MenuCanvas c = makeCanvas();
+    c.fillRoundRect(0, 50, 20, 3, 3, 0xFFFF);       // 6, 2, 1
+    TEST_ASSERT_EQUAL_HEX8(kUntouched, at(5, 50));
+    TEST_ASSERT_EQUAL_HEX8(0x3F, at(6, 50));
+    TEST_ASSERT_EQUAL_HEX8(0x3F, at(13, 50));
+    TEST_ASSERT_EQUAL_HEX8(kUntouched, at(14, 50));
+    TEST_ASSERT_EQUAL_HEX8(0x3F, at(2, 51));
+    TEST_ASSERT_EQUAL_HEX8(kUntouched, at(1, 51));
+    TEST_ASSERT_EQUAL_HEX8(0x3F, at(1, 52));
+    TEST_ASSERT_EQUAL_HEX8(kUntouched, at(0, 52));
+    TEST_ASSERT_EQUAL(8 + 16 + 18, countSet());
+    // r beyond 3 is 3, clipped like fillRect
+    memset(g_fb, kUntouched, sizeof g_fb);
+    c.fillRoundRect(-5, -2, 20, 8, 7, 0xFFFF);
+    for (int y = 0; y < 6; y++)
+        for (int x = 0; x < 20; x++) {
+            const int k = refInset(3, y + 2, 8);
+            const bool in = x >= -5 + k && x < 15 - k;
+            TEST_ASSERT_EQUAL_HEX8(in ? 0x3F : kUntouched, at(x, y));
+        }
+    c.fillRoundRect(W - 3, H - 2, 20, 8, 3, 0xFFFF);
+    c.fillRoundRect(0, 0, 0, 8, 3, 0xFFFF);
+    c.fillRoundRect(0, 0, 8, 0, 3, 0xFFFF);
+    TEST_ASSERT_EQUAL(1, int(at(W - 1, H - 1) == 0x3F));
+}
+
+// drawRoundRect, r 3, 20x8: the side spans join each inset step.
+static void test_draw_round_rect_rows()
+{
+    MenuCanvas c = makeCanvas();
+    c.drawRoundRect(10, 10, 20, 8, 3, 0xFFFF);
+    static const char* const want[8] = {
+        "......########......",
+        "..####........####..",
+        ".#................#.",
+        "#..................#",
+        "#..................#",
+        ".#................#.",
+        "..####........####..",
+        "......########......",
+    };
+    for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 20; x++)
+            TEST_ASSERT_EQUAL_HEX8_MESSAGE(want[y][x] == '#' ? 0x3F : kUntouched, at(10 + x, 10 + y), want[y]);
+    TEST_ASSERT_EQUAL(8 + 8 + 2 + 2 + 2 + 2 + 8 + 8, countSet());
+}
+
+// For every radius and size, the outline is exactly the edge of the filled shape: its
+// pixels that have a 4-neighbour outside it. So the steps join and nothing sticks out.
+static void test_draw_round_rect_is_the_fill_edge()
+{
+    static uint8_t fillMask[40][40];
+    for (int r = 0; r < 4; r++)
+        for (int w = 14; w <= 30; w += 3)
+            for (int h = 1; h <= 12; h++) {
+                memset(g_fb, kUntouched, sizeof g_fb);
+                MenuCanvas c = makeCanvas();
+                c.fillRoundRect(5, 5, w, h, r, 0xFFFF);
+                for (int y = 0; y < 40; y++)
+                    for (int x = 0; x < 40; x++) fillMask[y][x] = at(x, y) == 0x3F;
+                memset(g_fb, kUntouched, sizeof g_fb);
+                c.drawRoundRect(5, 5, w, h, r, 0xFFFF);
+                for (int y = 1; y < 39; y++)
+                    for (int x = 1; x < 39; x++) {
+                        const bool edge = fillMask[y][x] && (!fillMask[y - 1][x] || !fillMask[y + 1][x] ||
+                                                             !fillMask[y][x - 1] || !fillMask[y][x + 1]);
+                        if ((at(x, y) == 0x3F) != edge) {
+                            char msg[64];
+                            snprintf(msg, sizeof msg, "r%d %dx%d at %d,%d", r, w, h, x, y);
+                            TEST_FAIL_MESSAGE(msg);
+                        }
+                    }
+            }
+}
+
+// A 4x3 test icon: MRED, NAVY (the shadow), W and transparent.
+//   row 0: 1 1 0 2
+//   row 1: 3 0 0 3
+//   row 2: 2 2 2 2
+static const uint16_t kTestPal[4] = {0x0000, 0xF800, 0x000A, 0xFFFF};
+static const uint8_t kTestPx[6] = {0x11, 0x02, 0x30, 0x03, 0x22, 0x22};
+static const MenuIcon kTestIcon = {4, 3, 4, kTestPal, kTestPx};
+
+// What drawIcon should leave at (x, y) for the icon at (ox, oy), or kUntouched.
+static uint8_t refIcon(const MenuIcon& ic, int ox, int oy, int x, int y, uint16_t shadow)
+{
+    const int i = (x - ox) >> 1, j = y - oy;
+    if (x < ox || i >= ic.w || j < 0 || j >= ic.h) return kUntouched;
+    const int k = j * ic.w + i;
+    const int v = (ic.px[k >> 1] >> ((k & 1) ? 0 : 4)) & 15;
+    if (!v) return kUntouched;
+    const uint16_t c = ic.pal565[v] == 0x000A ? shadow : ic.pal565[v];
+    return rgb565to222(c);
+}
+
+static void test_draw_icon_runs_transparency_and_shadow()
+{
+    MenuCanvas c = makeCanvas();
+    c.drawIcon(&kTestIcon, 100, 50, 0x0540);        // shadow as MGREEN
+    static const uint8_t U = kUntouched;
+    const uint8_t want[3][8] = {{0x30, 0x30, 0x30, 0x30, U, U, 0x08, 0x08},
+                                {0x3F, 0x3F, U, U, U, U, 0x3F, 0x3F},
+                                {0x08, 0x08, 0x08, 0x08, 0x08, 0x08, 0x08, 0x08}};
+    for (int y = 0; y < 3; y++)
+        for (int x = 0; x < 8; x++) TEST_ASSERT_EQUAL_HEX8(want[y][x], at(100 + x, 50 + y));
+    TEST_ASSERT_EQUAL(6 + 4 + 8, countSet());
+    // shadow kept as NAVY when asked; dim steps each channel down (3 -> 1, 2 -> 1, 1 -> 0)
+    c.drawIcon(&kTestIcon, 200, 50, 0x000A);
+    TEST_ASSERT_EQUAL_HEX8(0x01, at(206, 50));
+    c.drawIcon(&kTestIcon, 300, 50, 0x000A, true);
+    TEST_ASSERT_EQUAL_HEX8(0x10, at(300, 50));      // MRED 3,0,0 -> 1,0,0
+    TEST_ASSERT_EQUAL_HEX8(0x15, at(300, 51));      // W -> D
+    TEST_ASSERT_EQUAL_HEX8(0x00, at(306, 50));      // NAVY 0,0,1 -> K
+    TEST_ASSERT_EQUAL_HEX8(kUntouched, at(304, 50));
+    c.drawIcon(nullptr, 0, 0, 0);
+    TEST_ASSERT_EQUAL(3 * 18, countSet());
+}
+
+// Clipped at every edge and corner, and wholly off screen.
+static void test_draw_icon_clipped()
+{
+    const int xs[] = {-9, -8, -7, -3, -1, 0, 1, W - 9, W - 8, W - 7, W - 3, W - 1, W};
+    const int ys[] = {-4, -3, -2, -1, 0, H - 3, H - 2, H - 1, H};
+    for (int ox : xs)
+        for (int oy : ys) {
+            memset(g_fb, kUntouched, sizeof g_fb);
+            MenuCanvas c = makeCanvas();
+            c.drawIcon(&kTestIcon, ox, oy, 0x0540);
+            int n = 0;
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++) {
+                    const uint8_t want = refIcon(kTestIcon, ox, oy, x, y, 0x0540);
+                    n += want != kUntouched;
+                    if (at(x, y) != want) {
+                        char msg[64];
+                        snprintf(msg, sizeof msg, "icon at %d,%d: pixel %d,%d", ox, oy, x, y);
+                        TEST_FAIL_MESSAGE(msg);
+                    }
+                }
+            TEST_ASSERT_EQUAL(n, countSet());
+        }
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -414,5 +612,11 @@ int main(int, char**)
     RUN_TEST(test_text_glyph_and_background);
     RUN_TEST(test_text_datum);
     RUN_TEST(test_text_clipped);
+    RUN_TEST(test_draw_text_keeps_the_background);
+    RUN_TEST(test_fill_round_rect_insets);
+    RUN_TEST(test_draw_round_rect_rows);
+    RUN_TEST(test_draw_round_rect_is_the_fill_edge);
+    RUN_TEST(test_draw_icon_runs_transparency_and_shadow);
+    RUN_TEST(test_draw_icon_clipped);
     return UNITY_END();
 }
