@@ -401,6 +401,7 @@ public:
         cartBoot_ = boot ? boot : "";
         cartBootOk_ = bootOk;
         markRow(MenuScreen::Cartridge, int(CartRow::Name));
+        markMain(kMainCartBadge);
     }
     // What CartSave and CartRestart save: a path on the card, "" to unload.
     const char* cartTarget() const { return cartTarget_; }
@@ -556,9 +557,11 @@ public:
     {
         if (strncmp(wifi_, text, sizeof wifi_ - 1) == 0 && state == wifiState_) return false;
         const WifiSummary was = wifiSummary();
+        const bool wasOn = wifiConnected();
         strncpy(wifi_, text, sizeof wifi_ - 1);
         wifi_[sizeof wifi_ - 1] = 0;
         wifiState_ = state;
+        if (wasOn != wifiConnected()) markMain(kMainWifi);
         markRow(MenuScreen::Network, int(NetworkRow::Wifi));
         // Its summary: the IP changes with the text, the rest with the state.
         if (was != wifiSummary() || state == WifiState::Connected) markRow(MenuScreen::Setup, int(SetupRow::Network));
@@ -780,9 +783,24 @@ public:
     }
     // The RAM size the machine has, or will have from the reset already asked for: the
     // Memory picker marks it "(current)", and picking it changes nothing.
-    void setRam2M(bool on) { settings_.ram2M = ram2MApplied_ = on; }
+    void setRam2M(bool on)
+    {
+        settings_.ram2M = ram2MApplied_ = on;
+        markMain(kMainHeader);
+    }
     // The same for the CPU picker: the model the machine has, or will have.
-    void setCpu6309(bool on) { settings_.cpu6309 = cpu6309Applied_ = on; }
+    void setCpu6309(bool on)
+    {
+        settings_.cpu6309 = cpu6309Applied_ = on;
+        markMain(kMainHeader);
+    }
+    // The SD card is mounted: the main menu's header shows its glyph.
+    void setSd(bool mounted)
+    {
+        if (sd_ == mounted) return;
+        sd_ = mounted;
+        markMain(kMainHeader);
+    }
     // For About, in bytes: internal heap free and PSRAM free.
     void setAboutStats(size_t heap, size_t psram)
     {
@@ -799,6 +817,7 @@ public:
         if (name) menuDisplayName(name, driveName_[d]);
         else driveName_[d][0] = 0;
         markRow(MenuScreen::Disks, d);
+        markMain(uint16_t(kMainDisksBadge | (kMainStrip0 << d)));
     }
     bool driveEmpty(int d) const { return driveName_[d][0] == 0; }
 
@@ -811,6 +830,9 @@ public:
     // The Debug screen, for menu.cpp's reads and the dump (MenuAct::DebugRead and the rest).
     DebugScreen& debug() { return debug_; }
     const DebugScreen& debug() const { return debug_; }
+
+    // The footprint of the last dialog painted (box and shadow), for the tests.
+    menudraw::UiRect lastDialog() const { return dlgDrawn_; }
 
     // Where the user is, for the tests and the log.
     MenuScreen screen() const { return screen_; }
@@ -847,6 +869,12 @@ public:
     template<class C>
     void render(C& c)
     {
+        // The screens not yet restyled paint only their 560x192 box: after the main menu,
+        // which paints the whole buffer, the rest goes black again first, as it was.
+        if (full_ && mainShown_ && screen_ != MenuScreen::Main) {
+            c.fillScreen(menudraw::MC_K);
+            mainShown_ = false;
+        }
         if (screen_ == MenuScreen::KeyMapper) {
             renderKeymap(c);
             return;
@@ -871,8 +899,10 @@ public:
             paintScreen(c);
             full_ = false;
             dirtyRows_ = 0;
+            mainDirty_ = 0;
             listDirty_ = false;
             popFull_ = popup_ != MenuPopup::None;
+            popDrawnH_ = 0;
             drawnCursor_ = cursorNow();
             drawnTop_ = listTop_;
             strcpy(drawnStatus_, statusText());
@@ -1281,6 +1311,15 @@ private:
     {
         if (screen_ == s) dirtyRows_ |= uint16_t(1u << r);
     }
+    // The main menu's parts that a value changes on its own (menuPoll, a mount): each is
+    // repainted alone. Elsewhere the main menu is painted whole on the way back.
+    static constexpr uint16_t kMainHeader = 1, kMainWifi = 2, kMainDisksBadge = 4, kMainCartBadge = 8,
+                              kMainStrip0 = 16;     // and the next three bits, a drive each
+    void markMain(uint16_t bits)
+    {
+        if (screen_ == MenuScreen::Main) mainDirty_ |= bits;
+    }
+    bool wifiConnected() const { return wifiState_ == WifiState::Connected; }
     // The rows that show the Network setting: its own, DriveWire's (On (Network Off)) and
     // Setup's summary.
     void markNetworkRows()
@@ -1566,11 +1605,15 @@ private:
         }
         const bool all = kmPopDrawn_ < 0;
         if (!all && kmPopDrawn_ == kmPopSel_) return;
-        const int ry = sv_render_popup(c, title, choose ? "" : kmMsg_, nullptr, 2, all);
-        for (int i = 0; i < 2; i++) {
-            if (!all && i != kmPopSel_ && i != kmPopDrawn_) continue;
-            sv_render_popup_row(c, ry + i * SVP_ROW_H, labels[i], values[i], i == kmPopSel_);
-        }
+        char lines[4][UI_DLG_MSG_COLS + 1];
+        const UiDialog d = popupDialog(title, choose ? "" : kmMsg_, nullptr, !choose, 2, lines);
+        if (all) showDialog(c, d);
+        for (int pass = 0; pass < 2; pass++)
+            for (int i = 0; i < 2; i++) {
+                if ((i == kmPopSel_) != (pass == 1)) continue;
+                if (!all && i != kmPopSel_ && i != kmPopDrawn_) continue;
+                ui_dialog_option(c, d, i, labels[i], values[i], i == kmPopSel_);
+            }
         kmPopDrawn_ = kmPopSel_;
     }
 
@@ -1595,7 +1638,10 @@ private:
                 char name[24], msg[SVP_MSG_COLS + 1];
                 bindingName(kmCapture_, name, sizeof name);
                 snprintf(msg, sizeof msg, "CoCo key  %s   (now: %s)", emu::remapLabel(kmCapture_), name);
-                sv_render_popup(c, "Press the new key", msg, "DEL clears the mapping, ESC cancels.", 0, true);
+                char lines[4][UI_DLG_MSG_COLS + 1];
+                UiDialog d = popupDialog("Press the new key", msg, nullptr, false, 0, lines);
+                d.hint = "DEL clears the mapping, ESC cancels.";
+                showDialog(c, d);
                 kmCapDrawn_ = true;
             }
         } else {
@@ -1632,9 +1678,8 @@ private:
     // --- the WiFi screen: sv_wifi.cpp -------------------------------------------------
 
     static constexpr uint8_t kMsgShort = 1, kMsgSpaces = 2;
-    // The entry field's text, at most: the row's from its label at x + 12 to 12 short of
-    // the window's right edge.
-    static constexpr int kFieldMaxW = menudraw::SVP_W - 24;
+    // The entry field's text, at most: the field less 6 px a side (40 glyphs of 8).
+    static constexpr int kFieldMaxW = menudraw::UI_FIELD_TEXT_W;
 
     void wipeText()
     {
@@ -1948,12 +1993,10 @@ private:
         using namespace menudraw;
         const bool all = wfPopDrawn_ < 0;
         if (!all && wfPopDrawn_ == wfPopSel_) return;
-        const int ry = sv_render_popup(c, "Forget credentials?", "Forget the saved WiFi network?", nullptr, 2, all);
-        static const char* const kLabel[2] = {"No", "Yes"};
-        for (int i = 0; i < 2; i++) {
-            if (!all && i != wfPopSel_ && i != wfPopDrawn_) continue;
-            sv_render_popup_row(c, ry + i * SVP_ROW_H, kLabel[i], nullptr, i == wfPopSel_);
-        }
+        char lines[4][UI_DLG_MSG_COLS + 1];
+        const UiDialog d = popupDialog("Forget credentials?", "Forget the saved WiFi network?", nullptr, true, 2, lines);
+        if (all) showDialog(c, d);
+        paintNoYes(c, d, wfPopSel_, all ? -1 : wfPopDrawn_);
         wfPopDrawn_ = wfPopSel_;
     }
 
@@ -2033,17 +2076,19 @@ private:
             snprintf(msg1, sizeof msg1, "Type the network name (SSID).");
             msg2 = wfMsg_ == kMsgSpaces ? "No spaces at the start or the end." : "ENTER continues, ESC goes back.";
         }
-        const int ry = sv_render_popup(c, pass ? "WiFi password" : "Network name", msg1, msg2, 1, all);
+        char lines[4][UI_DLG_MSG_COLS + 1];
+        const UiDialog d = popupDialog(pass ? "WiFi password" : "Network name", msg1, msg2, false, -1, lines);
+        if (all) showDialog(c, d);
         wfTextDrawn_ = true;
         wfFieldDirty_ = false;
-        paintEntryField(c, ry);
+        paintEntryField(c, d);
     }
 
-    // The entry field of the WiFi and DriveWire text popups, at row ry: wfText_ with its tail
-    // in view (the last 39 characters, fewer if wide glyphs would run past the row in font 2,
-    // as the row draws it) and a _ cursor. The copy is wiped: it may hold a password.
+    // The entry field of the WiFi and DriveWire text popups (dialog d): wfText_ with its tail
+    // in view (the last 39 characters, fewer if wide glyphs would run past the field in font
+    // 2, as it draws it) and a _ cursor. The copy is wiped: it may hold a password.
     template<class C>
-    void paintEntryField(C& c, int ry) const
+    void paintEntryField(C& c, const menudraw::UiDialog& d) const
     {
         using namespace menudraw;
         char field[sizeof wfText_ + 1];
@@ -2052,7 +2097,7 @@ private:
         c.setTextFont(2);
         const char* shown = field;
         while (shown[1] && c.textWidth(shown) > kFieldMaxW) shown++;
-        sv_render_popup_row(c, ry, shown, nullptr, true);
+        ui_dialog_field(c, d, shown);
         for (volatile char* p = field; p < field + sizeof field; p++) *p = 0;
     }
 
@@ -2323,13 +2368,24 @@ private:
         using namespace menudraw;
         const bool all = dwPopDrawn_ < 0;
         if (!all && dwPopDrawn_ == dwPopSel_) return;
-        const int ry = sv_render_popup(c, "Restart now", "Restart the board?", "The saved settings apply after it.", 2, all);
-        static const char* const kLabel[2] = {"No", "Yes"};
-        for (int i = 0; i < 2; i++) {
-            if (!all && i != dwPopSel_ && i != dwPopDrawn_) continue;
-            sv_render_popup_row(c, ry + i * SVP_ROW_H, kLabel[i], nullptr, i == dwPopSel_);
-        }
+        char lines[4][UI_DLG_MSG_COLS + 1];
+        const UiDialog d = popupDialog("Restart now", "Restart the board?", "The saved settings apply after it.", true, 2, lines);
+        if (all) showDialog(c, d);
+        paintNoYes(c, d, dwPopSel_, all ? -1 : dwPopDrawn_);
         dwPopDrawn_ = dwPopSel_;
+    }
+
+    // The No / Yes rows of a confirmation: both (drawn -1), or the two a move changed.
+    template<class C>
+    static void paintNoYes(C& c, const menudraw::UiDialog& d, int sel, int drawn)
+    {
+        static const char* const kLabel[2] = {"No", "Yes"};
+        for (int pass = 0; pass < 2; pass++)
+            for (int i = 0; i < 2; i++) {
+                if ((i == sel) != (pass == 1)) continue;
+                if (drawn >= 0 && i != sel && i != drawn) continue;
+                menudraw::ui_dialog_option(c, d, i, kLabel[i], nullptr, i == sel);
+            }
     }
 
     // The entry box, as the WiFi one (paintEntryField); only the field after a key.
@@ -2340,12 +2396,14 @@ private:
         const bool host = dwEdit_ == DwEdit::Host;
         const bool all = !dwTextDrawn_;
         if (!all && !dwFieldDirty_) return;
-        const int ry = sv_render_popup(c, host ? "DriveWire server" : "DriveWire port",
+        char lines[4][UI_DLG_MSG_COLS + 1];
+        const UiDialog d = popupDialog(host ? "DriveWire server" : "DriveWire port",
                                        host ? "IPv4 address or name; empty for none." : "The server's TCP port, 1 to 65535.",
-                                       "ENTER saves, ESC cancels.", 1, all);
+                                       "ENTER saves, ESC cancels.", false, -1, lines);
+        if (all) showDialog(c, d);
         dwTextDrawn_ = true;
         dwFieldDirty_ = false;
-        paintEntryField(c, ry);
+        paintEntryField(c, d);
     }
 
     // --- painting -----------------------------------------------------------------
@@ -2368,8 +2426,7 @@ private:
         using namespace menudraw;
         switch (screen_) {
         case MenuScreen::Main:
-            sv_render_wide_frame(c, "COCO SUPERVISOR", "Arrows   ENTER Select   ESC/F3 Exit");
-            for (int i = 0; i < kTiles; i++) paintTile(c, i, i == tile_);
+            paintMain(c);
             return;
         case MenuScreen::About: {
             char ver[48], date[11], stats[48];
@@ -2411,12 +2468,23 @@ private:
         using namespace menudraw;
         const int cursor = cursorNow();
         switch (screen_) {
-        case MenuScreen::Main:
+        case MenuScreen::Main: {
+            const uint16_t parts = mainDirty_;
             if (drawnCursor_ != cursor) {
                 paintTile(c, drawnCursor_, false);
                 paintTile(c, cursor, true);
+                ui_desc(c, kTileDesc[cursor]);
             }
+            if (parts & kMainHeader) paintMainHeader(c);
+            else if (parts & kMainWifi) ui_header_wifi(c, wifiConnected());
+            if (parts & kMainDisksBadge) paintBadge(c, int(MenuTile::Disks));
+            if (parts & kMainCartBadge) paintBadge(c, int(MenuTile::Cartridge));
+            if (parts & kMainWifi) paintBadge(c, int(MenuTile::Setup));
+            for (int d = 0; d < kMenuDrives; d++)
+                if (parts & (kMainStrip0 << d)) paintStripDrive(c, d);
+            mainDirty_ = 0;
             break;
+        }
         case MenuScreen::About:
             break;
         case MenuScreen::Browser:
@@ -2450,12 +2518,83 @@ private:
         }
     }
 
+    // The main menu (STYLE_GUIDE 7.1): the window and header, the 4x2 cards, the description
+    // of the selected one, the status bar with the drive strip, and the key bar.
+    static constexpr const char* kTileDesc[kTiles] = {
+        "Mount and eject .DSK and .VHD images",
+        "Load or unload a .CCC or .ROM program pak",
+        "Joystick, keyboard, perf overlay and network",
+        "Memory, CPU, monitor and artifact colours",
+        "Soft or hard reset of the CoCo",
+        "CPU and GIME state, memory view and RAM dump",
+        "Version, credits and free memory",
+        "Back to the CoCo",
+    };
+
+    template<class C>
+    void paintMain(C& c)
+    {
+        using namespace menudraw;
+        ui_window(c, true);
+        mainShown_ = true;
+        paintMainHeader(c);
+        for (int i = 0; i < kTiles; i++) paintTile(c, i, i == tile_);
+        ui_desc(c, kTileDesc[tile_]);
+        ui_status_bar(c);
+        for (int d = 0; d < kMenuDrives; d++) paintStripDrive(c, d);
+        static const UiKey kKeys[4] = {{"\x18\x19\x1b\x1a", "Move"}, {"ENTER", "Open"}, {"ESC", "Close"}, {"F3", "Resume"}};
+        ui_keybar(c, kKeys, 4, UI_KEYBAR_Y, theme().foot);
+    }
+
+    template<class C>
+    void paintMainHeader(C& c) const
+    {
+        const char* const chips[3] = {"CoCo 3", cpu6309Applied_ ? "6309" : "6809", ram2MApplied_ ? "2048K" : "512K"};
+        menudraw::ui_header(c, "MENU", chips, 3, sd_, wifiConnected());
+    }
+
+    // The badge a tile shows: the mounted drives on Disks, ON on Cartridge with a pak in, ON
+    // on Setup with the WiFi connected.
+    menudraw::UiBadge tileBadge(int i, char text[4]) const
+    {
+        text[0] = 0;
+        if (i == int(MenuTile::Disks)) {
+            int n = 0;
+            for (int d = 0; d < kMenuDrives; d++) n += driveName_[d][0] != 0;
+            if (n > 0) snprintf(text, 4, "%d", n);
+            return menudraw::UI_BADGE_COUNT;
+        }
+        if ((i == int(MenuTile::Cartridge) && cartRunning()[0]) || (i == int(MenuTile::Setup) && wifiConnected()))
+            strcpy(text, "ON");
+        return menudraw::UI_BADGE_ON;
+    }
+
     template<class C>
     void paintTile(C& c, int i, bool selected) const
     {
+        using namespace menudraw;
         static const char* const kLabel[kTiles] = {"Disks", "Cartridge", "Setup", "Machine",
                                                    "Reset", "Debug",     "About", "Resume"};
-        menudraw::draw_tile(c, i, kLabel[i], i, selected);  // the icons are in tile order
+        static const MenuIcon* const kIcon[kTiles] = {&ICON_DISKS, &ICON_CART,  &ICON_SETUP, &ICON_MACHINE,
+                                                      &ICON_RESET, &ICON_DEBUG, &ICON_ABOUT, &ICON_RESUME};
+        char badge[4];
+        const UiBadge kind = tileBadge(i, badge);
+        ui_tile(c, i, kLabel[i], kIcon[i], selected, kind, badge);
+    }
+
+    template<class C>
+    void paintBadge(C& c, int i) const
+    {
+        char badge[4];
+        const menudraw::UiBadge kind = tileBadge(i, badge);
+        menudraw::ui_tile_badge(c, i, i == tile_, kind, badge);
+    }
+
+    template<class C>
+    void paintStripDrive(C& c, int d) const
+    {
+        static const char* const kId[kMenuDrives] = {"D0", "D1", "HD0", "HD1"};
+        menudraw::ui_strip_drive(c, d, kId[d], driveName_[d]);
     }
 
     // One row of a list screen: its label, value and icon.
@@ -2723,15 +2862,54 @@ private:
             labels[1] = "6309  (Hitachi HD6309)";
             now = int(cpu6309Applied_);
         }
+        // Warning: Reset, Cart and the No / Yes steps; info: the Memory and CPU choices.
+        const bool warn = popup_ == MenuPopup::Reset || popup_ == MenuPopup::Cart || confirming_;
+        char lines[4][UI_DLG_MSG_COLS + 1];
+        const UiDialog d = popupDialog(title, msg, msg2, warn, count, lines);
         const bool all = popFull_;
-        const int ry = sv_render_popup(c, title, msg, msg2, count, all);
-        for (int i = 0; i < count; i++) {
-            if (!all && (drawnPopSel_ == popSel_ || (i != popSel_ && i != drawnPopSel_))) continue;
-            sv_render_popup_row(c, ry + i * SVP_ROW_H, labels[i], values[i] ? values[i] : i == now ? current : nullptr,
-                                i == popSel_);
+        if (all) {
+            // A smaller box than the one on show (none today: the box is never under 112, and
+            // only Cart, which never changes kind, is over): the screen underneath first, so no
+            // edge of the old one stays.
+            if (ui_dialog_box(d).h < popDrawnH_) paintScreen(c);
+            showDialog(c, d);
+            popDrawnH_ = ui_dialog_box(d).h;
         }
+        for (int pass = 0; pass < 2; pass++)       // the selected row last: rows share a gap row
+            for (int i = 0; i < count; i++) {
+                if ((i == popSel_) != (pass == 1)) continue;
+                if (!all && (drawnPopSel_ == popSel_ || (i != popSel_ && i != drawnPopSel_))) continue;
+                ui_dialog_option(c, d, i, labels[i], values[i] ? values[i] : i == now ? current : nullptr, i == popSel_);
+            }
         popFull_ = false;
         drawnPopSel_ = popSel_;
+    }
+
+    // ui_dialog, keeping a note of where it went (lastDialog, for the tests).
+    template<class C>
+    void showDialog(C& c, const menudraw::UiDialog& d)
+    {
+        menudraw::ui_dialog(c, d);
+        dlgDrawn_ = menudraw::ui_dialog_rect(d);
+    }
+
+    // A dialog for the model's popups (STYLE_GUIDE 5.6): title, the messages wrapped into
+    // lines (the caller's, which must outlive it), the warning or info glyph, and options
+    // option rows (0 for none, -1 for a text field: one row's room).
+    static menudraw::UiDialog popupDialog(const char* title, const char* msg, const char* msg2, bool warn, int options,
+                                          char (*lines)[menudraw::UI_DLG_MSG_COLS + 1])
+    {
+        using namespace menudraw;
+        UiDialog d;
+        d.title = title;
+        const char* const msgs[2] = {msg, msg2};
+        const int n = ui_wrap(msgs, 2, lines, 4);
+        for (int i = 0; i < n; i++) d.lines[i] = lines[i];
+        d.glyph = warn ? &ICON_WARNING : &ICON_ABOUT;
+        d.focus = -1;
+        d.options = options < 0 ? 1 : options;
+        if (options < 0) d.hint = "ENTER confirm  ESC cancel";
+        return d;
     }
 
     FolderList list_;
@@ -2809,7 +2987,11 @@ private:
 
     // What is on the screen, so a key repaints only what it changed (s_tile_drawn).
     bool full_ = true, popFull_ = false, listDirty_ = false;
-    uint16_t dirtyRows_ = 0;
+    uint16_t dirtyRows_ = 0, mainDirty_ = 0;
     int drawnCursor_ = 0, drawnTop_ = 0, drawnPopSel_ = 0;
+    int popDrawnH_ = 0;                    // the height of the popup box on show, 0 for none
+    menudraw::UiRect dlgDrawn_ = {0, 0, 0, 0};
+    bool sd_ = false;                      // the card is mounted (the header's SD glyph)
+    bool mainShown_ = false;               // the main menu was painted: the whole buffer is its
     char drawnStatus_[kMenuCols + 1] = {};
 };

@@ -800,6 +800,7 @@ void menuOpen()
     syncDrives(kSyncWaitMs);
     perfOverlaySuspend(true);
     s_model.setPerfOn(perfOverlayOn());
+    s_model.setSd(sdMount());           // the header's SD glyph (the result of the boot's mount)
     s_model.setRam2M(g_ramBlocks.load(std::memory_order_relaxed) == kMaxBlockCount);
     s_model.setCpu6309(g_cpuModel.load(std::memory_order_relaxed) == CpuModel::HD6309);
     s_model.setLanguage(uint8_t(inputLanguage()));

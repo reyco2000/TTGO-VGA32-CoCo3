@@ -48,17 +48,30 @@ struct Text {
 
 // Colours drawn with that are not one of the menu's colours (RRGGBB): those menu_draw.h
 // uses (its SVW_* constants), the canvas's default text colours, KB_BREAK (pure red),
-// KB_CAP_FIX (cream) and the CoCo badge's pure blue. A new colour is a change of look.
+// KB_CAP_FIX (cream) and the CoCo badge's pure blue; and the Midnight base colours (MC_*,
+// STYLE_GUIDE 3.1) of the main menu and the dialogs. A new colour is a change of look.
 static constexpr uint8_t kMenuColours[] = {0x00, 0x0C, 0x04, 0x02, 0x3F, 0x2A, 0x15, 0x35,
                                            0x38, 0x08, 0x09, 0x26, 0x30, 0x3E, 0x03};
+static constexpr uint16_t kMidnightColours[] = {
+    MC_K,     MC_D,      MC_G,   MC_W,    MC_NAVY,  MC_BLUE,   MC_INK,    MC_BBLUE,  MC_SKY,     MC_CYAN,
+    MC_DTEAL, MC_TEAL,   MC_SLATE, MC_LSLATE, MC_RED, MC_MRED, MC_DRED, MC_DBROWN, MC_BROWN, MC_ORANGE,
+    MC_GOLD,  MC_YELLOW, MC_CREAM, MC_DGREEN, MC_MGREEN, MC_GREEN, MC_LIME, MC_PURPLE};
+static bool isMidnight(uint8_t rrggbb)
+{
+    for (uint16_t k : kMidnightColours)
+        if (rgb565to222(k) == rrggbb) return true;
+    return false;
+}
 static int g_offPalette;
 static uint16_t onPalette(uint16_t c)
 {
-    bool known = false;
+    bool known = isMidnight(rgb565to222(c));
     for (uint8_t k : kMenuColours) known = known || k == rgb565to222(c);
     if (!known) g_offPalette++;
     return c;
 }
+// The bg noted for text drawn without its cell (drawText): no colour a test compares with.
+static constexpr uint16_t kNoBg = 0x0001;
 
 // MenuCanvas, keeping a note of every string drawn and checking every colour.
 struct RecCanvas {
@@ -82,6 +95,25 @@ struct RecCanvas {
     {
         if (s[0]) texts.push_back({s, int(x), int(y), c.textcolor, c.textbgcolor});
         c.drawString(s, x, y);
+    }
+    // The Midnight helpers' (menu_canvas.h, Task 60).
+    int32_t drawText(const char* s, int32_t x, int32_t y, uint16_t fg)
+    {
+        if (s && s[0]) texts.push_back({s, int(x), int(y), fg, kNoBg});
+        return c.drawText(s, x, y, onPalette(fg));
+    }
+    void fillRoundRect(int32_t x, int32_t y, int32_t w, int32_t h, int r, uint16_t col)
+    {
+        c.fillRoundRect(x, y, w, h, r, onPalette(col));
+    }
+    void drawRoundRect(int32_t x, int32_t y, int32_t w, int32_t h, int r, uint16_t col)
+    {
+        c.drawRoundRect(x, y, w, h, r, onPalette(col));
+    }
+    void drawIcon(const MenuIcon* icon, int32_t x, int32_t y, uint16_t shadow565, bool dim = false)
+    {
+        for (int i = 1; i < icon->ncolors; i++) onPalette(icon->pal565[i]);
+        c.drawIcon(icon, x, y, onPalette(shadow565), dim);
     }
 };
 static RecCanvas g_canvas;
@@ -125,12 +157,23 @@ static bool drawnAt(const char* text, int y)
     return false;
 }
 static bool shown(const char* text) { return find(text) != nullptr; }
-// Drawn on the accent bar: the cursor's row or tile.
+// Shown, perhaps wrapped over a dialog's message lines: in all the text drawn, joined by
+// spaces in the order it was drawn.
+static bool said(const char* text)
+{
+    std::string all;
+    for (const Text& t : g_canvas.texts) all += t.s + " ";
+    return all.find(text) != std::string::npos;
+}
+// Drawn on the accent bar: the cursor's row (SVW_DKBLUE), or a Midnight selected tile or
+// option row (sel).
 static bool highlighted(const char* text)
 {
-    const Text* t = find(text);
+    const Text* t = nullptr;
+    for (auto it = g_canvas.texts.rbegin(); it != g_canvas.texts.rend() && !t; ++it)
+        if (it->s.find(text) != std::string::npos && it->bg != kNoBg) t = &*it;
     TEST_ASSERT_NOT_NULL_MESSAGE(t, text);
-    return t->bg == SVW_DKBLUE;
+    return t->bg == SVW_DKBLUE || t->bg == theme().sel;
 }
 
 // --- the volume -----------------------------------------------------------------
@@ -773,19 +816,25 @@ void test_main_menu_shows_eight_tiles_on_disks()
     TEST_ASSERT_EQUAL_INT(4, TILE_COLS);
     TEST_ASSERT_EQUAL_INT(8, int(MenuTile::Count));
     render(m);
-    TEST_ASSERT_TRUE(shown("COCO SUPERVISOR"));
-    TEST_ASSERT_TRUE(shown("Arrows   ENTER Select   ESC/F3 Exit"));
+    TEST_ASSERT_TRUE(shown("MENU"));
+    for (const char* k : {"\x18\x19\x1b\x1a", "Move", "ENTER", "Open", "ESC", "Close", "F3"}) TEST_ASSERT_TRUE_MESSAGE(shown(k), k);
     const char* const labels[] = {"Disks", "Cartridge", "Setup", "Machine", "Reset", "Debug", "About", "Resume"};
-    // The grid sits centred in the box, as the source's.
-    TEST_ASSERT_EQUAL_INT(SVW_BOX_X + SVW_BOX_W - (tileX(3) + TILE_W), tileX(0) - SVW_BOX_X);
-    TEST_ASSERT_EQUAL_INT(12, tileX(0) - SVW_BOX_X);
+    // STYLE_GUIDE 7.1: 136x66 cards from (36,30), gaps 8 and 6.
+    TEST_ASSERT_EQUAL_INT(36, tileX(0));
+    TEST_ASSERT_EQUAL_INT(30, tileY(0));
+    TEST_ASSERT_EQUAL_INT(36 + 3 * 144, tileX(3));
+    TEST_ASSERT_EQUAL_INT(102, tileY(4));
     for (int i = 0; i < 8; i++) {
-        const Text* t = find(labels[i]);
+        const Text* t = nullptr;
+        for (const Text& x : g_canvas.texts)
+            if (x.s == labels[i] && x.bg != kNoBg) t = &x;
         TEST_ASSERT_NOT_NULL_MESSAGE(t, labels[i]);
-        TEST_ASSERT_EQUAL_INT(tileX(i) + TILE_W / 2, t->x);     // centred: TC_DATUM
-        TEST_ASSERT_EQUAL_INT(tileY(i) + 39, t->y);
-        TEST_ASSERT_EQUAL_INT(i == 0, highlighted(labels[i]));
+        TEST_ASSERT_EQUAL_INT(tileX(i) + UI_TILE_W / 2, t->x);     // centred: TC_DATUM
+        TEST_ASSERT_EQUAL_INT(tileY(i) + 44, t->y);
+        TEST_ASSERT_EQUAL_INT(i == 0, t->bg == theme().sel);
     }
+    // The description of the selected tile.
+    TEST_ASSERT_TRUE(shown("\x10 Mount and eject .DSK and .VHD images"));
 }
 // sv_menu_on_key: no wrap at any edge.
 void test_grid_moves_stop_at_the_edges()
@@ -1007,7 +1056,7 @@ void test_memory_picker_marks_the_current_size()
     TEST_ASSERT_TRUE(highlighted("512K"));
     const Text* cur = find("(current)");
     TEST_ASSERT_NOT_NULL(cur);
-    TEST_ASSERT_EQUAL_INT(find("512K")->y, cur->y);
+    TEST_ASSERT_EQUAL_INT(find("512K")->y + 3, cur->y);      // same row: the 8x8 value 3 lower
     // The machine's own size: nothing happens, the popup goes.
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
     TEST_ASSERT_TRUE(m.popup() == MenuPopup::None);
@@ -1024,7 +1073,7 @@ void test_memory_picker_confirms_with_no_first()
     TEST_ASSERT_TRUE(m.confirming());
     TEST_ASSERT_EQUAL_INT(0, m.popupCursor());
     render(m);
-    TEST_ASSERT_TRUE(shown("Set CoCo 3 memory to 2048K and reset?"));
+    TEST_ASSERT_TRUE(said("Set CoCo 3 memory to 2048K and reset?"));
     TEST_ASSERT_TRUE(highlighted("No"));
     TEST_ASSERT_FALSE(highlighted("Yes"));
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);     // No
@@ -1059,7 +1108,7 @@ void test_cpu_picker_yes_gives_the_cpu_act()
     render(m);
     TEST_ASSERT_TRUE(shown("Choose CPU"));
     TEST_ASSERT_TRUE(highlighted("6809  (Motorola MC6809)"));
-    TEST_ASSERT_EQUAL_INT(find("6809  (Motorola")->y, find("(current)")->y);
+    TEST_ASSERT_EQUAL_INT(find("6809  (Motorola")->y + 3, find("(current)")->y);
     m.key(MenuKey::Down, true);
     m.key(MenuKey::Enter, true);
     TEST_ASSERT_TRUE(m.confirming());
@@ -1757,6 +1806,42 @@ static void assertOnlyInsideTheBox(const char* what)
             }
         }
 }
+// The Midnight window (STYLE_GUIDE 2) inside, without its rim.
+static bool inWindow(int x, int y) { return x > UI_WX && x < UI_WX + UI_WW - 1 && y > UI_WY && y < UI_WY + UI_WH - 1; }
+// The main menu: every pixel painted; black outside the window and its shadow; only the
+// Midnight base colours anywhere.
+static void assertMainFrame(const char* what)
+{
+    char msg[96];
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const uint8_t c = px(x, y);
+            const bool outside = x < UI_WX || x >= UI_WX + UI_WW + 2 || y < UI_WY || y >= UI_WY + UI_WH + 2;
+            if (c == kUntouched || !isMidnight(c) || (outside && c != raw(MC_K))) {
+                snprintf(msg, sizeof msg, "%s: pixel (%d, %d) is %02X", what, x, y, c);
+                TEST_FAIL_MESSAGE(msg);
+            }
+        }
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().line), px(UI_WX + 10, UI_WY));             // the rim
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().win), px(UI_WX + 10, UI_WY + UI_WH - 40));    // the fill
+}
+// The last dialog painted: inside the window, and its box (less the r3 corners) in the
+// Midnight base colours only.
+static void assertDialogClean(const MenuModel& m, const char* what)
+{
+    const UiRect r = m.lastDialog();
+    char msg[96];
+    snprintf(msg, sizeof msg, "%s: dialog (%d, %d, %d, %d)", what, r.x, r.y, r.w, r.h);
+    TEST_ASSERT_TRUE_MESSAGE(r.w > 0 && inWindow(r.x, r.y) && inWindow(r.x + r.w - 1, r.y + r.h - 1), msg);
+    const UiRect b = {r.x, r.y, r.w - 3, r.h - 3};
+    for (int y = b.y; y < b.y + b.h; y++)
+        for (int x = b.x; x < b.x + b.w; x++) {
+            const bool corner = (y < b.y + 3 || y >= b.y + b.h - 3) && (x < b.x + 6 || x >= b.x + b.w - 6);
+            if (corner || isMidnight(px(x, y))) continue;
+            snprintf(msg, sizeof msg, "%s: dialog pixel (%d, %d) is %02X", what, x, y, px(x, y));
+            TEST_FAIL_MESSAGE(msg);
+        }
+}
 void test_every_screen_and_popup_paints_inside_the_box()
 {
     g_offPalette = 0;
@@ -1792,6 +1877,11 @@ void test_every_screen_and_popup_paints_inside_the_box()
         render(m);
         m.key(MenuKey::Down, true);
         renderChanges(m);
+        if (s >= 6) assertDialogClean(m, std::to_string(s).c_str());
+        if (s == 0 || s == 6) {         // the main menu (Midnight), under the Reset popup on 6
+            assertMainFrame(std::to_string(s).c_str());
+            continue;
+        }
         assertOnlyInsideTheBox(std::to_string(s).c_str());
         // The box itself is painted whole: its corners are its border.
         TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + 1, SVW_BOX_Y));
@@ -1826,11 +1916,13 @@ void test_a_tile_move_repaints_only_the_two_tiles()
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::Right, true);
     renderChanges(m);
-    assertChangesOnlyIn({{tileX(0), tileY(0), TILE_W, TILE_H}, {tileX(1), tileY(1), TILE_W, TILE_H}}, "right");
+    auto r4 = [](UiRect r) { return std::array<int, 4>{r.x, r.y, r.w, r.h}; };
+    assertChangesOnlyIn({r4(ui_tile_rect(0)), r4(ui_tile_rect(1)), r4(ui_desc_rect())}, "right");
+    TEST_ASSERT_TRUE(shown("\x10 Load or unload a .CCC or .ROM program pak"));
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::Down, true);
     renderChanges(m);
-    assertChangesOnlyIn({{tileX(1), tileY(1), TILE_W, TILE_H}, {tileX(5), tileY(5), TILE_W, TILE_H}}, "down");
+    assertChangesOnlyIn({r4(ui_tile_rect(1)), r4(ui_tile_rect(5)), r4(ui_desc_rect())}, "down");
     // And it looks as a full repaint would.
     memcpy(g_before, g_fb, sizeof g_fb);
     render(m);
@@ -1840,6 +1932,144 @@ void test_a_tile_move_repaints_only_the_two_tiles()
     renderChanges(m);
     TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
 }
+// The main menu (STYLE_GUIDE 7.1): black outside the window, Midnight colours only, the
+// header's chips from the machine, the badges and the drive strip from the model.
+void test_main_menu_frame_badges_and_strip()
+{
+    memset(g_fb, kUntouched, sizeof g_fb);
+    MenuModel m;
+    m.setSd(true);
+    render(m);
+    assertMainFrame("plain");
+    TEST_ASSERT_TRUE(shown("CoCo 3") && shown("6809") && shown("512K"));
+    for (const char* id : {"D0", "D1", "HD0", "HD1"}) TEST_ASSERT_TRUE_MESSAGE(shown(id), id);
+    int empty = 0;
+    for (const Text& t : g_canvas.texts) empty += t.s == "- empty -";
+    TEST_ASSERT_EQUAL_INT(4, empty);
+    TEST_ASSERT_FALSE(shown("ON"));
+    // No count badge with nothing mounted: the badge slot is the (selected) card's face.
+    const UiRect slot = ui_tile_badge_rect(int(MenuTile::Disks));
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().sel), px(slot.x + slot.w - 2, slot.y + 5));
+
+    m.setCpu6309(true);
+    m.setRam2M(true);
+    m.setDrive(0, "SQTLC-1.DSK");
+    m.setDrive(3, std::string(40, 'V').c_str());
+    m.setCart("/coco/carts/pak.ccc", "/coco/carts/pak.ccc", true);
+    m.setWifi("10.0.0.2", WifiState::Connected);
+    render(m);
+    assertMainFrame("full");
+    TEST_ASSERT_TRUE(shown("6309") && shown("2048K"));
+    TEST_ASSERT_TRUE(shown("SQTLC-1.DSK"));
+    bool two = false;
+    for (const Text& t : g_canvas.texts) two = two || t.s == "2";
+    TEST_ASSERT_TRUE(two);                              // Disks: two drives mounted
+    int on = 0;
+    for (const Text& t : g_canvas.texts) on += t.s == "ON";
+    TEST_ASSERT_EQUAL_INT(2, on);                       // Cartridge and Setup
+    // A long name is cut to its strip column with a ~.
+    const Text* hd1 = find("VVVV");
+    TEST_ASSERT_NOT_NULL(hd1);
+    TEST_ASSERT_EQUAL_CHAR('~', hd1->s.back());
+    const UiRect col = ui_strip_rect(3);
+    TEST_ASSERT_TRUE(hd1->x + int(hd1->s.size()) * 8 <= col.x + col.w);
+    // The LEDs: mounted DGREEN, empty D.
+    TEST_ASSERT_EQUAL_HEX8(raw(MC_LED_MOUNTED), px(ui_strip_rect(0).x + 3, UI_STRIP_Y + 3));
+    TEST_ASSERT_EQUAL_HEX8(raw(MC_LED_EMPTY), px(ui_strip_rect(1).x + 3, UI_STRIP_Y + 3));
+}
+
+// A mount, a pak or the WiFi changing while the main menu shows repaints only its parts.
+void test_main_menu_repaints_a_badge_or_a_drive_alone()
+{
+    MenuModel m;
+    render(m);
+    auto r4 = [](UiRect r) { return std::array<int, 4>{r.x, r.y, r.w, r.h}; };
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setDrive(1, "GAME.DSK");
+    renderChanges(m);
+    assertChangesOnlyIn({r4(ui_strip_rect(1)), r4(ui_tile_badge_rect(int(MenuTile::Disks)))}, "mount");
+    TEST_ASSERT_TRUE(shown("GAME.DSK") && shown("1"));
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setCart("/coco/carts/pak.ccc", "/coco/carts/pak.ccc", true);
+    renderChanges(m);
+    assertChangesOnlyIn({r4(ui_tile_badge_rect(int(MenuTile::Cartridge)))}, "pak");
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setDrive(1, nullptr);
+    renderChanges(m);
+    assertChangesOnlyIn({r4(ui_strip_rect(1)), r4(ui_tile_badge_rect(int(MenuTile::Disks)))}, "eject");
+    TEST_ASSERT_TRUE(shown("- empty -"));
+    // And it looks as a full repaint would.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    render(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+}
+
+// The largest dialog (four message lines, three options) fits the window; a title too long
+// for the box, or for the header before its chips, is cut.
+void test_dialogs_fit_and_titles_are_cut()
+{
+    UiDialog d;
+    d.lines[0] = d.lines[1] = d.lines[2] = d.lines[3] = "x";
+    d.glyph = &ICON_WARNING;
+    d.options = 3;
+    const UiRect r = ui_dialog_rect(d);
+    TEST_ASSERT_TRUE(inWindow(r.x, r.y) && inWindow(r.x + r.w - 1, r.y + r.h - 1));
+    const UiRect last = ui_dialog_option_rect(d, 2);
+    TEST_ASSERT_TRUE(last.y + last.h <= ui_dialog_box(d).y + ui_dialog_box(d).h - 10);   // over the hint
+
+    memset(g_fb, kUntouched, sizeof g_fb);
+    g_canvas.texts.clear();
+    const std::string longTitle(60, 'T');
+    d.title = longTitle.c_str();
+    ui_dialog(g_canvas, d);
+    const Text* t = find("TTTT");
+    TEST_ASSERT_NOT_NULL(t);
+    TEST_ASSERT_EQUAL_size_t(size_t(UI_DLG_TITLE_COLS), t->s.size());
+    const UiRect b = ui_dialog_box(d);
+    TEST_ASSERT_TRUE(t->x + int(t->s.size()) * 8 + 1 <= b.x + b.w - 8);
+
+    g_canvas.texts.clear();
+    const char* const chips[3] = {"CoCo 3", "6309", "2048K"};
+    ui_header(g_canvas, longTitle.c_str(), chips, 3, true, true);
+    t = find("TTTT");
+    TEST_ASSERT_NOT_NULL(t);
+    TEST_ASSERT_EQUAL_size_t(size_t(ui_header_title_cols(chips, 3)), t->s.size());
+    TEST_ASSERT_TRUE(t->x + int(t->s.size()) * 8 + 1 <= ui_header_chips_x(chips, 3) - 4);
+    // The message lines: broken at spaces, 31 columns at most, a long word cut.
+    char lines[4][UI_DLG_MSG_COLS + 1];
+    const std::string word(40, 'w');
+    const char* const msgs[2] = {"Changing the CPU hard-resets the CoCo.", word.c_str()};
+    TEST_ASSERT_EQUAL_INT(4, ui_wrap(msgs, 2, lines, 4));
+    TEST_ASSERT_EQUAL_STRING("Changing the CPU hard-resets", lines[0]);
+    TEST_ASSERT_EQUAL_STRING("the CoCo.", lines[1]);
+    TEST_ASSERT_EQUAL_STRING(std::string(31, 'w').c_str(), lines[2]);
+    TEST_ASSERT_EQUAL_STRING("wwwwwwwww", lines[3]);
+}
+
+// The screens not yet restyled paint their old box only: from the main menu, which paints
+// the whole buffer, the rest goes black, as it was before.
+void test_an_old_screen_after_the_main_menu_has_black_around_its_box()
+{
+    memset(g_fb, kUntouched, sizeof g_fb);
+    MenuModel m;
+    render(m);
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Right, true);
+    m.key(MenuKey::Right, true);
+    m.key(MenuKey::Enter, true);                // About
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::About);
+    renderChanges(m);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const bool inside = x >= SVW_BOX_X && x < SVW_BOX_X + SVW_BOX_W && y >= SVW_BOX_Y && y < SVW_BOX_Y + SVW_BOX_H;
+            if (!inside) TEST_ASSERT_EQUAL_HEX8(raw(MC_K), px(x, y));
+        }
+    // Back on the main menu: painted whole again.
+    m.key(MenuKey::Esc, true);
+    renderChanges(m);
+    assertMainFrame("back");
+}
+
 void test_a_row_move_repaints_only_the_two_rows()
 {
     MenuModel m;
@@ -1953,17 +2183,23 @@ void test_a_popup_paints_over_and_closing_repaints_underneath()
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::Enter, true);
     renderChanges(m);
-    const int h = SVP_TITLE_H + 8 + 10 + 4 + 2 * SVP_ROW_H + 6;
-    const int px0 = (W - SVP_W) / 2, py0 = (H - h) / 2;
-    assertChangesOnlyIn({{px0, py0, SVP_W, h}}, "open");
+    // The Memory choice: two message lines (wrapped), two options.
+    UiDialog d;
+    d.lines[0] = d.lines[1] = "x";
+    d.glyph = &ICON_ABOUT;
+    d.options = 2;
+    const UiRect box = ui_dialog_rect(d);
+    assertChangesOnlyIn({{box.x, box.y, box.w, box.h}}, "open");
     TEST_ASSERT_TRUE(shown("CoCo 3 Memory"));
     TEST_ASSERT_FALSE(shown("Machine"));            // the list underneath is left alone
     // A move in it: the two option rows.
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::Down, true);
     renderChanges(m);
-    const int ry = py0 + SVP_TITLE_H + 8 + 10 + 4;
-    assertChangesOnlyIn({{px0 + 4, ry, SVP_W - 8, 2 * SVP_ROW_H}}, "move");
+    const UiRect r0 = ui_dialog_option_rect(d, 0), r1 = ui_dialog_option_rect(d, 1);
+    assertChangesOnlyIn({{r0.x, r0.y, r0.w, r0.h}, {r1.x, r1.y, r1.w, r1.h}}, "move");
+    TEST_ASSERT_TRUE(highlighted("2048K (2 MB)"));
+    TEST_ASSERT_FALSE(highlighted("512K"));
     m.key(MenuKey::Esc, true);
     renderChanges(m);
     TEST_ASSERT_TRUE(shown("Machine"));
@@ -2443,6 +2679,7 @@ void test_every_key_mapper_screen_paints_inside_the_box()
         renderChanges(m);
         assertOnlyInsideTheBox(std::to_string(s).c_str());
         TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + 1, SVW_BOX_Y));
+        if (s >= 1 && s <= 4) assertDialogClean(m, ("km " + std::to_string(s)).c_str());
     }
     TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
 }
@@ -2714,8 +2951,9 @@ void test_wifi_row_shows_the_state_and_repaints_alone()
     TEST_ASSERT_FALSE(m.setWifi("Connecting", WifiState::Connecting));
     renderChanges(m);
     TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
-    // Off the Network and Setup screens the text is kept for the next time it shows, and
-    // nothing paints.
+    // Off the Network and Setup screens the text is kept for the next time it shows. On the
+    // main menu connecting repaints the header's WiFi glyph and Setup's ON badge alone; a new
+    // IP while connected paints nothing.
     m.key(MenuKey::Esc, true);
     m.key(MenuKey::Esc, true);
     TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
@@ -2723,7 +2961,14 @@ void test_wifi_row_shows_the_state_and_repaints_alone()
     memcpy(g_before, g_fb, sizeof g_fb);
     TEST_ASSERT_TRUE(m.setWifi("192.168.1.50", WifiState::Connected));
     renderChanges(m);
+    const UiRect badge = ui_tile_badge_rect(int(MenuTile::Setup));
+    assertChangesOnlyIn({{UI_WX + UI_WW - 42, UI_WY + 5, 32, 12}, {badge.x, badge.y, badge.w, badge.h}}, "connected");
+    TEST_ASSERT_TRUE(shown("ON"));
+    memcpy(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_TRUE(m.setWifi("192.168.1.51", WifiState::Connected));
+    renderChanges(m);
     TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_TRUE(m.setWifi("192.168.1.50", WifiState::Connected));
     openNetworkRow(m, NetworkRow::Wifi);
     render(m);
     TEST_ASSERT_TRUE(drawnAt("192.168.1.50", m.rowY(int(NetworkRow::Wifi)) + 1));
@@ -3365,7 +3610,7 @@ void test_wifi_secured_network_asks_for_the_password()
     TEST_ASSERT_EQUAL_STRING("secre", m.wifiText());
     TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::None);    // 5: too short
     render(m);
-    TEST_ASSERT_TRUE(shown("A password needs at least 8 characters."));
+    TEST_ASSERT_TRUE(said("A password needs at least 8 characters."));
     type(m, "t pw");
     TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::WifiConnectNew);
     TEST_ASSERT_TRUE(m.wifiView() == WifiView::Main);
@@ -3417,7 +3662,7 @@ void test_wifi_other_network_asks_the_name_first()
     TEST_ASSERT_EQUAL_STRING("My Net", m.wifiPickSsid());
     TEST_ASSERT_EQUAL_STRING("", m.wifiText());
     render(m);
-    TEST_ASSERT_TRUE(shown("ENTER connects (empty = open network)."));
+    TEST_ASSERT_TRUE(said("ENTER connects (empty = open network)."));
     // Esc: back to the name, as typed; again: the list.
     type(m, "pw");
     m.textKey(TextKey::Esc, 27, true);
@@ -3466,7 +3711,7 @@ void test_wifi_text_entry_limits_repeats_and_blanks()
     m.textKey(TextKey::Enter, 13, true);
     TEST_ASSERT_TRUE(m.wifiView() == WifiView::Ssid);
     render(m);
-    TEST_ASSERT_TRUE(shown("No spaces at the start or the end."));
+    TEST_ASSERT_TRUE(said("No spaces at the start or the end."));
     m.textKey(TextKey::Backspace, 8, true);
     m.textKey(TextKey::Enter, 13, true);
     TEST_ASSERT_TRUE(m.wifiView() == WifiView::Password);
@@ -3476,7 +3721,7 @@ void test_wifi_text_entry_limits_repeats_and_blanks()
     m.textKey(TextKey::Char, ' ', true);
     TEST_ASSERT_TRUE(m.textKey(TextKey::Enter, 13, true) == MenuAct::None);
     render(m);
-    TEST_ASSERT_TRUE(shown("No spaces at the start or the end."));
+    TEST_ASSERT_TRUE(said("No spaces at the start or the end."));
     // F3 closes from the entry, and the half-typed password goes with it.
     TEST_ASSERT_TRUE(m.key(MenuKey::F3, true) == MenuAct::Close);
     TEST_ASSERT_EQUAL_STRING("", m.wifiText());
@@ -3505,9 +3750,13 @@ void test_wifi_entry_shows_the_last_39_characters_and_a_cursor()
     pw += 'z';
     const std::string field = pw.substr(pw.size() - 39) + "_";
     TEST_ASSERT_TRUE(shown(field.c_str()));
-    TEST_ASSERT_EQUAL_size_t(1, g_canvas.texts.size());
-    const int ry = sv_render_popup(g_canvas, "", "a", "b", 1, false);
-    assertChangesOnlyIn({{(W - SVP_W) / 2 + 4, ry, SVP_W - 8, SVP_ROW_H}}, "field");
+    // The field's text and its cursor drawn again in accent, nothing else.
+    TEST_ASSERT_EQUAL_size_t(2, g_canvas.texts.size());
+    TEST_ASSERT_EQUAL_STRING("_", g_canvas.texts[1].s.c_str());
+    TEST_ASSERT_EQUAL_HEX16(theme().accent, g_canvas.texts[1].fg);
+    const Text& f = g_canvas.texts[0];
+    TEST_ASSERT_EQUAL_INT(f.x + 39 * 8, g_canvas.texts[1].x);
+    assertChangesOnlyIn({{f.x - 6, f.y - 1, UI_DLG_W - 8, 16}}, "field");
     // Nothing new: nothing painted.
     renderChanges(m);
     TEST_ASSERT_TRUE(g_canvas.texts.empty());
@@ -4407,6 +4656,7 @@ void test_every_wifi_view_paints_inside_the_box()
         renderChanges(m);
         assertOnlyInsideTheBox(("wifi " + std::to_string(s)).c_str());
         TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + 1, SVW_BOX_Y));
+        if (s == 1 || s == 4 || s == 5) assertDialogClean(m, ("wifi " + std::to_string(s)).c_str());
     }
     TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
 }
@@ -4821,11 +5071,11 @@ void test_wifi_entry_field_stays_in_the_popup_with_wide_glyphs()
     m.render(wide);
     const Text* field = nullptr;
     for (const Text& t : wide.texts)
-        if (!t.s.empty() && t.s.back() == '_') field = &t;
+        if (t.s.size() > 1 && t.s.back() == '_') field = &t;
     TEST_ASSERT_NOT_NULL(field);
-    TEST_ASSERT_TRUE(int(field->s.size()) * 12 <= SVP_W - 24);
-    TEST_ASSERT_TRUE(field->x + int(field->s.size()) * 12 <= (W + SVP_W) / 2 - 12);
-    TEST_ASSERT_EQUAL_size_t(size_t((SVP_W - 24) / 12), field->s.size());   // as many as fit
+    TEST_ASSERT_TRUE(int(field->s.size()) * 12 <= UI_FIELD_TEXT_W);
+    TEST_ASSERT_TRUE(field->x + int(field->s.size()) * 12 <= (W + UI_DLG_W) / 2 - 10);
+    TEST_ASSERT_EQUAL_size_t(size_t(UI_FIELD_TEXT_W / 12), field->s.size());   // as many as fit
     // With the board's 8-pixel font all 39 and the cursor fit.
     render(m);
     TEST_ASSERT_TRUE(shown((std::string(39, 'W') + "_").c_str()));
@@ -5287,6 +5537,7 @@ void test_every_dw_view_paints_inside_the_box()
         }
         render(m);
         assertOnlyInsideTheBox(("dw " + std::to_string(s)).c_str());
+        if (s > 0) assertDialogClean(m, ("dw " + std::to_string(s)).c_str());
         if (s == 0) {
             const Text* bytes = find("4294967295 to the server, 4294967295 from it");
             TEST_ASSERT_NOT_NULL(bytes);
@@ -5981,7 +6232,7 @@ void test_cartridge_pick_asks_restart_now()
     render(m);
     TEST_ASSERT_TRUE(shown("Load cartridge"));
     TEST_ASSERT_TRUE(shown("game.ccc, 128 KB banked"));
-    TEST_ASSERT_TRUE(shown("Restart the CoCo now to start it?"));
+    TEST_ASSERT_TRUE(said("Restart the CoCo now to start it?"));
     TEST_ASSERT_TRUE(highlighted("No"));
     TEST_ASSERT_TRUE(shown("on next restart"));
     TEST_ASSERT_TRUE(shown("restart now"));
@@ -6041,7 +6292,7 @@ void test_cartridge_unload()
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
     render(m);
     TEST_ASSERT_TRUE(shown("Unload cartridge"));
-    TEST_ASSERT_TRUE(shown("The cartridge is removed after a restart."));
+    TEST_ASSERT_TRUE(said("The cartridge is removed after a restart."));
     TEST_ASSERT_TRUE(shown("Restart the CoCo now?"));
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::CartSave);
     TEST_ASSERT_EQUAL_STRING("", m.cartTarget());
@@ -6078,6 +6329,7 @@ void test_cartridge_screen_and_popup_paint_inside_the_box()
             render(m);
         }
         assertOnlyInsideTheBox(std::to_string(s).c_str());
+        if (s == 2) assertDialogClean(m, ("cart " + std::to_string(s)).c_str());   // Restart now?
     }
     TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
 }
@@ -6129,24 +6381,6 @@ void test_debug_and_cartridge_paint_inside_the_box()
     }
     TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
 }
-// The two new icons stay in their 64x28 slot on both tile colours.
-void test_new_tile_icons_stay_in_their_slot()
-{
-    for (int sel = 0; sel < 2; sel++)
-        for (int icon : {int(TILE_ICON_CART), int(TILE_ICON_DEBUG)}) {
-            memset(g_fb, kUntouched, sizeof g_fb);
-            draw_icon(g_canvas, icon, 100, 100, sel ? SVW_DKBLUE : SVW_WHITE, sel ? SVW_WHITE : SVW_BLACK);
-            int painted = 0;
-            for (int y = 0; y < H; y++)
-                for (int x = 0; x < W; x++) {
-                    if (px(x, y) == kUntouched) continue;
-                    painted++;
-                    TEST_ASSERT_TRUE(x >= 100 && x < 100 + ICON_W && y >= 100 && y < 100 + ICON_H);
-                }
-            TEST_ASSERT_TRUE(painted > 200);
-        }
-}
-
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -6240,6 +6474,10 @@ int main(int, char**)
     RUN_TEST(test_empty_hard_disk_list_says_no_vhd);
     RUN_TEST(test_every_screen_and_popup_paints_inside_the_box);
     RUN_TEST(test_a_tile_move_repaints_only_the_two_tiles);
+    RUN_TEST(test_main_menu_frame_badges_and_strip);
+    RUN_TEST(test_main_menu_repaints_a_badge_or_a_drive_alone);
+    RUN_TEST(test_dialogs_fit_and_titles_are_cut);
+    RUN_TEST(test_an_old_screen_after_the_main_menu_has_black_around_its_box);
     RUN_TEST(test_a_row_move_repaints_only_the_two_rows);
     RUN_TEST(test_a_value_change_repaints_only_its_row);
     RUN_TEST(test_perf_row_has_the_speedometer_icon);
@@ -6366,6 +6604,5 @@ int main(int, char**)
     RUN_TEST(test_cartridge_screen_and_popup_paint_inside_the_box);
     RUN_TEST(test_cart_icons_stay_in_their_slot);
     RUN_TEST(test_debug_and_cartridge_paint_inside_the_box);
-    RUN_TEST(test_new_tile_icons_stay_in_their_slot);
     return UNITY_END();
 }
