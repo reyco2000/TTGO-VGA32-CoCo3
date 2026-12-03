@@ -1977,6 +1977,9 @@ private:
         c.fillRect(UI_ROW_X + 4, WIFI_PANEL_Y, UI_ROW_W - 8, 1, t.card_hi);
     }
 
+    static constexpr int kWifiPanelLabelCols = 9;      // "DriveWire", the longest label
+    static constexpr int kDwPanelLabelCols = 5;        // "Bytes"
+
     // draw_status_panel: big signal bars (accent when connected, dim otherwise), the State,
     // SSID, IP and DriveWire lines (labels dim, values text), and a fifth for a note (an
     // error). Never the password.
@@ -1993,16 +1996,20 @@ private:
             c.fillRect(x + 16 + b * 16, y + 10 + 28 - h, 12, h, up ? t.accent : t.dim);
         }
         const char* const labels[4] = {"State", "SSID", "IP", "DriveWire"};
-        // The SSID and the DriveWire line can be wider than the panel: cut, with a ~.
+        // The values' column: 8 px after the longest label. Every value is cut to the room
+        // left before the card's edge, with a ~.
+        const int lx = x + 104, vx = lx + kWifiPanelLabelCols * 8 + 8, room = x + w - 8 - vx;
         c.setTextFont(1);
-        char ssid[sizeof panel_.ssid], dw[sizeof panel_.dw];
-        cutToWidth(c, ssid, sizeof ssid, panel_.ssid[0] ? panel_.ssid : "-", w - 160 - 8);
-        cutToWidth(c, dw, sizeof dw, panel_.dw[0] ? panel_.dw : "Off", w - 160 - 8);
-        const char* const values[4] = {panel_.state, ssid, panel_.ip, dw};
+        char state[sizeof panel_.state], ssid[sizeof panel_.ssid], ip[sizeof panel_.ip], dw[sizeof panel_.dw];
+        cutToWidth(c, state, sizeof state, panel_.state, room);
+        cutToWidth(c, ssid, sizeof ssid, panel_.ssid[0] ? panel_.ssid : "-", room);
+        cutToWidth(c, ip, sizeof ip, panel_.ip, room);
+        cutToWidth(c, dw, sizeof dw, panel_.dw[0] ? panel_.dw : "Off", room);
+        const char* const values[4] = {state, ssid, ip, dw};
         for (int i = 0; i < 4; i++) {
             const int ty = y + 2 + i * WIFI_PANEL_PITCH;
-            ui_text(c, 1, labels[i], x + 104, ty, t.dim);
-            ui_text(c, 1, values[i], x + 160, ty, t.text);
+            ui_text(c, 1, labels[i], lx, ty, t.dim);
+            ui_text(c, 1, values[i], vx, ty, t.text);
         }
         if (wfNote_[0]) ui_text(c, 1, wfNote_, x + 104, y + 2 + 4 * WIFI_PANEL_PITCH, MC_ERROR);
     }
@@ -2016,7 +2023,7 @@ private:
         const char* value = WifiRow(i) == WifiRow::Connect ? (wfSaved_[0] ? wfSaved_ : "none") : nullptr;
         const int y = ui_row_y(i, WIFI_LIST_Y);
         ui_row(c, y, row_icon(kIcon[i]), kLabel[i], i % 2 == 0, hl);
-        if (value) ui_row_value(c, UI_ROW_RX, y, value, hl ? theme().label_sel : theme().dim);
+        if (value) ui_row_value(c, UI_ROW_RX, y, value, hl ? theme().label_sel : theme().dim, ui_row_value_cols(kLabel[i]));
     }
 
     template<class C>
@@ -2354,17 +2361,20 @@ private:
         char bytes[48];
         snprintf(bytes, sizeof bytes, "%u to the server, %u from it", unsigned(dwTo_), unsigned(dwFrom_));
         const char* const labels[2] = {"Link", "Bytes"};
-        // A long host can make the link line wider than the panel: cut, with a ~.
+        // The values' column: 8 px after the longest label. A long host can make the link
+        // line wider than the panel: every value is cut to the room left, with a ~.
+        const int lx = x + 16, vx = lx + kDwPanelLabelCols * 8 + 8, room = x + w - 8 - vx;
         c.setTextFont(1);
-        char link[sizeof dwLink_];
-        cutToWidth(c, link, sizeof link, dwLink_, w - 64 - 8);
-        const char* const values[2] = {link, bytes};
+        char link[sizeof dwLink_], cut[sizeof bytes];
+        cutToWidth(c, link, sizeof link, dwLink_, room);
+        cutToWidth(c, cut, sizeof cut, bytes, room);
+        const char* const values[2] = {link, cut};
         for (int i = 0; i < 2; i++) {
             const int ty = y + 6 + i * WIFI_PANEL_PITCH;
-            ui_text(c, 1, labels[i], x + 16, ty, t.dim);
-            ui_text(c, 1, values[i], x + 64, ty, t.text);
+            ui_text(c, 1, labels[i], lx, ty, t.dim);
+            ui_text(c, 1, values[i], vx, ty, t.text);
         }
-        if (dwNeedsRestart()) ui_text(c, 1, "Restart to apply", x + 64, y + 6 + 3 * WIFI_PANEL_PITCH, t.warn);
+        if (dwNeedsRestart()) ui_text(c, 1, "Restart to apply", vx, y + 6 + 3 * WIFI_PANEL_PITCH, t.warn);
     }
 
     template<class C>
@@ -2392,7 +2402,8 @@ private:
         }
         const int y = ui_row_y(i, WIFI_LIST_Y);
         ui_row(c, y, row_icon(kIcon[i]), kLabel[i], i % 2 == 0, hl);
-        if (value) ui_row_value(c, UI_ROW_RX, y, value, hl ? theme().label_sel : theme().dim);
+        // A 63-character host is cut to the room right of the label, with a ~.
+        if (value) ui_row_value(c, UI_ROW_RX, y, value, hl ? theme().label_sel : theme().dim, ui_row_value_cols(kLabel[i]));
     }
 
     template<class C>
@@ -2748,7 +2759,7 @@ private:
             static const char* const kHelp[][2] = {
                 {"The CoCo 3's memory: 512K, or 2048K (2 MB).", "ENTER to choose. A change hard-resets the CoCo."},
                 {"The CPU: the Motorola MC6809, or the Hitachi HD6309.", "ENTER to choose. A change hard-resets the CoCo."},
-                {"The colours of an RGB or a composite monitor, at once.", "A change also sets the artifact colours to suit it."},
+                {"The colours of an RGB or a composite monitor, at once.", "ENTER, LEFT or RIGHT switch it; the artifact colours follow."},
                 {"Artifact colours on a composite monitor: Off, A or B.", "LEFT and RIGHT step through them. Applies at once."},
             };
             static const char* const kMemory[2] = {"512K", "2048K"};
@@ -2791,7 +2802,7 @@ private:
             static const char* const kLabel[] = {"Keyboard Mode", "Keyboard Language", "Key Mapper"};
             static const uint8_t kIcon[] = {ROW_ICON_KEYBOARD, ROW_ICON_LANGUAGE, ROW_ICON_KEYCAP};
             static const char* const kHelp[][2] = {
-                {"Symbol: a PC key types the symbol printed on it.", "Positional: the CoCo key in the same place. ENTER switches."},
+                {"Symbol: a PC key types its symbol. Positional: the CoCo key there.", "ENTER, LEFT or RIGHT switch the mode."},
                 {"The PC keyboard's layout, for Symbol mode.", "LEFT and RIGHT step through them. Saved on the card."},
                 {"Binds PC keys to CoCo keys, and tests them.", "ENTER opens it. The bindings are saved on the card."},
             };
@@ -2924,8 +2935,7 @@ private:
         switch (v.ctl) {
         case Ctl::Text: {
             // Right-aligned, cut to the room right of the label (16 px apart).
-            const int cols = (rx - (UI_ROW_X + UI_ROW_LABEL_DX + ui_strlen(v.label) * 8 + 16)) / 8;
-            ui_row_value(c, rx, y, v.value, hl ? t.label_sel : v.dim ? t.dim : t.text, cols);
+            ui_row_value(c, rx, y, v.value, hl ? t.label_sel : v.dim ? t.dim : t.text, ui_row_value_cols(v.label));
             break;
         }
         case Ctl::Pill:   ui_pill(c, rx, y, v.value); break;

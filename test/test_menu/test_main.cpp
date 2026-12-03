@@ -6828,6 +6828,81 @@ void test_a_list_screen_to_an_old_screen_and_back_paints_cleanly()
     assertMidnightFrame("keyboard again");
 }
 
+// Fix round: a long value on the WiFi and DriveWire rows (a 63-character host, a 32-character
+// saved SSID) is cut to the room right of its label; the panels' values start after their
+// longest label and stay inside the card.
+void test_long_values_stay_right_of_their_labels()
+{
+    auto check = [](const char* label, int y, const char* what) {
+        const Text* l = nullptr;
+        const Text* v = nullptr;
+        for (const Text& t : g_canvas.texts)
+            if (onRowBand(t, y)) (t.s == label ? l : v) = &t;
+        TEST_ASSERT_NOT_NULL_MESSAGE(l, what);
+        TEST_ASSERT_NOT_NULL_MESSAGE(v, what);
+        TEST_ASSERT_TRUE_MESSAGE(l->x + g_canvas.textWidth(l->s.c_str()) + 16 <= v->x, what);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(UI_ROW_RX, v->x + g_canvas.textWidth(v->s.c_str()), what);
+        TEST_ASSERT_EQUAL_MESSAGE('~', v->s.back(), what);
+    };
+    MenuModel d;
+    openDwScreen(d);
+    d.setDwSaved(true, dwOf(std::string(63, 'h').c_str(), 6800));
+    d.setDwPanel(std::string(63, 'x').c_str(), 4294967295u, 4294967295u);
+    for (bool hl : {false, true}) {
+        toDwRow(d, hl ? DwRow::Server : DwRow::Enable);
+        render(d);
+        check("Server", ui_row_y(int(DwRow::Server), WIFI_LIST_Y), "dw host");
+    }
+    // DriveWire's panel: "Link" and "Bytes", their values after them, inside the card.
+    for (const char* label : {"Link", "Bytes"}) {
+        const Text* l = find(label);
+        TEST_ASSERT_NOT_NULL(l);
+        for (const Text& t : g_canvas.texts)
+            if (t.y == l->y && &t != l) {
+                TEST_ASSERT_TRUE(l->x + g_canvas.textWidth(label) + 8 <= t.x);
+                TEST_ASSERT_TRUE(t.x + g_canvas.textWidth(t.s.c_str()) <= UI_ROW_X + UI_ROW_W - 8);
+            }
+    }
+    MenuModel w;
+    openWifiScreen(w);
+    w.setWifiSaved(std::string(32, 'S').c_str());
+    WifiPanel p = {"Connected", "", "255.255.255.255"};
+    snprintf(p.ssid, sizeof p.ssid, "%s", std::string(32, 'Q').c_str());
+    snprintf(p.dw, sizeof p.dw, "%s", std::string(63, 'D').c_str());
+    w.setWifiPanel(p);
+    w.key(MenuKey::Down, true);                 // onto Connect (saved)
+    TEST_ASSERT_EQUAL_INT(int(WifiRow::Connect), w.wifiRow());
+    render(w);
+    const std::string saved = valueAt(ui_row_y(int(WifiRow::Connect), WIFI_LIST_Y), "Connect (saved)");
+    TEST_ASSERT_TRUE(saved.size() == 32 || saved.back() == '~');
+    const Text* l = nullptr;
+    for (const Text& t : g_canvas.texts)
+        if (t.s == "Connect (saved)") l = &t;
+    for (const Text& t : g_canvas.texts)
+        if (t.s == saved) TEST_ASSERT_TRUE(l->x + g_canvas.textWidth(l->s.c_str()) + 16 <= t.x);
+    // WiFi's panel: every value right of the longest label ("DriveWire") and inside the card.
+    const Text* dwl = find("DriveWire");
+    for (const Text& t : g_canvas.texts)
+        if (t.y >= WIFI_PANEL_Y && t.y < WIFI_PANEL_Y + WIFI_PANEL_H && t.x > dwl->x && t.fg == theme().text) {
+            TEST_ASSERT_TRUE(dwl->x + g_canvas.textWidth("DriveWire") + 8 <= t.x);
+            TEST_ASSERT_TRUE(t.x + g_canvas.textWidth(t.s.c_str()) <= UI_ROW_X + UI_ROW_W - 8);
+        }
+    TEST_ASSERT_NOT_NULL(find("DDDDDDDD~"));
+}
+
+// Fix round: the selected row's icon sits on a card_lo well (the light WiFi arcs on sel).
+void test_selected_row_icon_has_a_dark_well()
+{
+    MenuModel m;
+    openNetworkRow(m, NetworkRow::Wifi);
+    render(m);
+    const int y = m.rowY(int(NetworkRow::Wifi));
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().card_lo), px(UI_ROW_X + 5, y + 7));     // the well, left of the icon
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().sel), px(UI_ROW_X + 41, y + 7));        // the face after it
+    const int other = m.rowY(int(NetworkRow::DriveWire));
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().win), px(UI_ROW_X + 5, other + 7));     // not on other rows
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -7059,5 +7134,7 @@ int main(int, char**)
     RUN_TEST(test_the_key_bar_lists_only_the_keys_that_work);
     RUN_TEST(test_every_row_has_its_help);
     RUN_TEST(test_a_list_screen_to_an_old_screen_and_back_paints_cleanly);
+    RUN_TEST(test_long_values_stay_right_of_their_labels);
+    RUN_TEST(test_selected_row_icon_has_a_dark_well);
     return UNITY_END();
 }

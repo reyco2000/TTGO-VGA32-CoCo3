@@ -1423,20 +1423,30 @@ UiRect ui_row_bg(C& c, int y, bool zebra, bool selected)
     return fp;
 }
 
-// A list row: the background, the row icon at (x+6, y+2) (its shadow K on the selected row),
-// and the label in 8x14 at (x+44, y+1), text or label_sel. The caller adds the control.
-// Returns the footprint.
+// A list row: the background, the row icon at (x+6, y+2) (on the selected row its shadow K,
+// on a card_lo r1 well, so light icons such as the WiFi arcs keep their contrast on sel), and
+// the label in 8x14 at (x+44, y+1), text or label_sel. The caller adds the control. Returns
+// the footprint.
 template<class C>
 UiRect ui_row(C& c, int y, const MenuIcon* icon, const char* label, bool zebra, bool selected)
 {
     const MenuTheme& t = theme();
     const UiRect fp = ui_row_bg(c, y, zebra, selected);
+    if (icon && selected) c.fillRoundRect(UI_ROW_X + 4, y + 1, 36, 13, 1, t.card_lo);
     if (icon) c.drawIcon(icon, UI_ROW_X + 6, y + 2, selected ? MC_K : t.icon_shadow);
     c.setTextFont(2);
     c.setTextDatum(TL_DATUM);
     c.setTextColor(selected ? t.label_sel : t.text, selected ? t.sel : zebra ? t.card_lo : t.win);
     c.drawString(label ? label : "", UI_ROW_X + UI_ROW_LABEL_DX, y + 1);
     return fp;
+}
+
+// The columns a row's value may take: right of its label with 16 px between, to the controls'
+// right edge.
+inline int ui_row_value_cols(const char* label)
+{
+    const int cols = (UI_ROW_RX - (UI_ROW_X + UI_ROW_LABEL_DX + ui_strlen(label) * 8 + 16)) / 8;
+    return cols > 0 ? cols : 0;
 }
 
 // A plain value on a row: 8x8 in fg, right-aligned to rx, at most cols characters (a longer

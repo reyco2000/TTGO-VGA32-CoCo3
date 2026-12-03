@@ -224,9 +224,12 @@ centred at y 202, over the footer's separator.
 **WiFi and DriveWire** (STYLE_GUIDE 7.5): the same window, header, separator and rows; the key
 bar has today's keys as keycaps (WiFi: `↑↓ Move`, `ENTER Select`, `ESC Back`, `F3 Exit`; the
 network list adds `R Rescan`; DriveWire adds `←→ Change`). The status panel is a `card` at y 30,
-48 high, with the same lines as before (labels `dim`, values `text`, a note in RED or `warn`,
-the big signal bars `accent` when connected, `dim` otherwise); a live update repaints the card's
-face and its lines only. The action rows start at y 84, with their values as plain 8x8 text.
+48 high, with the same lines as before: labels `dim`, values `text` in a column 8 px after the
+longest label and cut with `~` to the card, WiFi's `Not saved: ...` note in RED (`MC_ERROR`),
+DriveWire's `Restart to apply` in `warn`, the big signal bars `accent` when connected, `dim`
+otherwise. A live update repaints the card's face and its lines only. The action rows start at
+y 84, with their values as plain 8x8 text cut to the room right of the label. On a selected row
+the row icon sits on a `card_lo` well, so light icons (the WiFi arcs) keep their contrast.
 The network list has 7 rows at pitch 17 from y 30 (the page it had), the signal bars in the
 icon slot in `accent`, a lock in `dim` on a secured network, `open` on the others, and a
 3-px scrollbar right of the rows (`card` track, `accent` thumb). No help panel on these.
