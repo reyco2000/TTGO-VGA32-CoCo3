@@ -445,6 +445,27 @@ static void test_ui_faux_bold()
     TEST_ASSERT_EQUAL_HEX8(rgb565to222(MC_W), at(140, 33));
 }
 
+// A title at the title pitch: column 9 of each letter's cell (8 is the bold copy) is background, so letters never touch.
+static void test_ui_header_title_letters_do_not_touch()
+{
+    const MenuTheme& t = theme();
+    MenuCanvas c = makeCanvas();
+    ui_header(c, "MENU", nullptr, 0, false, false);
+    const int x0 = UI_WX + 50, y0 = UI_WY + 4;
+    const uint8_t text = rgb565to222(t.text);
+    bool anyInk = false;
+    for (int k = 0; k < 4; k++)
+        for (int row = 0; row < 14; row++) {
+            for (int col = 0; col < 9; col++) anyInk = anyInk || at(x0 + k * UI_TITLE_PITCH + col, y0 + row) == text;
+            if (k < 3) TEST_ASSERT_NOT_EQUAL(text, at(x0 + k * UI_TITLE_PITCH + 9, y0 + row));
+        }
+    TEST_ASSERT_TRUE(anyInk);
+    // Pitch 0 keeps the old one-string drawing: width as before.
+    MenuCanvas d = makeCanvas();
+    TEST_ASSERT_EQUAL(41, ui_faux_bold(d, "Reset", 100, 20, MC_W, 2).w);
+    TEST_ASSERT_EQUAL(4 * 10 - 10 + 9, ui_faux_bold(d, "MENU", 100, 20, MC_W, 2, -1, UI_TITLE_PITCH).w);
+}
+
 static void test_ui_dialog_confirm()
 {
     const MenuTheme& t = theme();
@@ -569,6 +590,7 @@ int main(int, char**)
     RUN_TEST(test_ui_status);
     RUN_TEST(test_ui_help_panel);
     RUN_TEST(test_ui_faux_bold);
+    RUN_TEST(test_ui_header_title_letters_do_not_touch);
     RUN_TEST(test_ui_dialog_confirm);
     RUN_TEST(test_ui_dialog_options);
     RUN_TEST(test_helpers_use_only_base_colours);

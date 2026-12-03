@@ -49,7 +49,7 @@ x:0    22                                                    618  640
 |---|---|
 | Band | `head` fill: rows `WY+1..WY+19`, inset 4 px on the first two rows, which follows the r3 corner. 1-px `line` accent at `WY+20` |
 | Wordmark | "CoCo" in FONT_8x14 **faux-bold** (drawn twice, x and x+1), 9-px letter pitch, colours `MRED, GOLD, GREEN, SKY`, at `(WX+6, WY+4)` |
-| Title | FONT_8x14 faux-bold `W`, at `WX+50`. `MENU` on the main menu; the screen's name elsewhere (`DISKS`, `CARTRIDGE`, `SETUP`, `MACHINE`, ...) |
+| Title | FONT_8x14 faux-bold at `WX+50`, 10-px letter pitch (8 + 1 bold + 1 gap). `MENU` on the main menu; the screen's name elsewhere (`DISKS`, `CARTRIDGE`, `SETUP`, `MACHINE`, ...) |
 | Status chips (main menu, Setup, Machine) | `CoCo 3` · `6309` or `6809` · `512K` or `2048K`. FONT_8x8, round-rect r1, height 11, padding 5, gap 4, `chip_bg`/`chip_fg`, top at `WY+6`. Right edge 84 px before the window edge |
 | Status glyphs | SD row icon at `WX+WW-76`, WiFi row icon at `WX+WW-42` (dim when WiFi is off), y `WY+5` |
 | Path chip (Browser) | Round-rect r1, height 14, `chip_bg`. SD icon at +4, path in FONT_8x8 `chip_fg` at +38. Right-aligned to `WX+WW-8` |
@@ -203,7 +203,7 @@ then for each side row a span long enough to join the inset steps.
 | Behind | The screen under it stays as it is (no repaint); the dialog's shadow separates it |
 | Box | 340x112, centred at (150,64); taller when a popup has more options (option rows at pitch 16). Shadow K r3 offset (+3,+3). Rim `warn` r3. Fill `win`. A 3-px `warn` band across the top |
 | Glyph | The 34x28 warning or info glyph at (+10,+12) |
-| Title | 8x14 faux-bold W at (+80,+12) |
+| Title | 8x14 faux-bold, 10-px letter pitch, at (+80,+12) |
 | Message | Up to 3 lines of 8x8 G at +32/+42/+52, at most 31 characters each |
 | Buttons | Bottom row at `y+DH-34`, height 16. Secondary: D fill + G r2 outline, 84 wide. Primary: 88 wide; destructive uses MRED with a RED highlight line. The focused button gets a W r3 ring 2 px outside |
 | Option popups (Memory, Cpu, Reset kind, Cart) | The same box; the options as list rows (§5.3) at pitch 16 in place of the buttons |

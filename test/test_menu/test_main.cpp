@@ -44,6 +44,10 @@ struct Text {
     std::string s;
     int x, y;
     uint16_t fg, bg;
+    // For the letter-spaced titles (ui_faux_bold with a pitch): x of the last letter drawn
+    // and whether its bold copy was seen, so the letters join into one string in the notes.
+    int px = -1000;
+    bool dup = false;
 };
 
 // Colours drawn with that are not one of the menu's colours (RRGGBB): those menu_draw.h
@@ -96,10 +100,25 @@ struct RecCanvas {
         if (s[0]) texts.push_back({s, int(x), int(y), c.textcolor, c.textbgcolor});
         c.drawString(s, x, y);
     }
+    // A one-letter text that continues the last (its bold copy at +1, the next letter at the
+    // title pitch) is joined to it; anything else is a note of its own.
+    void noteText(const char* s, int x, int y, uint16_t fg)
+    {
+        if (s[1] == 0 && !texts.empty()) {
+            Text& l = texts.back();
+            if (l.y == y && l.fg == fg && l.bg == kNoBg && l.px != -1000) {
+                if (!l.dup && x == l.px + 1 && l.s.back() == s[0]) { l.dup = true; return; }
+                if (l.dup && x == l.px + UI_TITLE_PITCH) { l.s += s[0]; l.px = x; l.dup = false; return; }
+            }
+        }
+        Text t{s, x, y, fg, kNoBg};
+        if (s[1] == 0) t.px = x;
+        texts.push_back(t);
+    }
     // The Midnight helpers' (menu_canvas.h, Task 60).
     int32_t drawText(const char* s, int32_t x, int32_t y, uint16_t fg)
     {
-        if (s && s[0]) texts.push_back({s, int(x), int(y), fg, kNoBg});
+        if (s && s[0]) noteText(s, int(x), int(y), fg);
         return c.drawText(s, x, y, onPalette(fg));
     }
     void fillRoundRect(int32_t x, int32_t y, int32_t w, int32_t h, int r, uint16_t col)
@@ -2026,7 +2045,7 @@ void test_dialogs_fit_and_titles_are_cut()
     TEST_ASSERT_NOT_NULL(t);
     TEST_ASSERT_EQUAL_size_t(size_t(UI_DLG_TITLE_COLS), t->s.size());
     const UiRect b = ui_dialog_box(d);
-    TEST_ASSERT_TRUE(t->x + int(t->s.size()) * 8 + 1 <= b.x + b.w - 8);
+    TEST_ASSERT_TRUE(t->x + (int(t->s.size()) - 1) * UI_TITLE_PITCH + 9 <= b.x + b.w - 8);
 
     g_canvas.texts.clear();
     const char* const chips[3] = {"CoCo 3", "6309", "2048K"};
@@ -2034,7 +2053,8 @@ void test_dialogs_fit_and_titles_are_cut()
     t = find("TTTT");
     TEST_ASSERT_NOT_NULL(t);
     TEST_ASSERT_EQUAL_size_t(size_t(ui_header_title_cols(chips, 3)), t->s.size());
-    TEST_ASSERT_TRUE(t->x + int(t->s.size()) * 8 + 1 <= ui_header_chips_x(chips, 3) - 4);
+    TEST_ASSERT_TRUE(t->x + (int(t->s.size()) - 1) * UI_TITLE_PITCH + 9 <= ui_header_chips_x(chips, 3) - 4);
+    TEST_ASSERT_EQUAL_INT(UI_TITLE_PITCH, 10);
     // The message lines: broken at spaces, 31 columns at most, a long word cut.
     char lines[4][UI_DLG_MSG_COLS + 1];
     const std::string word(40, 'w');

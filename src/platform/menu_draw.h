@@ -830,14 +830,29 @@ int ui_text(C& c, uint8_t font, const char* s, int x, int y, uint16_t fg, int ma
 }
 
 // Faux bold: the text drawn twice, at x and x + 1 (STYLE_GUIDE 4), at most maxChars
-// characters (-1: all). Footprint: the text one pixel wider.
+// characters (-1: all). pitch is the distance between letters: 0 (or the font's width) draws
+// each string whole, with the font's own spacing; larger draws every character on its own at
+// x + i * pitch, so the thickened strokes of neighbours do not touch. Footprint: the text one
+// pixel wider.
 template<class C>
-UiRect ui_faux_bold(C& c, const char* s, int x, int y, uint16_t fg, uint8_t font = 2, int maxChars = -1)
+UiRect ui_faux_bold(C& c, const char* s, int x, int y, uint16_t fg, uint8_t font = 2, int maxChars = -1, int pitch = 0)
 {
     c.setTextFont(font);
-    ui_text(c, font, s, x, y, fg, maxChars);
-    const int w = ui_text(c, font, s, x + 1, y, fg, maxChars);
-    return {x, y, w + 1, int(c.fontHeight())};
+    const int fw = font == 0 ? 6 : 8;
+    if (pitch <= fw || !s) {
+        ui_text(c, font, s, x, y, fg, maxChars);
+        const int w = ui_text(c, font, s, x + 1, y, fg, maxChars);
+        return {x, y, w + 1, int(c.fontHeight())};
+    }
+    int n = ui_strlen(s);
+    if (maxChars >= 0 && n > maxChars) n = maxChars;
+    char one[2] = {0, 0};
+    for (int i = 0; i < n; i++) {
+        one[0] = s[i];
+        ui_text(c, font, one, x + i * pitch, y, fg);
+        ui_text(c, font, one, x + i * pitch + 1, y, fg);
+    }
+    return {x, y, n > 0 ? (n - 1) * pitch + fw + 1 : 0, int(c.fontHeight())};
 }
 
 // The window (STYLE_GUIDE 2): black around it when clear (the whole screen is the
@@ -886,12 +901,14 @@ inline int ui_header_chips_x(const char* const* chips, int nchips)
     for (int i = 0; i < nchips && chips; i++) total += ui_chip_width(chips[i]) + 4;
     return nchips > 0 && chips ? UI_WX + UI_WW - 84 - total : UI_WX + UI_WW - 76;
 }
+// The letter pitch of header and dialog titles: 8 glyph + 1 bold + 1 gap.
+constexpr int UI_TITLE_PITCH = 10;
 // The most characters of the title (8x14 faux bold at UI_WX+50) before the chips, or before
 // the SD glyph when there are none, with 6 px to spare.
 inline int ui_header_title_cols(const char* const* chips, int nchips)
 {
     const int room = ui_header_chips_x(chips, nchips) - 6 - (UI_WX + 50) - 1;
-    return room > 0 ? room / 8 : 0;
+    return room >= 9 ? (room - 9) / UI_TITLE_PITCH + 1 : 0;
 }
 
 // The header (STYLE_GUIDE 2.1): the head band with its line accent, the CoCo wordmark, the
@@ -908,7 +925,7 @@ UiRect ui_header(C& c, const char* title, const char* const* chips, int nchips, 
     static const uint16_t kWord[4] = {MC_MRED, MC_GOLD, MC_GREEN, MC_SKY};
     static const char* const kLetters[4] = {"C", "o", "C", "o"};
     for (int k = 0; k < 4; k++) ui_faux_bold(c, kLetters[k], UI_WX + 6 + k * 9, UI_WY + 4, kWord[k], 2);
-    if (title) ui_faux_bold(c, title, UI_WX + 50, UI_WY + 4, t.text, 2, ui_header_title_cols(chips, nchips));
+    if (title) ui_faux_bold(c, title, UI_WX + 50, UI_WY + 4, t.text, 2, ui_header_title_cols(chips, nchips), UI_TITLE_PITCH);
     if (nchips > 0 && chips) {
         int x = ui_header_chips_x(chips, nchips);
         for (int i = 0; i < nchips; i++) x += ui_chip(c, x, UI_WY + 6, chips[i]).w + 4;
@@ -1177,7 +1194,7 @@ UiRect ui_dialog_buttons(C& c, const UiDialog& d)
 }
 
 // The most characters of a dialog's title: 8x14 faux bold from +80 to 8 px short of the edge.
-constexpr int UI_DLG_TITLE_COLS = (UI_DLG_W - 88 - 1) / 8;
+constexpr int UI_DLG_TITLE_COLS = (UI_DLG_W - 88 - 9) / UI_TITLE_PITCH + 1;
 // The most characters of a message line.
 constexpr int UI_DLG_MSG_COLS = 31;
 
@@ -1196,7 +1213,7 @@ int ui_dialog(C& c, const UiDialog& d)
     c.fillRoundRect(b.x + 1, b.y + 1, b.w - 2, b.h - 2, 3, t.win);
     c.fillRect(b.x + 4, b.y + 1, b.w - 8, 3, t.warn);
     if (d.glyph) c.drawIcon(d.glyph, b.x + 10, b.y + 12, t.icon_shadow);
-    if (d.title) ui_faux_bold(c, d.title, b.x + 80, b.y + 12, t.text, 2, UI_DLG_TITLE_COLS);
+    if (d.title) ui_faux_bold(c, d.title, b.x + 80, b.y + 12, t.text, 2, UI_DLG_TITLE_COLS, UI_TITLE_PITCH);
     int ly = b.y + 32;
     for (const char* l : d.lines) {
         if (!l || !l[0]) continue;
