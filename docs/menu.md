@@ -14,7 +14,7 @@ icons, list rows and popups, with the same constants and shapes in the same orde
 |---|---|---|
 | `src/platform/menu_logic.h` | `MenuModel`: the screens, the cursor, what each key does, what to repaint. `FolderList`: a folder's names for the file list | none (host-tested) |
 | `src/platform/menu_draw.h` | The supervisor's drawing code (`sv_render`, `sv_menu`, the About logo), ported: frame, tiles, icons, rows, popups, status line | none |
-| `src/platform/menu_canvas.h` | `MenuCanvas`: the drawing surface (the source's `OSDCanvas` API) on the 4-bit pixel buffer, and the menu palette | none |
+| `src/platform/menu_canvas.h` | `MenuCanvas`: the drawing surface (the source's `OSDCanvas` API) on the 8-bit pixel buffer of device pixels | none |
 | `src/platform/menu_debug.h` | The Debug screen's three pages and the RAM dump's file format | none |
 | `src/platform/menu_keys.h` | `MenuKey`, the keys the menu takes | none |
 | `src/platform/menu.cpp` | The effects: pause, mounts, saves, WiFi calls, resets, the dump; the glue between the model and the board | Arduino, ESP-IDF |
@@ -22,8 +22,8 @@ icons, list rows and popups, with the same constants and shapes in the same orde
 | `src/platform/input_ps2.cpp` | Opens the menu on F3 and routes keys to it | FabGL |
 
 Host tests: `test/test_menu` (the model, keys, screens, the folder list) and
-`test/test_menu_canvas` (pixel placement, clipping, shapes, text, the palette mapping and
-the VGA side's expansion of the buffer).
+`test/test_menu_canvas` (pixel placement, clipping, shapes, text, the RGB565 to
+device pixel mapping and the line order the VGA side copies).
 
 ## Where it runs
 
@@ -45,7 +45,8 @@ keys still get through between steps.
 `menuOpen()` (on F3 when the menu is closed):
 
 1. On the first open, takes the pixel buffer `vgaBegin` allocated (`vgaPixelBuffer()`, 640×240
-   at 4 bits a pixel in PSRAM) and wraps a `MenuCanvas` around it with the three fonts. With
+   at one byte a pixel in PSRAM) and wraps a `MenuCanvas` around it with the device pixel map
+   (`vgaRawMap()`) and the three fonts. With
    no buffer the menu does not open and says so on Serial.
 2. **Pauses the machine**: `pauseHold(PauseOwner::Menu, true)`, then waits for `emuTask` to
    report `g_paused`. Core 1 stops at a frame boundary; it still serves resets, disk answers
@@ -160,18 +161,18 @@ tear for one frame at most.
   It also runs the RAM dump a step at a time.
 
 `MenuCanvas` (menu_canvas.h) draws in RGB565 colours, as the source did, reduced to RRGGBB
-like FabGL does and then to the nearest of the 16-colour menu palette (`kMenuPalette`). Its
+like FabGL does, and then to its device pixel through the 64-entry map `vgaRawMap()`
+(the identity in the host tests), so every one of the 64 colours can be drawn. Its
 lines, rectangles and ellipses follow FabGL's algorithms (Bresenham lines, FabGL's
 `drawRectangle` corners, McIlroy's filled ellipse), so the port draws the same shapes as the
-original supervisor. Each byte of the buffer
-holds two pixels, stored in the order the VGA side wants, so the interrupt only expands it
-through a table.
+original supervisor. Each byte of the buffer is one device pixel, pixel x of a line at
+byte x ^ 2 (the I2S FIFO's order), so the interrupt copies a line as it is.
 
 ## Memory
 
 | What | Where | Lifetime |
 |---|---|---|
-| Pixel buffer, 76.8 KB | PSRAM | From `vgaBegin`, never freed |
+| Pixel buffer, 153.6 KB | PSRAM | From `vgaBegin`, never freed |
 | File list, 256 names | PSRAM (10 KB), else internal RAM if 20 KB stays free | While the file list is on screen |
 | WiFi network list | PSRAM | From a scan's end until the WiFi screen is done with it |
 | Model, canvas | `.bss` | Always |

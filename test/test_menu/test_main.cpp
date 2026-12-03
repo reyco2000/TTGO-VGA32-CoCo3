@@ -28,10 +28,14 @@ alignas(4) static uint8_t g_block[16 * 1024];   // what menu.cpp gets from inter
 // --- the canvas -----------------------------------------------------------------
 
 static constexpr int W = 640, H = 240;
-// The buffer starts all 0xFF: every pixel index 15, a spare entry the canvas never draws.
+// The buffer starts all 0xFF, a byte the identity map never gives (it gives RRGGBB).
 static constexpr uint8_t kUntouched = 0xFF;
-static_assert(15 >= kMenuColours, "a spare entry");
-alignas(4) static uint8_t g_fb[W / 2 * H], g_before[W / 2 * H];
+alignas(4) static uint8_t g_fb[W * H], g_before[W * H];
+// The host's raw map: the identity, so a pixel reads as its RRGGBB.
+static const struct IdMap {
+    uint8_t m[64];
+    IdMap() { for (int i = 0; i < 64; i++) m[i] = uint8_t(i); }
+} g_id;
 // The board's font sizes (FabGL 6x8, 8x8, 8x14); every glyph a pattern, so text paints.
 static uint8_t g_glyphs[256 * 14];
 static const MenuFont kFonts[3] = {{6, 8, g_glyphs}, {8, 8, g_glyphs}, {8, 14, g_glyphs}};
@@ -42,18 +46,23 @@ struct Text {
     uint16_t fg, bg;
 };
 
-// Colours drawn with that are not an entry of the menu palette (and so would be drawn
-// as the nearest one).
+// Colours drawn with that are not one of the menu's colours (RRGGBB): those menu_draw.h
+// uses (its SVW_* constants), the canvas's default text colours, KB_BREAK (pure red),
+// KB_CAP_FIX (cream) and the CoCo badge's pure blue. A new colour is a change of look.
+static constexpr uint8_t kMenuColours[] = {0x00, 0x0C, 0x04, 0x02, 0x3F, 0x2A, 0x15, 0x35,
+                                           0x38, 0x08, 0x09, 0x26, 0x30, 0x3E, 0x03};
 static int g_offPalette;
 static uint16_t onPalette(uint16_t c)
 {
-    if (kMenuPalette[menuColourIndex(rgb565to222(c))] != rgb565to222(c)) g_offPalette++;
+    bool known = false;
+    for (uint8_t k : kMenuColours) known = known || k == rgb565to222(c);
+    if (!known) g_offPalette++;
     return c;
 }
 
 // MenuCanvas, keeping a note of every string drawn and checking every colour.
 struct RecCanvas {
-    MenuCanvas c{g_fb};
+    MenuCanvas c{g_fb, g_id.m};
     std::vector<Text> texts;
     RecCanvas() { c.setFonts(&kFonts[0], &kFonts[1], &kFonts[2]); }
     void fillScreen(uint16_t col) { c.fillScreen(onPalette(col)); }
@@ -78,11 +87,7 @@ struct RecCanvas {
 static RecCanvas g_canvas;
 
 // The RRGGBB colour of a pixel, or kUntouched.
-static uint8_t colourOf(const uint8_t* fb, int x, int y)
-{
-    const uint8_t i = menuPixel(fb, W, x, y);
-    return i == 15 ? kUntouched : kMenuPalette[i];
-}
+static uint8_t colourOf(const uint8_t* fb, int x, int y) { return menuPixel(fb, W, x, y); }
 static uint8_t px(int x, int y) { return colourOf(g_fb, x, y); }
 static uint8_t raw(uint16_t c) { return rgb565to222(c); }
 
@@ -1792,7 +1797,7 @@ void test_every_screen_and_popup_paints_inside_the_box()
         TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + 1, SVW_BOX_Y));
         TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + SVW_BOX_W - 1, SVW_BOX_Y + SVW_BOX_H - 2));
     }
-    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour outside the menu palette");
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
 }
 
 // Every pixel that differs from g_before lies in one of the rectangles {x, y, w, h}.
@@ -2364,23 +2369,21 @@ void test_the_keyboard_is_painted_with_its_colours()
         const KbKey& k = kKb.keys[keyIndex(label)];
         return menuPixel(g_fb, W, kbOriginX() + k.x + 1, KB_Y + k.row * KB_PITCH_Y + 1);
     };
-    TEST_ASSERT_EQUAL_UINT8(12, keyPixel("BRK"));           // pure red
-    TEST_ASSERT_EQUAL_HEX8(0x30, kMenuPalette[12]);
-    TEST_ASSERT_EQUAL_UINT8(13, keyPixel("ENTER"));         // a fixed cap is cream
-    TEST_ASSERT_EQUAL_HEX8(0x3E, kMenuPalette[13]);
-    TEST_ASSERT_EQUAL_UINT8(13, keyPixel("Q"));
-    TEST_ASSERT_EQUAL_HEX8(raw(SVW_ORANGE), kMenuPalette[keyPixel("@")]);      // has a binding
-    TEST_ASSERT_EQUAL_HEX8(raw(SVW_WHITE), kMenuPalette[keyPixel(";")]);       // remappable
-    TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), kMenuPalette[keyPixel("1")]);      // selected
+    TEST_ASSERT_EQUAL_HEX8(0x30, keyPixel("BRK"));          // pure red
+    TEST_ASSERT_EQUAL_HEX8(0x3E, keyPixel("ENTER"));        // a fixed cap is cream
+    TEST_ASSERT_EQUAL_HEX8(0x3E, keyPixel("Q"));
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_ORANGE), keyPixel("@"));      // has a binding
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_WHITE), keyPixel(";"));       // remappable
+    TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), keyPixel("1"));      // selected
     // The case, its badge and the dots.
     TEST_ASSERT_TRUE(shown("CoCo 3"));
     const int by = KB_Y + 4 * KB_PITCH_Y + 5;
-    TEST_ASSERT_EQUAL_UINT8(12, menuPixel(g_fb, W, kbOriginX() + 6 + 2, by + 2));
-    TEST_ASSERT_EQUAL_HEX8(raw(0x07E0), kMenuPalette[menuPixel(g_fb, W, kbOriginX() + 6 + 12, by + 2)]);
-    TEST_ASSERT_EQUAL_HEX8(0x03, kMenuPalette[menuPixel(g_fb, W, kbOriginX() + 6 + 22, by + 2)]);
+    TEST_ASSERT_EQUAL_HEX8(0x30, menuPixel(g_fb, W, kbOriginX() + 6 + 2, by + 2));
+    TEST_ASSERT_EQUAL_HEX8(raw(0x07E0), menuPixel(g_fb, W, kbOriginX() + 6 + 12, by + 2));
+    TEST_ASSERT_EQUAL_HEX8(0x03, menuPixel(g_fb, W, kbOriginX() + 6 + 22, by + 2));
     TEST_ASSERT_TRUE(shown("Key Mapper"));
     TEST_ASSERT_TRUE(shown("Arrows Select key   ENTER Remap   T Test   C Clear all   ESC Back"));
-    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour outside the menu palette");
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
 }
 
 void test_a_key_mapper_move_repaints_two_keys_and_the_info()
@@ -2441,7 +2444,7 @@ void test_every_key_mapper_screen_paints_inside_the_box()
         assertOnlyInsideTheBox(std::to_string(s).c_str());
         TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + 1, SVW_BOX_Y));
     }
-    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour outside the menu palette");
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
 }
 
 void test_the_capture_window_names_the_key_and_what_it_has()
@@ -4405,7 +4408,7 @@ void test_every_wifi_view_paints_inside_the_box()
         assertOnlyInsideTheBox(("wifi " + std::to_string(s)).c_str());
         TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + 1, SVW_BOX_Y));
     }
-    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour outside the menu palette");
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
 }
 
 void test_wifi_scan_list_merges_sorts_and_limits()
@@ -5294,7 +5297,7 @@ void test_every_dw_view_paints_inside_the_box()
             TEST_ASSERT_TRUE(link->x + g_canvas.textWidth(link->s.c_str()) <= SVW_LIST_X + SVW_LIST_W - 1);
         }
     }
-    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour outside the menu palette");
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
 }
 
 // --- the Debug screen (Task 54, sv_debug.cpp) ------------------------------------
@@ -6076,7 +6079,7 @@ void test_cartridge_screen_and_popup_paint_inside_the_box()
         }
         assertOnlyInsideTheBox(std::to_string(s).c_str());
     }
-    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour outside the menu palette");
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
 }
 
 void test_cart_icons_stay_in_their_slot()
@@ -6124,7 +6127,7 @@ void test_debug_and_cartridge_paint_inside_the_box()
         render(m);
         assertOnlyInsideTheBox(std::to_string(s).c_str());
     }
-    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour outside the menu palette");
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
 }
 // The two new icons stay in their 64x28 slot on both tile colours.
 void test_new_tile_icons_stay_in_their_slot()

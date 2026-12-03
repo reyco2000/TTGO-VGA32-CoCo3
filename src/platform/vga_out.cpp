@@ -22,7 +22,6 @@
 #include "emu/font_gime.h"
 #include "emu/palette.h"
 #include "emu/render.h"
-#include "platform/menu_canvas.h"
 #include "platform/platform.h"
 #ifdef VGA_STATS
 #include <new>
@@ -55,19 +54,15 @@ uint32_t s_blackWord;                   // black in all 4 bytes: the lines drawn
 uint32_t s_overlayMask[4];              // from 2 font bits, leftmost highest: their 2 pixels each
 
 std::atomic<const uint8_t*> s_overlay{nullptr};
-// The pixel overlay (the F3 menu): kWidth * kVisibleRows pixels of 4 bits, menu palette
-// indices, in PSRAM, laid out as menu_canvas.h says. When set it is the whole picture.
-// Half the bytes of one device pixel each: PSRAM reads (cache misses, the buffer being
-// bigger than the cache) were most of the copy's cost.
+// The pixel overlay (the F3 menu): kWidth * kVisibleRows device pixels, one byte each, in
+// PSRAM, each line already in the FIFO's order (menu_canvas.h). When set it is the whole
+// picture, a line copied as it is.
 constexpr int kVisibleRows = kHeight / 2;
-constexpr int kPixelRowBytes = menuRowBytes(kWidth);
+constexpr int kPixelRowBytes = kWidth;
 static_assert(kVgaPixelWidth == kWidth && kVgaPixelHeight == kVisibleRows, "pixel overlay size");
-static_assert(kVgaPixelRowBytes == kPixelRowBytes && kWidth % 8 == 0, "pixel overlay layout");
+static_assert(kVgaPixelRowBytes == kPixelRowBytes && kWidth % 4 == 0, "pixel overlay layout");
 std::atomic<const uint8_t*> s_pixelOverlay{nullptr};
 uint8_t* s_pixelBuffer;
-// Each byte of the overlay (two pixels) to its two device pixels in output order, from
-// vgaBegin. Internal RAM, as s_lut64: the interrupt reads it.
-uint16_t s_menuPairLut[256];
 
 // The screenshot's (vgaRenderFrame, vgaRenderLine): a task on core 0, which the interrupt
 // preempts, so nothing renderLine writes is shared with it. Taken at the first shot, PSRAM
@@ -259,14 +254,13 @@ IRAM_ATTR inline uint32_t pendingInts()
 // One CoCo line to the buffer its two VGA lines share.
 IRAM_ATTR void drawLine(const LineState* frame, int line, uint8_t* dest)
 {
-    // One load per line. The pixel overlay is already in output order: each word of 8
-    // pixels goes through the pair LUT into two output words, with no render, no cells
-    // and no reads of video RAM.
+    // One load per line. The pixel overlay is already device pixels in output order:
+    // a copy of the line (memcpy is in IRAM), with no render, no cells and no reads of
+    // video RAM.
     const uint8_t* fb = s_pixelOverlay.load(std::memory_order_acquire);
     if (fb) {
         if (unsigned(line) >= unsigned(kVisibleRows)) return;
-        menuExpandLine(reinterpret_cast<const uint32_t*>(fb + line * kPixelRowBytes), reinterpret_cast<uint32_t*>(dest),
-                       s_menuPairLut, kWidth / 8);
+        memcpy(dest, fb + line * kPixelRowBytes, kWidth);
         return;
     }
 
@@ -411,7 +405,6 @@ void vgaBegin()
     s_blackWord = s_raw[0] * 0x01010101u;
     s_overlayFg = s_raw[kOverlayFg] * 0x01010101u;
     s_overlayBg = s_raw[kOverlayBg] * 0x01010101u;
-    menuBuildPairLut(s_menuPairLut, s_raw);
     // FabGL 1.0.9 preparePixel: R in bits 0-1, G 2-3, B 4-5, the syncs in 6-7. Taken from
     // the pixels themselves, so another order still maps; a clash means it is not known.
     uint64_t seen = 0;
@@ -437,9 +430,9 @@ void vgaBegin()
     }
 
     // Allocated once and never freed: the interrupt may read it at any time once set.
-    // Zero is the menu palette's black.
+    // Black is s_raw[0], not zero: the sync bits are in the byte.
     s_pixelBuffer = static_cast<uint8_t*>(ps_malloc(size_t(kPixelRowBytes) * kVisibleRows));
-    if (s_pixelBuffer) memset(s_pixelBuffer, 0, size_t(kPixelRowBytes) * kVisibleRows);
+    if (s_pixelBuffer) memset(s_pixelBuffer, s_raw[0], size_t(kPixelRowBytes) * kVisibleRows);
 
     s_vga->run();
 
@@ -461,6 +454,11 @@ void vgaSetPixelOverlay(const uint8_t* fb, bool on)
 uint8_t* vgaPixelBuffer()
 {
     return s_pixelBuffer;
+}
+
+const uint8_t* vgaRawMap()
+{
+    return s_raw;
 }
 
 uint8_t vgaRawToIndex(uint8_t raw)

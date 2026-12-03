@@ -95,13 +95,12 @@ show a mix of the two tables at most.
 | Overlay | Set with | Buffer | What it is |
 |---|---|---|---|
 | Text (F11 perf) | `vgaSetOverlay(rows, on)` | 40×20 cells, internal RAM | Drawn over the picture with the GIME font, 4 pixels a word |
-| Pixel (F3 menu) | `vgaSetPixelOverlay(fb, on)` | 640×240, 4 bits a pixel, PSRAM | Replaces the whole picture |
+| Pixel (F3 menu) | `vgaSetPixelOverlay(fb, on)` | 640×240, one byte a pixel, PSRAM | Replaces the whole picture |
 
-The pixel overlay is laid out for the interrupt (`menu_canvas.h`): a byte is two pixels,
-each an index into the 16-colour menu palette, already in output order. At `vgaBegin` a
-256-entry table (`menuBuildPairLut`) maps each byte to its two device pixels, so
-`menuExpandLine` turns each 32-bit word of 8 pixels into two output words with four table
-loads and no rendering. The buffer is allocated once in PSRAM by `vgaBegin` and never
+The pixel overlay is laid out for the interrupt (`menu_canvas.h`): a byte is one device
+pixel (`vgaRawMap()[rrggbb]`, sync bits included), pixel x of a line at byte x ^ 2, already
+in output order. `drawLine` copies a line's 640 bytes (`memcpy`, in IRAM) with no table and
+no rendering. The buffer starts black (`s_raw[0]`, not zero). The buffer is allocated once in PSRAM by `vgaBegin` and never
 freed, since the interrupt may read it at any time once it is set. The menu draws into it
 from `inputTask`; see [menu.md](menu.md).
 

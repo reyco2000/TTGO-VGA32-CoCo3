@@ -4,14 +4,12 @@
 // TTGO-VGA32-COCO uses (hal/osd_canvas.{h,cpp}), drawing into the pixel overlay of
 // vga_out.cpp instead of a FabGL framebuffer. Colours are RGB565 as there, so its
 // constants port unchanged; each is reduced to 2 bits a channel the way FabGL's
-// RGB888 -> RGB222 does, then to an index of the 16-entry menu palette.
+// RGB888 -> RGB222 does, then through the 64-entry raw map given at construction
+// (vgaRawMap() on the board, the identity in the host tests) to the byte stored.
 //
-// Layout of the buffer (see vgaSetPixelOverlay): 4 bits a pixel, a palette index, line
-// y at fb + y * w / 2. A byte holds a pair of pixels, x even in the low nibble and x + 1
-// in the high one; pair k = x / 2 of a line is at byte k ^ 1. That is the order the VGA
-// side wants: a byte through menuPairLut gives the two device pixels as a half-word in
-// output order, so a 32-bit word of 8 pixels becomes two output words (menuExpandLine).
-// w must be a multiple of 8.
+// Layout of the buffer (see vgaSetPixelOverlay): one byte a pixel, raw[rrggbb], line y
+// at fb + y * w, pixel x at byte x ^ 2. That is the I2S FIFO's half-word order, so the
+// VGA side copies a line as it is. w must be a multiple of 4 and fb 4-byte aligned.
 //
 // No Arduino or ESP headers: the host tests build it.
 #pragma once
@@ -29,80 +27,8 @@ constexpr uint8_t rgb565to222(uint16_t c)
     return uint8_t((((c >> 14) & 3) << 4) | (((c >> 9) & 3) << 2) | ((c >> 3) & 3));
 }
 
-// The menu palette, RRGGBB: every colour menu_draw.h uses (its SVW_* constants after
-// rgb565to222), and the canvas's default text colours (white on black). Black is 0, so
-// a zeroed buffer is black. Entry 15 is spare, black, and never
-// drawn: a colour not in the palette is drawn as its nearest entry below kMenuColours.
-constexpr int kMenuPaletteSize = 16, kMenuColours = 15;
-constexpr uint8_t kMenuPalette[kMenuPaletteSize] = {
-    0x00,   // 0  SVW_BLACK, OSD_BLACK
-    0x0C,   // 1  SVW_GREEN
-    0x04,   // 2  SVW_DIM
-    0x02,   // 3  SVW_DKBLUE
-    0x3F,   // 4  SVW_WHITE
-    0x2A,   // 5  SVW_GRAY
-    0x15,   // 6  SVW_DKGRAY
-    0x35,   // 7  SVW_RED
-    0x38,   // 8  SVW_ORANGE
-    0x08,   // 9  SVW_LEAF
-    0x09,   // 10 SVW_TEAL
-    0x26,   // 11 SVW_PURPLE
-    0x30,   // 12 KB_BREAK 0xF800, pure red: the Key Mapper's BRK key and its red dot
-    0x3E,   // 13 KB_CAP_FIX 0xFFF5, cream: a key with nothing to remap
-    0x03,   // 14 pure blue 0x001F: the blue dot of the CoCo badge
-    0x00,
-};
-
-// RRGGBB -> palette index: the entry itself, or the nearest by the sum of the squared
-// differences of the three 2-bit channels (the lower index on a tie).
-constexpr uint8_t menuColourIndex(uint8_t rgb)
-{
-    int best = 0, bestD = 1 << 30;
-    for (int i = 0; i < kMenuColours; i++) {
-        const int p = kMenuPalette[i];
-        const int dr = ((p >> 4) & 3) - ((rgb >> 4) & 3);
-        const int dg = ((p >> 2) & 3) - ((rgb >> 2) & 3);
-        const int db = (p & 3) - (rgb & 3);
-        const int d = dr * dr + dg * dg + db * db;
-        if (d < bestD) {
-            best = i;
-            bestD = d;
-        }
-    }
-    return uint8_t(best);
-}
-
-// Bytes of one line of the buffer.
-constexpr int menuRowBytes(int w) { return w / 2; }
-
-// The palette index of pixel (x, y) of a buffer w wide.
-inline uint8_t menuPixel(const uint8_t* fb, int w, int x, int y)
-{
-    const uint8_t b = fb[y * menuRowBytes(w) + ((x >> 1) ^ 1)];
-    return (x & 1) ? uint8_t(b >> 4) : uint8_t(b & 0x0F);
-}
-
-// For the VGA side: from the device pixel of each RRGGBB colour (vga_out.cpp's s_raw), the
-// half-word of each byte of the buffer, its even pixel in the low byte. Built once, in
-// internal RAM: the VGA interrupt reads it.
-inline void menuBuildPairLut(uint16_t lut[256], const uint8_t raw[64])
-{
-    for (int b = 0; b < 256; b++)
-        lut[b] = uint16_t(raw[kMenuPalette[b & 15] & 0x3F] | (raw[kMenuPalette[b >> 4] & 0x3F] << 8));
-}
-
-// words 32-bit words of the buffer (8 pixels each) to 2 * words output words, each
-// pixel x at byte x ^ 2 (the I2S FIFO's half-word order). Inlined into the VGA
-// interrupt's drawLine (IRAM): no calls, no tables but lut.
-__attribute__((always_inline)) inline void menuExpandLine(const uint32_t* src, uint32_t* dst, const uint16_t* lut,
-                                                          int words)
-{
-    for (int i = 0; i < words; i++, dst += 2) {
-        const uint32_t w = src[i];
-        dst[0] = lut[w & 0xFF] | (uint32_t(lut[(w >> 8) & 0xFF]) << 16);
-        dst[1] = lut[(w >> 16) & 0xFF] | (uint32_t(lut[w >> 24]) << 16);
-    }
-}
+// The raw byte of pixel (x, y) of a buffer w wide (RRGGBB with an identity map).
+inline uint8_t menuPixel(const uint8_t* fb, int w, int x, int y) { return fb[y * w + (x ^ 2)]; }
 
 // A fixed-width font in FabGL's layout: 256 glyphs, each h rows of (w + 7) / 8 bytes,
 // leftmost pixel in the top bit.
@@ -117,7 +43,7 @@ const MenuFont* menuBoardFonts();
 
 class MenuCanvas {
 public:
-    MenuCanvas(uint8_t* fb, int w = 640, int h = 240) : m_fb(fb), m_w(w), m_h(h), m_row(menuRowBytes(w)) {}
+    MenuCanvas(uint8_t* fb, const uint8_t* raw, int w = 640, int h = 240) : m_fb(fb), m_raw(raw), m_w(w), m_h(h) {}
 
     void setFonts(const MenuFont* f0, const MenuFont* f1, const MenuFont* f2)
     {
@@ -135,8 +61,9 @@ public:
 
     void fillScreen(uint16_t color)
     {
-        const uint8_t pair = uint8_t(index(color) * 0x11);
-        for (int i = 0, n = m_row * m_h; i < n; i++) m_fb[i] = pair;
+        const uint32_t word = index(color) * 0x01010101u;
+        uint32_t* p = reinterpret_cast<uint32_t*>(m_fb);
+        for (int i = 0, n = m_w * m_h / 4; i < n; i++) p[i] = word;
     }
 
     void drawPixel(int32_t x, int32_t y, uint16_t color)
@@ -273,7 +200,8 @@ public:
 
 private:
     uint8_t* m_fb;
-    int m_w, m_h, m_row;
+    const uint8_t* m_raw;
+    int m_w, m_h;
     const MenuFont* m_fonts[3] = {nullptr, nullptr, nullptr};
     uint8_t m_textDatum = TL_DATUM;
     uint8_t m_textFont = 2;
@@ -288,14 +216,11 @@ private:
         return n;
     }
 
-    static uint8_t index(uint16_t c) { return menuColourIndex(rgb565to222(c)); }
+    // The byte stored for an RGB565 colour.
+    uint8_t index(uint16_t c) const { return m_raw[rgb565to222(c)]; }
 
-    // i: a palette index.
-    void put(int x, int y, uint8_t i)
-    {
-        uint8_t& b = m_fb[y * m_row + ((x >> 1) ^ 1)];
-        b = (x & 1) ? uint8_t((b & 0x0F) | (i << 4)) : uint8_t((b & 0xF0) | i);
-    }
+    // px: a raw byte.
+    void put(int x, int y, uint8_t px) { m_fb[y * m_w + (x ^ 2)] = px; }
 
     static int32_t clamp(int32_t v, int32_t lo, int32_t hi) { return v < lo ? lo : v > hi ? hi : v; }
 
@@ -309,13 +234,15 @@ private:
         x2 = clamp(x2, 0, m_w - 1);
         y1 = clamp(y1, 0, m_h - 1);
         y2 = clamp(y2, 0, m_h - 1);
-        const uint8_t pair = uint8_t(px * 0x11);
+        // Whole aligned words in the middle of a run: 4 equal bytes, so the x ^ 2 order
+        // does not matter there. Single bytes at the ends.
+        const uint32_t word = px * 0x01010101u;
         for (int32_t y = y1; y <= y2; y++) {
             int32_t x = x1;
-            if (x & 1) put(int(x++), int(y), px);
-            uint8_t* row = m_fb + y * m_row;
-            for (; x + 1 <= x2; x += 2) row[(x >> 1) ^ 1] = pair;     // a whole pair at once
-            if (x == x2) put(int(x), int(y), px);
+            for (; x <= x2 && (x & 3); x++) put(int(x), int(y), px);
+            uint32_t* row = reinterpret_cast<uint32_t*>(m_fb + y * m_w);
+            for (; x + 3 <= x2; x += 4) row[x >> 2] = word;
+            for (; x <= x2; x++) put(int(x), int(y), px);
         }
     }
 

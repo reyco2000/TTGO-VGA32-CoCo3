@@ -140,7 +140,7 @@ At the normal clock a frame takes about 5 ms of the 16.7 ms. See [perf.md](perf.
 | CoCo RAM, 256 blocks of 8 KB (2 MB), all allocated at boot | PSRAM; with Network Off the 64K of blocks `$38-$3F` (the power-on map, and gshell's screen at 512K) internal | The internal 64K makes the screen fast to read; Network On gives it to WiFi |
 | ROM, cartridge, ROM-write scratch (56 KB) | PSRAM | Linking WiFi took the static DRAM they used to fit in |
 | ROM paks | PSRAM | Up to 128 KB |
-| Menu pixel overlay (640×240, 4 bits a pixel) | PSRAM | 76.8 KB, allocated once and never freed |
+| Menu pixel overlay (640×240, one byte a pixel) | PSRAM | 153.6 KB, allocated once and never freed |
 
 The Network setting is read from `/coco/network.cfg` before anything is allocated, and the
 layout stays as it is until the next boot. IRAM is tight: `extra_script_iram.py` moves FabGL

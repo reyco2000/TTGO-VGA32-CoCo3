@@ -351,6 +351,11 @@ On the board (VGA_STATS 07c823d, 23 one-second windows with the menu open) a lin
 6.2-8.0k cycles and maxCallback was 10-16k, peak 15970 against the old 30408, with no late
 lines, no overruns and no audio underruns. The input task's stack low point was 3052 bytes free.
 
+Task 59: back to 8 bits a pixel for the GUI redesign, which uses all 64 colours. Each byte is
+the device pixel, already in the FIFO's order, and `drawLine` copies a line's 640 bytes with
+`memcpy` (IRAM); the buffer is 153.6 KB. This is the read volume of Task 31's copy again.
+Board numbers pending.
+
 The figures below were taken before either skip, with the old 40x20 cell menu. The whole-screen overlay adds about 4000 cycles to the callback and 12 points of core 0,
 because every line now also draws 40 cells over the picture it has rendered. 25360 is
 inside the last clean point of 28000. The core 0 load falls back on closing.
