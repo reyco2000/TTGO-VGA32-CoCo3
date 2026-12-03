@@ -711,43 +711,173 @@ UiRect ui_faux_bold(C& c, const char* s, int x, int y, uint16_t fg, uint8_t font
     return {x, y, n > 0 ? (n - 1) * pitch + fw + 1 : 0, int(c.fontHeight())};
 }
 
-// The window (STYLE_GUIDE 2): black around it when clear (the whole screen is the
-// footprint then), its K shadow at (+2,+2), the line rim and the win fill, all r3. The same
-// pixels as those three round rects drawn in that order, but each written once (every byte
-// written while the menu shows costs the VGA interrupt): the shadow only where the window
-// does not cover it (none of it after a clear, which made it black already), the rim only
-// around the fill.
+// --- each pixel written once (Task 63) -----------------------------------------------------
+// Every byte written to the menu buffer while it shows can stall the VGA interrupt's copy of
+// a line from PSRAM (docs/perf.md), so the Midnight helpers paint a part's layers row by row
+// as spans, each pixel once, and leave holes for what the caller paints whole after them
+// (text cells, icons, controls). The look is the layers drawn in turn, as before.
+
+// Columns l..r (inclusive) of one row in one colour; l > r: none.
+struct UiSpan {
+    int l, r;
+    uint16_t col;
+};
+
+// Row y of a round rect (x, y0, w, h, r) as a span: none outside it.
+inline UiSpan ui_round_span(int x, int y0, int w, int h, int r, int y, uint16_t col)
+{
+    const int j = y - y0;
+    if (j < 0 || j >= h) return {1, 0, col};
+    const int k = MenuCanvas::roundInset(r, j, h);
+    return {x + k, x + w - 1 - k, col};
+}
+
+// Row y of drawRoundRect's outline: one span (top and bottom rows) or two. Returns how many.
+inline int ui_outline_spans(UiSpan* out, int x, int y0, int w, int h, int r, int y, uint16_t col)
+{
+    const int j = y - y0;
+    if (j < 0 || j >= h) return 0;
+    const int k = MenuCanvas::roundInset(r, j, h);
+    if (j == 0 || j == h - 1) {
+        out[0] = {x + k, x + w - 1 - k, col};
+        return 1;
+    }
+    const int span = MenuCanvas::roundOutlineSpan(r, j, h);
+    out[0] = {x + k, x + k + span - 1, col};
+    out[1] = {x + w - k - span, x + w - k - 1, col};
+    return 2;
+}
+
+// Row y of n layers in one pass: each pixel takes the colour of the last span that holds it
+// and is written once; a pixel in one of the holes is not written (the caller paints the holes
+// whole afterwards). Runs of one colour are one fill.
 template<class C>
-UiRect ui_window(C& c, bool clear = true)
+void ui_spans(C& c, int y, const UiSpan* s, int n, const UiRect* holes = nullptr, int nholes = 0)
+{
+    int lo = 1 << 30, hi = -(1 << 30);
+    for (int i = 0; i < n; i++)
+        if (s[i].l <= s[i].r) {
+            lo = s[i].l < lo ? s[i].l : lo;
+            hi = s[i].r > hi ? s[i].r : hi;
+        }
+    int x = lo, runX = 0;
+    uint16_t runCol = 0;
+    bool run = false;
+    while (x <= hi) {
+        int nx = hi + 1, top = -1;
+        bool hole = false;
+        for (int i = 0; i < n; i++) {
+            const UiSpan& p = s[i];
+            if (p.l > p.r) continue;
+            if (p.l <= x && x <= p.r) top = i;
+            if (p.l > x && p.l < nx) nx = p.l;
+            if (p.r + 1 > x && p.r + 1 < nx) nx = p.r + 1;
+        }
+        for (int k = 0; k < nholes; k++) {
+            const UiRect& h = holes[k];
+            if (h.w <= 0 || y < h.y || y >= h.y + h.h) continue;
+            const int hl = h.x, hr = h.x + h.w - 1;
+            if (hl <= x && x <= hr) hole = true;
+            if (hl > x && hl < nx) nx = hl;
+            if (hr + 1 > x && hr + 1 < nx) nx = hr + 1;
+        }
+        const bool paint = top >= 0 && !hole;
+        if (run && (!paint || s[top].col != runCol)) {
+            c.fillRect(runX, y, x - runX, 1, runCol);
+            run = false;
+        }
+        if (paint && !run) {
+            run = true;
+            runX = x;
+            runCol = s[top].col;
+        }
+        x = nx;
+    }
+    if (run) c.fillRect(runX, y, x - runX, 1, runCol);
+}
+
+// A round rect painted with its corners in bg: the whole rect (x, y, w, h) written once, but
+// for the holes.
+template<class C>
+void ui_round_on(C& c, int x, int y, int w, int h, int r, uint16_t col, uint16_t bg, const UiRect* holes = nullptr,
+                 int nholes = 0)
+{
+    for (int yy = y; yy < y + h; yy++) {
+        const UiSpan s[2] = {{x, x + w - 1, bg}, ui_round_span(x, y, w, h, r, yy, col)};
+        ui_spans(c, yy, s, 2, holes, nholes);
+    }
+}
+
+// ui_text with the cells: fg on bg, every pixel of the cells written once.
+template<class C>
+int ui_text_on(C& c, uint8_t font, const char* s, int x, int y, uint16_t fg, uint16_t bg, int maxChars = -1)
+{
+    if (!s) return 0;
+    c.setTextFont(font);
+    const int n = ui_strlen(s);
+    if (maxChars < 0 || n <= maxChars) return int(c.drawTextOn(s, x, y, fg, bg));
+    char buf[96];
+    const int k = maxChars < int(sizeof buf) - 1 ? maxChars : int(sizeof buf) - 1;
+    for (int i = 0; i < k; i++) buf[i] = s[i];
+    buf[k] = 0;
+    return int(c.drawTextOn(buf, x, y, fg, bg));
+}
+
+// The cells ui_text would paint: font 0 is 6x8, 1 8x8, 2 8x14.
+inline UiRect ui_text_rect(uint8_t font, const char* s, int x, int y, int maxChars = -1)
+{
+    int n = ui_strlen(s);
+    if (maxChars >= 0 && n > maxChars) n = maxChars < 95 ? maxChars : 95;     // ui_text's cut
+    const int fw = font == 0 ? 6 : 8, fh = font == 2 ? 14 : 8;
+    return {x, y, n * fw, fh};
+}
+
+// The background of a list row or a popup's option row: fp holds a 15-high face at (+1, +1)
+// and the focus ring around it. As fp cleared to win, then a card_lo r1 zebra band (zebra) or,
+// selected, a sel_ring r2 ring on fp and a sel r2 face; well: a card_lo r1 well for the row
+// icon at (+5, +2), 36x13. Each pixel written once, but for the holes.
+template<class C>
+UiRect ui_band_bg(C& c, UiRect fp, bool zebra, bool selected, const UiRect* holes = nullptr, int nholes = 0,
+                  bool well = false)
 {
     const MenuTheme& t = theme();
-    if (clear) c.fillScreen(MC_K);
-    for (int j = 0; j < UI_WH + 2; j++) {
-        const int y = UI_WY + j;
-        int wl = 0, wr = -1;                    // the window's span on this row, if any
-        if (j < UI_WH) {
-            const int k = MenuCanvas::roundInset(3, j, UI_WH);
-            wl = UI_WX + k;
-            wr = UI_WX + UI_WW - 1 - k;
-            if (j == 0 || j == UI_WH - 1) {
-                c.fillRect(wl, y, wr - wl + 1, 1, t.line);
-            } else {
-                const int ki = MenuCanvas::roundInset(3, j - 1, UI_WH - 2);
-                const int il = UI_WX + 1 + ki, ir = UI_WX + UI_WW - 2 - ki;
-                c.fillRect(wl, y, il - wl, 1, t.line);
-                c.fillRect(il, y, ir - il + 1, 1, t.win);
-                c.fillRect(ir + 1, y, wr - ir, 1, t.line);
-            }
+    const int x = fp.x + 1, y = fp.y + 1, w = fp.w - 2;
+    for (int yy = fp.y; yy < fp.y + fp.h; yy++) {
+        UiSpan s[5];
+        int n = 0;
+        s[n++] = {fp.x, fp.x + fp.w - 1, t.win};
+        if (selected) {
+            n += ui_outline_spans(s + n, fp.x, fp.y, fp.w, fp.h, 2, yy, t.sel_ring);
+            s[n++] = ui_round_span(x, y, w, 15, 2, yy, t.sel);
+        } else if (zebra) {
+            s[n++] = ui_round_span(x, y, w, 15, 1, yy, t.card_lo);
         }
-        if (clear || j < 2) continue;
-        const int ks = MenuCanvas::roundInset(3, j - 2, UI_WH);
-        const int sl = UI_WX + 2 + ks, sr = UI_WX + 2 + UI_WW - 1 - ks;
-        if (wr < wl) {
-            c.fillRect(sl, y, sr - sl + 1, 1, MC_K);
-            continue;
-        }
-        if (sl < wl) c.fillRect(sl, y, wl - sl, 1, MC_K);
-        if (sr > wr) c.fillRect(wr + 1 > sl ? wr + 1 : sl, y, sr - (wr + 1 > sl ? wr + 1 : sl) + 1, 1, MC_K);
+        if (well) s[n++] = ui_round_span(x + 4, y + 1, 36, 13, 1, yy, t.card_lo);
+        ui_spans(c, yy, s, n, holes, nholes);
+    }
+    return fp;
+}
+
+// The window (STYLE_GUIDE 2): black around it when clear (the whole screen is the footprint
+// then), its K shadow at (+2,+2), the line rim and the win fill, all r3: the pixels of those
+// round rects drawn in that order (after a clear, the shadow is black already), each written
+// once. sepY >= 0: that row of the fill is card, the rows under it below (the footers). The
+// holes are left for the caller, who paints each of them whole.
+template<class C>
+UiRect ui_window(C& c, bool clear = true, const UiRect* holes = nullptr, int nholes = 0, int sepY = -1,
+                 uint16_t below = theme().win)
+{
+    const MenuTheme& t = theme();
+    const int y0 = clear ? 0 : UI_WY, y1 = clear ? DISPLAY_HEIGHT : UI_WY + UI_WH + 2;
+    for (int y = y0; y < y1; y++) {
+        UiSpan s[3];
+        int n = 0;
+        if (clear) s[n++] = {0, DISPLAY_WIDTH - 1, MC_K};
+        else s[n++] = ui_round_span(UI_WX + 2, UI_WY + 2, UI_WW, UI_WH, 3, y, MC_K);
+        s[n++] = ui_round_span(UI_WX, UI_WY, UI_WW, UI_WH, 3, y, t.line);
+        const uint16_t fill = y == sepY ? t.card : sepY >= 0 && y > sepY ? below : t.win;
+        s[n++] = ui_round_span(UI_WX + 1, UI_WY + 1, UI_WW - 2, UI_WH - 2, 3, y, fill);
+        ui_spans(c, y, s, n, holes, nholes);
     }
     if (clear) return {0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT};
     return {UI_WX, UI_WY, UI_WW + 2, UI_WH + 2};
@@ -756,25 +886,33 @@ UiRect ui_window(C& c, bool clear = true)
 // A chip (STYLE_GUIDE 2.1): 8x8 chip_fg text on a chip_bg r1 box 11 high, padding 5.
 inline int ui_chip_width(const char* s) { return ui_strlen(s) * 8 + 10; }
 
+// bg >= 0: the whole box written once, its corners bg.
 template<class C>
-UiRect ui_chip(C& c, int x, int y, const char* s)
+UiRect ui_chip(C& c, int x, int y, const char* s, int bg = -1)
 {
     const MenuTheme& t = theme();
     const int w = ui_chip_width(s);
-    c.fillRoundRect(x, y, w, 11, 1, t.chip_bg);
-    ui_text(c, 1, s, x + 5, y + 2, t.chip_fg);
+    if (bg < 0) {
+        c.fillRoundRect(x, y, w, 11, 1, t.chip_bg);
+        ui_text(c, 1, s, x + 5, y + 2, t.chip_fg);
+    } else {
+        const UiRect cell = ui_text_rect(1, s, x + 5, y + 2);
+        ui_round_on(c, x, y, w, 11, 1, t.chip_bg, uint16_t(bg), &cell, 1);
+        ui_text_on(c, 1, s, x + 5, y + 2, t.chip_fg, t.chip_bg);
+    }
     return {x, y, w, 11};
 }
 
-// The header's WiFi glyph alone (a change of state): its 32x12 slot cleared to head, then
-// the glyph, dim when not wifi. Returns the slot.
+// The header's WiFi glyph alone (a change of state): its 32x12 slot, the glyph (dim when not
+// wifi) on head, each pixel written once. Returns the slot.
+static_assert(2 * RICON_WIFI.w == 32 && RICON_WIFI.h == 12, "the WiFi glyph fills its slot");
+inline UiRect ui_header_wifi_rect() { return {UI_WX + UI_WW - 42, UI_WY + 5, 32, 12}; }
 template<class C>
 UiRect ui_header_wifi(C& c, bool wifi)
 {
     const MenuTheme& t = theme();
-    const UiRect r = {UI_WX + UI_WW - 42, UI_WY + 5, 32, 12};
-    c.fillRect(r.x, r.y, r.w, r.h, t.head);
-    c.drawIcon(&RICON_WIFI, r.x, r.y, t.head, !wifi);
+    const UiRect r = ui_header_wifi_rect();
+    c.drawIconOn(&RICON_WIFI, r.x, r.y, t.head, t.head, !wifi);
     return r;
 }
 
@@ -799,22 +937,43 @@ inline int ui_header_title_cols(const char* const* chips, int nchips)
 // title (cut to ui_header_title_cols), nchips status chips right-aligned 84 px before the
 // window's edge, the SD glyph (when sd) and the WiFi glyph (dim when not wifi). chips may be
 // null when nchips is 0.
+// What ui_header paints, all of it: the two holes a window leaves for it.
+constexpr int UI_HEADER_HOLES = 2;
+inline void ui_header_holes(UiRect* out)
+{
+    out[0] = {UI_WX + 4, UI_WY + 1, UI_WW - 8, 2};      // the r3 corner's rows
+    out[1] = {UI_WX + 1, UI_WY + 3, UI_WW - 2, 18};     // the band and its line
+}
+
 template<class C>
 UiRect ui_header(C& c, const char* title, const char* const* chips, int nchips, bool sd, bool wifi)
 {
     const MenuTheme& t = theme();
-    c.fillRect(UI_WX + 4, UI_WY + 1, UI_WW - 8, 2, t.head);         // the r3 corner's rows
-    c.fillRect(UI_WX + 1, UI_WY + 3, UI_WW - 2, 17, t.head);
-    c.fillRect(UI_WX + 1, UI_WY + 20, UI_WW - 2, 1, t.line);
+    // The head band with holes for the chips and the glyphs, which then paint their boxes whole.
+    constexpr int kMaxChips = 4;
+    if (!chips) nchips = 0;
+    if (nchips > kMaxChips) nchips = kMaxChips;
+    UiRect holes[kMaxChips + 2];
+    int nh = 0;
+    const int chipsX = ui_header_chips_x(chips, nchips);
+    for (int i = 0, x = chipsX; i < nchips; i++) {
+        holes[nh++] = {x, UI_WY + 6, ui_chip_width(chips[i]), 11};
+        x += ui_chip_width(chips[i]) + 4;
+    }
+    const UiRect sdBox = {UI_WX + UI_WW - 76, UI_WY + 5, 2 * RICON_SD.w, RICON_SD.h};
+    if (sd) holes[nh++] = sdBox;
+    holes[nh++] = ui_header_wifi_rect();
+    for (int y = UI_WY + 1; y <= UI_WY + 20; y++) {
+        UiSpan s = {UI_WX + 1, UI_WX + UI_WW - 2, y == UI_WY + 20 ? t.line : t.head};
+        if (y < UI_WY + 3) s = {UI_WX + 4, UI_WX + UI_WW - 5, t.head};
+        ui_spans(c, y, &s, 1, holes, nh);
+    }
     static const uint16_t kWord[4] = {MC_MRED, MC_GOLD, MC_GREEN, MC_SKY};
     static const char* const kLetters[4] = {"C", "o", "C", "o"};
     for (int k = 0; k < 4; k++) ui_faux_bold(c, kLetters[k], UI_WX + 6 + k * 9, UI_WY + 4, kWord[k], 2);
     if (title) ui_faux_bold(c, title, UI_WX + 50, UI_WY + 4, t.text, 2, ui_header_title_cols(chips, nchips), UI_TITLE_PITCH);
-    if (nchips > 0 && chips) {
-        int x = ui_header_chips_x(chips, nchips);
-        for (int i = 0; i < nchips; i++) x += ui_chip(c, x, UI_WY + 6, chips[i]).w + 4;
-    }
-    if (sd) c.drawIcon(&RICON_SD, UI_WX + UI_WW - 76, UI_WY + 5, t.head);
+    for (int i = 0; i < nchips; i++) ui_chip(c, holes[i].x, UI_WY + 6, chips[i], t.head);
+    if (sd) c.drawIconOn(&RICON_SD, sdBox.x, sdBox.y, t.head, t.head);
     ui_header_wifi(c, wifi);
     return {UI_WX + 1, UI_WY + 1, UI_WW - 2, 20};
 }
@@ -827,14 +986,26 @@ struct UiKey {
 
 // A keycap (STYLE_GUIDE 5.5): G face r1 10 high with a W top highlight, D side 1 px lower,
 // 8x8 K label. Footprint (x, y, the returned width, 12).
+// bg >= 0: the whole box written once, what the cap does not cover bg.
 template<class C>
-int ui_keycap(C& c, int x, int y, const char* label)
+int ui_keycap(C& c, int x, int y, const char* label, int bg = -1)
 {
     const int w = ui_strlen(label) * 8 + 8;
-    c.fillRoundRect(x, y + 1, w, 11, 1, MC_D);
-    c.fillRoundRect(x, y, w, 10, 1, MC_G);
-    c.fillRect(x + 2, y, w - 4, 1, MC_W);
-    ui_text(c, 1, label, x + 4, y + 1, MC_K);
+    if (bg < 0) {
+        c.fillRoundRect(x, y + 1, w, 11, 1, MC_D);
+        c.fillRoundRect(x, y, w, 10, 1, MC_G);
+        c.fillRect(x + 2, y, w - 4, 1, MC_W);
+        ui_text(c, 1, label, x + 4, y + 1, MC_K);
+        return w;
+    }
+    const UiRect cell = ui_text_rect(1, label, x + 4, y + 1);
+    for (int yy = y; yy < y + 12; yy++) {
+        const UiSpan s[4] = {{x, x + w - 1, uint16_t(bg)}, ui_round_span(x, y + 1, w, 11, 1, yy, MC_D),
+                             ui_round_span(x, y, w, 10, 1, yy, MC_G),
+                             yy == y ? UiSpan{x + 2, x + w - 3, MC_W} : UiSpan{1, 0, 0}};
+        ui_spans(c, yy, s, 4, &cell, 1);
+    }
+    ui_text_on(c, 1, label, x + 4, y + 1, MC_K, MC_G);
     return w;
 }
 
@@ -847,17 +1018,33 @@ inline int ui_keybar_width(const UiKey* keys, int n)
 
 // The key bar (STYLE_GUIDE 5.5): the band (UI_WX+4 .. the window's inner edge less 4, y ..
 // y+11) cleared to bg, then the keys centred in the window, 14 px between pairs.
+// Each pixel is written once: the band has holes for the caps and the words.
+inline UiRect ui_keybar_rect(int y = UI_KEYBAR_Y) { return {UI_WX + 4, y, UI_WW - 8, 12}; }
 template<class C>
 UiRect ui_keybar(C& c, const UiKey* keys, int n, int y = UI_KEYBAR_Y, uint16_t bg = theme().win)
 {
     const MenuTheme& t = theme();
-    c.fillRect(UI_WX + 4, y, UI_WW - 8, 12, bg);
+    constexpr int kMax = 8;
+    if (n > kMax) n = kMax;
+    UiRect holes[2 * kMax];
     int x = UI_WX + (UI_WW - ui_keybar_width(keys, n)) / 2;
     for (int i = 0; i < n; i++) {
-        x += ui_keycap(c, x, y, keys[i].cap) + 4;
-        x += ui_text(c, 1, keys[i].action, x, y + 1, t.dim) + 14;
+        const int cw = ui_strlen(keys[i].cap) * 8 + 8;
+        holes[2 * i] = {x, y, cw, 12};
+        x += cw + 4;
+        holes[2 * i + 1] = ui_text_rect(1, keys[i].action, x, y + 1);
+        x += holes[2 * i + 1].w + 14;
     }
-    return {UI_WX + 4, y, UI_WW - 8, 12};
+    const UiRect band = ui_keybar_rect(y);
+    for (int yy = y; yy < y + 12; yy++) {
+        const UiSpan s = {band.x, band.x + band.w - 1, bg};
+        ui_spans(c, yy, &s, 1, holes, 2 * n);
+    }
+    for (int i = 0; i < n; i++) {
+        ui_keycap(c, holes[2 * i].x, y, keys[i].cap, bg);
+        ui_text_on(c, 1, keys[i].action, holes[2 * i + 1].x, y + 1, t.dim, bg);
+    }
+    return band;
 }
 
 // A card (STYLE_GUIDE 5.2), w x h at (x, y). Normal: card_lo r2 shadow at (+1,+2), card r2
@@ -879,42 +1066,117 @@ UiRect ui_card(C& c, int x, int y, int w, int h, bool selected)
     return {x - 2, y - 2, w + 4, h + 4};
 }
 
+// ui_card with its whole footprint written once, what the card does not cover bg, but for the
+// holes (the caller paints them whole).
+template<class C>
+UiRect ui_card_on(C& c, int x, int y, int w, int h, bool selected, uint16_t bg, const UiRect* holes = nullptr,
+                  int nholes = 0)
+{
+    const MenuTheme& t = theme();
+    for (int yy = y - 2; yy < y + h + 2; yy++) {
+        UiSpan s[5];
+        int n = 0;
+        s[n++] = {x - 2, x + w + 1, bg};
+        if (selected) {
+            n += ui_outline_spans(s + n, x - 2, y - 2, w + 4, h + 4, 3, yy, t.sel_ring);
+            s[n++] = ui_round_span(x, y, w, h, 2, yy, t.sel);
+        } else {
+            s[n++] = ui_round_span(x + 1, y + 2, w, h, 2, yy, t.card_lo);
+            s[n++] = ui_round_span(x, y, w, h, 2, yy, t.card);
+            if (yy == y) s[n++] = {x + 4, x + w - 5, t.card_hi};
+        }
+        ui_spans(c, yy, s, n, holes, nholes);
+    }
+    return {x - 2, y - 2, w + 4, h + 4};
+}
+
 // The inline controls (STYLE_GUIDE 5.4) are placed on a list row: rx is the right edge
 // (exclusive) they are aligned to, the row's x + width - 8; rowY is the row's top.
 
 // Pill: "value ►", 8x8 chip_fg on a chip_bg r1 box 11 high, padding 5.
+// The controls take bg >= 0 to paint their whole rect (ui_*_rect) once, what they do not cover
+// bg (the row's face), for a row that leaves them a hole.
+inline UiRect ui_pill_rect(int rx, int rowY, const char* value)
+{
+    const int w = (ui_strlen(value) + 2) * 8 + 10;
+    return {rx - w, rowY + 2, w, 11};
+}
 template<class C>
-UiRect ui_pill(C& c, int rx, int rowY, const char* value)
+UiRect ui_pill(C& c, int rx, int rowY, const char* value, int bg = -1)
 {
     const MenuTheme& t = theme();
     const int n = ui_strlen(value);
-    const int w = (n + 2) * 8 + 10, x = rx - w, y = rowY + 2;
-    c.fillRoundRect(x, y, w, 11, 1, t.chip_bg);
-    ui_text(c, 1, value, x + 5, y + 2, t.chip_fg);
-    ui_text(c, 1, "\x10", x + 5 + (n + 1) * 8, y + 2, t.chip_fg);
-    return {x, y, w, 11};
+    const UiRect r = ui_pill_rect(rx, rowY, value);
+    const int x = r.x, y = r.y, w = r.w;
+    if (bg < 0) {
+        c.fillRoundRect(x, y, w, 11, 1, t.chip_bg);
+        ui_text(c, 1, value, x + 5, y + 2, t.chip_fg);
+        ui_text(c, 1, "\x10", x + 5 + (n + 1) * 8, y + 2, t.chip_fg);
+        return r;
+    }
+    const UiRect cells[2] = {ui_text_rect(1, value, x + 5, y + 2), {x + 5 + (n + 1) * 8, y + 2, 8, 8}};
+    ui_round_on(c, x, y, w, 11, 1, t.chip_bg, uint16_t(bg), cells, 2);
+    ui_text_on(c, 1, value, x + 5, y + 2, t.chip_fg, t.chip_bg);
+    ui_text_on(c, 1, "\x10", cells[1].x, y + 2, t.chip_fg, t.chip_bg);
+    return r;
 }
 
 // Toggle: a 26x10 r1 track, MGREEN on or D off, and a 10x8 W r1 knob right (on) or left.
+inline UiRect ui_toggle_rect(int rx, int rowY) { return {rx - 26, rowY + 3, 26, 10}; }
 template<class C>
-UiRect ui_toggle(C& c, int rx, int rowY, bool on)
+UiRect ui_toggle(C& c, int rx, int rowY, bool on, int bg = -1)
 {
     const int x = rx - 26, y = rowY + 3;
-    c.fillRoundRect(x, y, 26, 10, 1, on ? MC_MGREEN : MC_D);
-    c.fillRoundRect(x + (on ? 14 : 2), y + 1, 10, 8, 1, MC_W);
+    if (bg < 0) {
+        c.fillRoundRect(x, y, 26, 10, 1, on ? MC_MGREEN : MC_D);
+        c.fillRoundRect(x + (on ? 14 : 2), y + 1, 10, 8, 1, MC_W);
+        return {x, y, 26, 10};
+    }
+    for (int yy = y; yy < y + 10; yy++) {
+        const UiSpan s[3] = {{x, x + 25, uint16_t(bg)}, ui_round_span(x, y, 26, 10, 1, yy, on ? MC_MGREEN : MC_D),
+                             ui_round_span(x + (on ? 14 : 2), y + 1, 10, 8, 1, yy, MC_W)};
+        ui_spans(c, yy, s, 3);
+    }
     return {x, y, 26, 10};
 }
 
 // Segmented: a K r1 tray 13 high, one segment of len*8+12 an option. The active one is
 // filled YELLOW when the row has focus, else accent, with K text; the others G text.
-template<class C>
-UiRect ui_segmented(C& c, int rx, int rowY, const char* const* opts, int n, int cur, bool focused)
+inline UiRect ui_segmented_rect(int rx, int rowY, const char* const* opts, int n)
 {
-    const MenuTheme& t = theme();
     int total = 0;
     for (int i = 0; i < n; i++) total += ui_strlen(opts[i]) * 8 + 12;
-    int x = rx - total;
-    const UiRect fp = {x - 1, rowY + 1, total + 2, 13};
+    return {rx - total - 1, rowY + 1, total + 2, 13};
+}
+template<class C>
+UiRect ui_segmented(C& c, int rx, int rowY, const char* const* opts, int n, int cur, bool focused, int bg = -1)
+{
+    const MenuTheme& t = theme();
+    const UiRect fp = ui_segmented_rect(rx, rowY, opts, n);
+    int x = fp.x + 1;
+    if (bg >= 0) {
+        constexpr int kMax = 6;
+        UiRect cells[kMax];
+        int ax = 0, aw = 0;
+        for (int i = 0, sx = x; i < n && i < kMax; i++) {
+            const int w = ui_strlen(opts[i]) * 8 + 12;
+            cells[i] = ui_text_rect(1, opts[i], sx + 6, rowY + 4);
+            if (i == cur) {
+                ax = sx;
+                aw = w;
+            }
+            sx += w;
+        }
+        const uint16_t act = focused ? MC_YELLOW : t.accent;
+        for (int yy = fp.y; yy < fp.y + fp.h; yy++) {
+            const UiSpan s[3] = {{fp.x, fp.x + fp.w - 1, uint16_t(bg)}, ui_round_span(fp.x, fp.y, fp.w, fp.h, 1, yy, MC_K),
+                                 aw ? ui_round_span(ax, rowY + 2, aw, 11, 1, yy, act) : UiSpan{1, 0, 0}};
+            ui_spans(c, yy, s, 3, cells, n < kMax ? n : kMax);
+        }
+        for (int i = 0; i < n && i < kMax; i++)
+            ui_text_on(c, 1, opts[i], cells[i].x, rowY + 4, i == cur ? MC_K : MC_G, i == cur ? act : MC_K);
+        return fp;
+    }
     c.fillRoundRect(fp.x, fp.y, fp.w, fp.h, 1, MC_K);
     for (int i = 0; i < n; i++) {
         const int w = ui_strlen(opts[i]) * 8 + 12;
@@ -957,8 +1219,9 @@ enum UiBadge : uint8_t {
 inline int ui_badge_pad(UiBadge kind) { return kind == UI_BADGE_COUNT ? 6 : kind == UI_BADGE_ON ? 4 : 2; }
 inline int ui_badge_width(UiBadge kind, const char* s) { return ui_strlen(s) * 8 + 2 * ui_badge_pad(kind); }
 
+// on >= 0: the whole box written once, its corners on.
 template<class C>
-UiRect ui_badge(C& c, int x, int y, UiBadge kind, const char* s)
+UiRect ui_badge(C& c, int x, int y, UiBadge kind, const char* s, int on = -1)
 {
     const int w = ui_badge_width(kind, s);
     uint16_t bg = MC_BADGE_FLOPPY, fg = MC_BADGE_TEXT;
@@ -968,8 +1231,14 @@ UiRect ui_badge(C& c, int x, int y, UiBadge kind, const char* s)
     } else if (kind == UI_BADGE_HD) {
         bg = MC_BADGE_HD;
     }
-    c.fillRoundRect(x, y, w, 10, 1, bg);
-    ui_text(c, 1, s, x + ui_badge_pad(kind), y + 1, fg);
+    if (on < 0) {
+        c.fillRoundRect(x, y, w, 10, 1, bg);
+        ui_text(c, 1, s, x + ui_badge_pad(kind), y + 1, fg);
+    } else {
+        const UiRect cell = ui_text_rect(1, s, x + ui_badge_pad(kind), y + 1);
+        ui_round_on(c, x, y, w, 10, 1, bg, uint16_t(on), &cell, 1);
+        ui_text_on(c, 1, s, cell.x, y + 1, fg, bg);
+    }
     return {x, y, w, 10};
 }
 
@@ -979,32 +1248,75 @@ UiRect ui_badge(C& c, int x, int y, UiBadge kind, const char* s)
 // clear the old footprint first.
 enum UiStatus : uint8_t { UI_STATUS_OFF, UI_STATUS_CONNECTING, UI_STATUS_CONNECTED };
 
-template<class C>
-UiRect ui_status(C& c, int rx, int rowY, UiStatus state, const char* label)
+// What ui_status paints with a bg: the dot, the label's cells and the arrow's. Returns 3.
+inline int ui_status_holes(UiRect* out, int rx, int rowY, const char* label)
 {
-    const MenuTheme& t = theme();
-    const uint16_t col = state == UI_STATUS_CONNECTED ? MC_GREEN : state == UI_STATUS_CONNECTING ? MC_ORANGE : MC_D;
     const int n = ui_strlen(label);
     int lx = rx - 94;
     if (lx + n * 8 > rx - 14) lx = rx - 14 - n * 8;
-    c.fillRect(lx - 10, rowY + 6, 6, 4, col);
-    ui_text(c, 1, label, lx, rowY + 4, col);
-    ui_text(c, 1, "\x10", rx - 8, rowY + 4, t.dim);
+    out[0] = {lx - 10, rowY + 6, 6, 4};
+    out[1] = {lx, rowY + 4, n * 8, 8};
+    out[2] = {rx - 8, rowY + 4, 8, 8};
+    return 3;
+}
+template<class C>
+UiRect ui_status(C& c, int rx, int rowY, UiStatus state, const char* label, int bg = -1)
+{
+    const MenuTheme& t = theme();
+    const uint16_t col = state == UI_STATUS_CONNECTED ? MC_GREEN : state == UI_STATUS_CONNECTING ? MC_ORANGE : MC_D;
+    UiRect h[3];
+    ui_status_holes(h, rx, rowY, label);
+    const int lx = h[1].x;
+    c.fillRect(h[0].x, h[0].y, h[0].w, h[0].h, col);
+    if (bg < 0) {
+        ui_text(c, 1, label, lx, rowY + 4, col);
+        ui_text(c, 1, "\x10", rx - 8, rowY + 4, t.dim);
+    } else {
+        ui_text_on(c, 1, label, lx, rowY + 4, col, uint16_t(bg));
+        ui_text_on(c, 1, "\x10", rx - 8, rowY + 4, t.dim, uint16_t(bg));
+    }
     return {lx - 10, rowY + 4, rx - (lx - 10), 8};
 }
 
 // Help panel (STYLE_GUIDE 5.3): panel r2, 22 high, a faux-bold CYAN "i" in 8x14, then two
 // 8x8 lines, text then dim, cut to the panel's width.
+// bg >= 0: the whole rect written once, its corners bg (the lines' cells but once).
 template<class C>
-UiRect ui_help_panel(C& c, int x, int y, int w, const char* line1, const char* line2)
+UiRect ui_help_panel(C& c, int x, int y, int w, const char* line1, const char* line2, int bg = -1)
 {
     const MenuTheme& t = theme();
-    c.fillRoundRect(x, y, w, 22, 2, t.panel);
-    ui_faux_bold(c, "i", x + 8, y + 3, MC_CYAN, 2);
     const int cols = (w - 32) / 8;
-    ui_text(c, 1, line1, x + 24, y + 3, t.text, cols);
-    ui_text(c, 1, line2, x + 24, y + 12, t.dim, cols);
+    if (bg < 0) {
+        c.fillRoundRect(x, y, w, 22, 2, t.panel);
+        ui_faux_bold(c, "i", x + 8, y + 3, MC_CYAN, 2);
+        ui_text(c, 1, line1, x + 24, y + 3, t.text, cols);
+        ui_text(c, 1, line2, x + 24, y + 12, t.dim, cols);
+        return {x, y, w, 22};
+    }
+    const UiRect cells[2] = {ui_text_rect(1, line1, x + 24, y + 3, cols), ui_text_rect(1, line2, x + 24, y + 12, cols)};
+    ui_round_on(c, x, y, w, 22, 2, t.panel, uint16_t(bg), cells, 2);
+    ui_faux_bold(c, "i", x + 8, y + 3, MC_CYAN, 2);
+    ui_text_on(c, 1, line1, x + 24, y + 3, t.text, t.panel, cols);
+    ui_text_on(c, 1, line2, x + 24, y + 12, t.dim, t.panel, cols);
     return {x, y, w, 22};
+}
+
+// The help panel's two lines alone (a move): each over the old one, and the old one's cells
+// past the new one's end back to panel. Returns the lines' band.
+template<class C>
+UiRect ui_help_lines(C& c, int x, int y, int w, const char* line1, const char* line2, const char* old1, const char* old2)
+{
+    const MenuTheme& t = theme();
+    const int cols = (w - 32) / 8;
+    const char* const now[2] = {line1, line2};
+    const char* const was[2] = {old1, old2};
+    for (int i = 0; i < 2; i++) {
+        const int ly = y + 3 + 9 * i;
+        const int n = ui_text_rect(1, now[i], x + 24, ly, cols).w, o = ui_text_rect(1, was[i], x + 24, ly, cols).w;
+        ui_text_on(c, 1, now[i], x + 24, ly, i == 0 ? t.text : t.dim, t.panel, cols);
+        if (o > n) c.fillRect(x + 24 + n, ly, o - n, 8, t.panel);
+    }
+    return {x + 24, y + 3, cols * 8, 17};
 }
 
 // Modal dialog (STYLE_GUIDE 5.6). Buttons: [0] the secondary (Cancel), [1] the primary;
@@ -1059,21 +1371,28 @@ UiRect ui_dialog_buttons(C& c, const UiDialog& d)
     const UiRect b = ui_dialog_box(d);
     const int by = b.y + b.h - 34;
     const UiRect band = {b.x + b.w - 200, by - 2, 192, 20};
-    c.fillRect(band.x, band.y, band.w, band.h, t.win);
-    if (d.buttons[0]) {
-        const int bx = b.x + b.w - 196;
-        c.fillRoundRect(bx, by, 84, 16, 2, MC_D);
-        c.drawRoundRect(bx, by, 84, 16, 2, MC_G);
-        ui_text(c, 1, d.buttons[0], bx + 42 - ui_strlen(d.buttons[0]) * 4, by + 4, MC_W);
-        if (d.focus == 0) c.drawRoundRect(bx - 2, by - 2, 88, 20, 3, MC_W);
+    // The band and both buttons as layers, each pixel once; the secondary's label a hole.
+    const int b0 = b.x + b.w - 196, b1 = b.x + b.w - 100;
+    const UiRect cell = d.buttons[0] ? ui_text_rect(1, d.buttons[0], b0 + 42 - ui_strlen(d.buttons[0]) * 4, by + 4)
+                                     : UiRect{0, 0, 0, 0};
+    for (int y = band.y; y < band.y + band.h; y++) {
+        UiSpan s[10];
+        int n = 0;
+        s[n++] = {band.x, band.x + band.w - 1, t.win};
+        if (d.buttons[0]) {
+            s[n++] = ui_round_span(b0, by, 84, 16, 2, y, MC_D);
+            n += ui_outline_spans(s + n, b0, by, 84, 16, 2, y, MC_G);
+            if (d.focus == 0) n += ui_outline_spans(s + n, b0 - 2, by - 2, 88, 20, 3, y, MC_W);
+        }
+        if (d.buttons[1]) {
+            s[n++] = ui_round_span(b1, by, 88, 16, 2, y, d.destructive ? MC_DESTRUCTIVE : t.sel);
+            if (d.destructive && y == by + 1) s[n++] = {b1 + 4, b1 + 83, MC_DESTRUCTIVE_HI};
+            if (d.focus == 1) n += ui_outline_spans(s + n, b1 - 2, by - 2, 92, 20, 3, y, MC_W);
+        }
+        ui_spans(c, y, s, n, &cell, 1);
     }
-    if (d.buttons[1]) {
-        const int bx = b.x + b.w - 100;
-        c.fillRoundRect(bx, by, 88, 16, 2, d.destructive ? MC_DESTRUCTIVE : t.sel);
-        if (d.destructive) c.fillRect(bx + 4, by + 1, 80, 1, MC_DESTRUCTIVE_HI);
-        ui_faux_bold(c, d.buttons[1], bx + 44 - ui_strlen(d.buttons[1]) * 4, by + 4, MC_W, 1);
-        if (d.focus == 1) c.drawRoundRect(bx - 2, by - 2, 92, 20, 3, MC_W);
-    }
+    if (d.buttons[0]) ui_text_on(c, 1, d.buttons[0], cell.x, by + 4, MC_W, MC_D);
+    if (d.buttons[1]) ui_faux_bold(c, d.buttons[1], b1 + 44 - ui_strlen(d.buttons[1]) * 4, by + 4, MC_W, 1);
     return band;
 }
 
@@ -1087,28 +1406,46 @@ constexpr int UI_DLG_MSG_COLS = 31;
 // the message lines in 8x8 dim at +32/+42/+52, the buttons (or nothing, for the option
 // rows the caller draws), and the 6x8 hint centred at the bottom. The footprint is
 // ui_dialog_rect(d). Returns the y where the option rows start.
+// Each pixel is written once but for the holes: the glyph, the message and hint cells and the
+// button band, painted whole after the layers, and the caller's (holes, nholes: the option
+// rows it paints whole next).
 template<class C>
-int ui_dialog(C& c, const UiDialog& d)
+int ui_dialog(C& c, const UiDialog& d, const UiRect* extra = nullptr, int nextra = 0)
 {
     const MenuTheme& t = theme();
     const UiRect b = ui_dialog_box(d);
-    c.fillRoundRect(b.x + 3, b.y + 3, b.w, b.h, 3, MC_K);
-    c.fillRoundRect(b.x, b.y, b.w, b.h, 3, t.warn);
-    c.fillRoundRect(b.x + 1, b.y + 1, b.w - 2, b.h - 2, 3, t.win);
-    c.fillRect(b.x + 4, b.y + 1, b.w - 8, 3, t.warn);
-    if (d.glyph) c.drawIcon(d.glyph, b.x + 10, b.y + 12, t.icon_shadow);
+    const char* hint = d.hint ? d.hint
+                              : d.options > 0 ? "\x18\x19 choose  ENTER confirm  ESC cancel"
+                                              : "\x1b\x1a choose  ENTER confirm  ESC cancel";
+    const int hintX = b.x + b.w / 2 - ui_strlen(hint) * 3, hintY = b.y + b.h - 10, hintCols = (b.w - 8) / 6;
+    constexpr int kMaxExtra = 4;
+    UiRect holes[7 + kMaxExtra];
+    int nh = 0;
+    if (d.glyph) holes[nh++] = {b.x + 10, b.y + 12, 2 * d.glyph->w, d.glyph->h};
+    for (int i = 0, ly = b.y + 32; i < 4; i++) {
+        if (!d.lines[i] || !d.lines[i][0]) continue;
+        holes[nh++] = ui_text_rect(1, d.lines[i], b.x + 80, ly, UI_DLG_MSG_COLS);
+        ly += 10;
+    }
+    if (d.options <= 0) holes[nh++] = {b.x + b.w - 200, b.y + b.h - 36, 192, 20};
+    holes[nh++] = ui_text_rect(0, hint, hintX, hintY, hintCols);
+    for (int i = 0; i < nextra && i < kMaxExtra; i++) holes[nh++] = extra[i];
+    for (int y = b.y; y < b.y + b.h + 3; y++) {
+        const UiSpan s[4] = {ui_round_span(b.x + 3, b.y + 3, b.w, b.h, 3, y, MC_K), ui_round_span(b.x, b.y, b.w, b.h, 3, y, t.warn),
+                             ui_round_span(b.x + 1, b.y + 1, b.w - 2, b.h - 2, 3, y, t.win),
+                             y >= b.y + 1 && y <= b.y + 3 ? UiSpan{b.x + 4, b.x + b.w - 5, t.warn} : UiSpan{1, 0, 0}};
+        ui_spans(c, y, s, 4, holes, nh);
+    }
+    if (d.glyph) c.drawIconOn(d.glyph, b.x + 10, b.y + 12, t.icon_shadow, t.win);
     if (d.title) ui_faux_bold(c, d.title, b.x + 80, b.y + 12, t.text, 2, UI_DLG_TITLE_COLS, UI_TITLE_PITCH);
     int ly = b.y + 32;
     for (const char* l : d.lines) {
         if (!l || !l[0]) continue;
-        ui_text(c, 1, l, b.x + 80, ly, t.dim, UI_DLG_MSG_COLS);
+        ui_text_on(c, 1, l, b.x + 80, ly, t.dim, t.win, UI_DLG_MSG_COLS);
         ly += 10;
     }
     if (d.options <= 0) ui_dialog_buttons(c, d);
-    const char* hint = d.hint ? d.hint
-                              : d.options > 0 ? "\x18\x19 choose  ENTER confirm  ESC cancel"
-                                              : "\x1b\x1a choose  ENTER confirm  ESC cancel";
-    ui_text(c, 0, hint, b.x + b.w / 2 - ui_strlen(hint) * 3, b.y + b.h - 10, MC_G, (b.w - 8) / 6);
+    ui_text_on(c, 0, hint, hintX, hintY, MC_G, t.win, hintCols);
     return b.y + ui_dialog_options_offset(d);
 }
 
@@ -1161,12 +1498,16 @@ UiRect ui_dialog_option(C& c, const UiDialog& d, int i, const char* label, const
     const MenuTheme& t = theme();
     const UiRect fp = ui_dialog_option_rect(d, i);
     const int x = fp.x + 1, y = fp.y + 1, w = fp.w - 2;
-    c.fillRect(fp.x, fp.y, fp.w, fp.h, t.win);
     const uint16_t bg = selected ? t.sel : t.win;
-    if (selected) {
-        c.fillRoundRect(x, y, w, 15, 2, t.sel);
-        c.drawRoundRect(fp.x, fp.y, fp.w, fp.h, 2, t.sel_ring);
+    // The row's layers once, with holes for the two text cells.
+    UiRect cells[2];
+    int nc = 0;
+    if (value && value[0]) {
+        const UiRect v = ui_text_rect(1, value, 0, y + 4);
+        cells[nc++] = {x + w - 8 - v.w, y + 4, v.w, 8};
     }
+    cells[nc++] = ui_text_rect(2, label ? label : "", x + 8, y + 1);
+    ui_band_bg(c, fp, false, selected, cells, nc);
     c.setTextDatum(TL_DATUM);
     if (value && value[0]) {
         c.setTextFont(1);
@@ -1243,24 +1584,34 @@ UiRect ui_tile_badge(C& c, int idx, bool selected, UiBadge kind, const char* tex
 {
     const MenuTheme& t = theme();
     const UiRect r = ui_tile_badge_rect(idx);
-    c.fillRect(r.x, r.y, r.w, r.h, selected ? t.sel : t.card);
-    if (text && text[0]) ui_badge(c, r.x + r.w - ui_badge_width(kind, text), r.y, kind, text);
+    const uint16_t face = selected ? t.sel : t.card;
+    // The slot written once: the face left of the badge, then the badge whole.
+    const int bx = text && text[0] ? r.x + r.w - ui_badge_width(kind, text) : r.x + r.w;
+    if (bx > r.x) c.fillRect(r.x, r.y, bx - r.x, r.h, face);
+    if (text && text[0]) ui_badge(c, bx, r.y, kind, text, face);
     return r;
 }
 
 // Tile idx whole: its footprint cleared to win, the card, the large icon at (+34,+6) (its
 // shadow K on the selected card), the label in 8x14 centred at +44 (faux bold label_sel when
-// selected), and the badge.
+// selected), and the badge; each pixel written once but for the bold label's second copy.
 template<class C>
 UiRect ui_tile(C& c, int idx, const char* label, const MenuIcon* icon, bool selected, UiBadge kind, const char* badge)
 {
     const MenuTheme& t = theme();
     const UiRect fp = ui_tile_rect(idx);
     const int x = tileX(idx), y = tileY(idx);
-    c.fillRect(fp.x, fp.y, fp.w, fp.h, t.win);
-    ui_card(c, x, y, UI_TILE_W, UI_TILE_H, selected);
-    if (icon) c.drawIcon(icon, x + (UI_TILE_W - 2 * icon->w) / 2, y + 6, selected ? MC_K : t.icon_shadow);
     const uint16_t face = selected ? t.sel : t.card, fg = selected ? t.label_sel : t.text;
+    // The footprint written once: the card with holes for the icon, the label's cells and the
+    // badge slot, which are painted whole after it.
+    const int lw = ui_strlen(label) * 8;
+    UiRect holes[3];
+    int nh = 0;
+    if (icon) holes[nh++] = {x + (UI_TILE_W - 2 * icon->w) / 2, y + 6, 2 * icon->w, icon->h};
+    holes[nh++] = {x + UI_TILE_W / 2 - lw / 2, y + 44, lw, 14};
+    holes[nh++] = ui_tile_badge_rect(idx);
+    ui_card_on(c, x, y, UI_TILE_W, UI_TILE_H, selected, t.win, holes, nh);
+    if (icon) c.drawIconOn(icon, holes[0].x, y + 6, selected ? MC_K : t.icon_shadow, face);
     c.setTextFont(2);
     c.setTextColor(fg, face);
     c.setTextDatum(TC_DATUM);
@@ -1280,27 +1631,15 @@ UiRect ui_desc(C& c, const char* text)
 {
     const MenuTheme& t = theme();
     const UiRect r = ui_desc_rect();
-    c.fillRect(r.x, r.y, r.w, r.h, t.win);
     char line[UI_DESC_COLS + 1];
     snprintf(line, sizeof line, "\x10 %s", text ? text : "");
-    ui_text(c, 1, line, UI_WX + (UI_WW - ui_strlen(line) * 8) / 2, UI_DESC_Y, t.dim);
-    return r;
-}
-
-// The status bar's frame: a 1-px card separator at y 200, then foot down to the window's
-// last inner row (234), following the r3 corner of the window's fill.
-template<class C>
-UiRect ui_status_bar(C& c)
-{
-    const MenuTheme& t = theme();
-    c.fillRect(UI_WX + 1, UI_FOOT_SEP_Y_MAIN, UI_WW - 2, 1, t.card);
-    const int y0 = UI_FOOT_SEP_Y_MAIN + 1, last = UI_WY + UI_WH - 2;    // 201 .. 234
-    static const uint8_t kInset[3] = {6, 2, 1};                          // r3, from the bottom row
-    for (int y = y0; y <= last; y++) {
-        const int k = last - y, in = 1 + (k < 3 ? kInset[k] : 0);
-        c.fillRect(UI_WX + in, y, UI_WW - 2 * in, 1, t.foot);
+    const UiRect cell = ui_text_rect(1, line, UI_WX + (UI_WW - ui_strlen(line) * 8) / 2, UI_DESC_Y);
+    for (int y = r.y; y < r.y + r.h; y++) {
+        const UiSpan s = {r.x, r.x + r.w - 1, t.win};
+        ui_spans(c, y, &s, 1, &cell, 1);
     }
-    return {UI_WX + 1, UI_FOOT_SEP_Y_MAIN, UI_WW - 2, last - UI_FOOT_SEP_Y_MAIN + 1};
+    ui_text_on(c, 1, line, cell.x, UI_DESC_Y, t.dim, t.win);
+    return r;
 }
 
 // Column k (0..3) of the drive strip: a 7x6 LED (DGREEN mounted, D empty, a K border), the id
@@ -1312,11 +1651,8 @@ UiRect ui_strip_drive(C& c, int k, const char* id, const char* name)
 {
     const MenuTheme& t = theme();
     const UiRect r = ui_strip_rect(k);
-    c.fillRect(r.x, r.y, r.w, r.h, t.foot);
     const bool mounted = name && name[0];
-    c.fillRect(r.x, r.y + 1, 7, 6, MC_K);
-    c.fillRect(r.x + 1, r.y + 2, 5, 4, mounted ? MC_LED_MOUNTED : MC_LED_EMPTY);
-    const int nx = r.x + 10 + ui_text(c, 1, id, r.x + 10, r.y, t.accent) + 4;
+    const int nx = r.x + 10 + ui_strlen(id) * 8 + 4;
     const int cols = (r.x + r.w - 4 - nx) / 8;
     const char* s = mounted ? name : "- empty -";
     char buf[48];
@@ -1328,7 +1664,16 @@ UiRect ui_strip_drive(C& c, int k, const char* id, const char* name)
         buf[n] = 0;
         s = buf;
     }
-    if (cols > 0) ui_text(c, 1, s, nx, r.y, mounted ? t.text : t.faint);
+    // The column written once: foot, the LED and its K border, holes for the two texts.
+    const UiRect cells[2] = {ui_text_rect(1, id, r.x + 10, r.y), cols > 0 ? ui_text_rect(1, s, nx, r.y) : UiRect{0, 0, 0, 0}};
+    for (int y = r.y; y < r.y + r.h; y++) {
+        const bool led = y >= r.y + 1 && y <= r.y + 6, in = y >= r.y + 2 && y <= r.y + 5;
+        const UiSpan sp[3] = {{r.x, r.x + r.w - 1, t.foot}, led ? UiSpan{r.x, r.x + 6, MC_K} : UiSpan{1, 0, 0},
+                              in ? UiSpan{r.x + 1, r.x + 5, mounted ? MC_LED_MOUNTED : MC_LED_EMPTY} : UiSpan{1, 0, 0}};
+        ui_spans(c, y, sp, 3, cells, 2);
+    }
+    ui_text_on(c, 1, id, r.x + 10, r.y, t.accent, t.foot);
+    if (cols > 0) ui_text_on(c, 1, s, nx, r.y, mounted ? t.text : t.faint, t.foot);
     return r;
 }
 
@@ -1366,78 +1711,67 @@ static_assert(ui_row_y(UI_NET_ROWS) < ui_status_line_rect().y, "the network list
 static_assert(ui_status_line_rect().y + ui_status_line_rect().h <= UI_FOOT_SEP_Y, "the status is over the footer");
 
 // A list screen's frame: the window (clear: black around it first; otherwise what is outside it
-// must be black already), the header, the footer's separator and the key bar.
+// must be black already), the header, the footer's separator and the key bar. holes: what the
+// caller paints whole next (rows, panels, the status line), which the window leaves alone.
+constexpr int UI_FRAME_HOLES_MAX = 6;
 template<class C>
 void ui_frame(C& c, bool clear, const char* title, const char* const* chips, int nchips, bool sd, bool wifi,
-              const UiKey* keys, int nkeys)
+              const UiKey* keys, int nkeys, const UiRect* holes = nullptr, int nholes = 0)
 {
-    ui_window(c, clear);
+    UiRect h[UI_HEADER_HOLES + 1 + UI_FRAME_HOLES_MAX];
+    ui_header_holes(h);
+    int n = UI_HEADER_HOLES;
+    h[n++] = ui_keybar_rect();
+    for (int i = 0; i < nholes && i < UI_FRAME_HOLES_MAX; i++) h[n++] = holes[i];
+    ui_window(c, clear, h, n, UI_FOOT_SEP_Y);
     ui_header(c, title, chips, nchips, sd, wifi);
-    c.fillRect(UI_WX + 1, UI_FOOT_SEP_Y, UI_WW - 2, 1, theme().card);
     ui_keybar(c, keys, nkeys);
+}
+
+// The footprints of a list's first n rows from y0, together (a frame's hole for them).
+constexpr UiRect ui_rows_rect(int n, int y0 = UI_ROW_Y0)
+{
+    return {UI_ROW_X - 1, y0 - 1, UI_ROW_W + 2, n * UI_ROW_PITCH};
 }
 
 // A row's background (STYLE_GUIDE 5.3): its footprint as if cleared to win and then given a
 // card_lo r1 zebra band (zebra), or, selected, a sel_ring r2 ring 1 px outside and a sel r2
-// face; but each pixel written once. Only the 8 pixels at each end differ from the middle.
+// face (ui_band_bg); each pixel written once, but for the holes. well: the icon's well.
 template<class C>
-UiRect ui_row_bg(C& c, int y, bool zebra, bool selected)
+UiRect ui_row_bg(C& c, int y, bool zebra, bool selected, const UiRect* holes = nullptr, int nholes = 0, bool well = false)
 {
-    const MenuTheme& t = theme();
-    const UiRect fp = ui_row_rect(y);
-    const int h = fp.h;
-    // The colour at offset o from either end of footprint row j.
-    auto at = [&](int j, int o) -> uint16_t {
-        const bool inner = j >= 1 && j <= h - 2;
-        if (selected) {
-            if (inner && o - 1 >= MenuCanvas::roundInset(2, j - 1, h - 2)) return t.sel;
-            const int k = MenuCanvas::roundInset(2, j, h);
-            if (j == 0 || j == h - 1) return o >= k ? t.sel_ring : t.win;
-            const int kp = MenuCanvas::roundInset(2, j - 1, h), kn = MenuCanvas::roundInset(2, j + 1, h);
-            int span = 1;
-            if (kp != k || kn != k) {
-                const int d = (kp > kn ? kp : kn) - k;
-                span = d > 1 ? d : 1;
-            }
-            return o >= k && o < k + span ? t.sel_ring : t.win;
-        }
-        if (zebra && inner && o - 1 >= MenuCanvas::roundInset(1, j - 1, h - 2)) return t.card_lo;
-        return t.win;
-    };
-    constexpr int E = 8;
-    for (int j = 0; j < h; j++) {
-        const int yy = fp.y + j;
-        const uint16_t mid = at(j, E);
-        int o = 0;
-        while (o < E) {
-            const uint16_t col = at(j, o);
-            int e = o + 1;
-            while (e < E && at(j, e) == col) e++;
-            if (e == E && col == mid) break;            // joins the middle
-            c.fillRect(fp.x + o, yy, e - o, 1, col);
-            c.fillRect(fp.x + fp.w - e, yy, e - o, 1, col);
-            o = e;
-        }
-        c.fillRect(fp.x + o, yy, fp.w - 2 * o, 1, mid);
-    }
-    return fp;
+    return ui_band_bg(c, ui_row_rect(y), zebra, selected, holes, nholes, well);
+}
+
+// The colour under a row's label and controls.
+inline uint16_t ui_row_face(bool zebra, bool selected)
+{
+    return selected ? theme().sel : zebra ? theme().card_lo : theme().win;
 }
 
 // A list row: the background, the row icon at (x+6, y+2) (on the selected row its shadow K,
 // on a card_lo r1 well, so light icons such as the WiFi arcs keep their contrast on sel), and
-// the label in 8x14 at (x+44, y+1), text or label_sel. The caller adds the control. Returns
-// the footprint.
+// the label in 8x14 at (x+44, y+1), text or label_sel. The caller adds the control, painted
+// whole in its holes (up to 4, its ui_*_rect) with the row's face (ui_row_face) as its bg. Each
+// pixel is written once, but for the text's glyphs over the controls'. Returns the footprint.
+constexpr int UI_ROW_HOLES_MAX = 4;
 template<class C>
-UiRect ui_row(C& c, int y, const MenuIcon* icon, const char* label, bool zebra, bool selected)
+UiRect ui_row(C& c, int y, const MenuIcon* icon, const char* label, bool zebra, bool selected,
+              const UiRect* holes = nullptr, int nholes = 0)
 {
     const MenuTheme& t = theme();
-    const UiRect fp = ui_row_bg(c, y, zebra, selected);
-    if (icon && selected) c.fillRoundRect(UI_ROW_X + 4, y + 1, 36, 13, 1, t.card_lo);
-    if (icon) c.drawIcon(icon, UI_ROW_X + 6, y + 2, selected ? MC_K : t.icon_shadow);
+    const char* l = label ? label : "";
+    UiRect h[2 + UI_ROW_HOLES_MAX];
+    int n = 0;
+    if (icon) h[n++] = {UI_ROW_X + 6, y + 2, 2 * icon->w, icon->h};
+    h[n++] = ui_text_rect(2, l, UI_ROW_X + UI_ROW_LABEL_DX, y + 1);
+    for (int i = 0; i < nholes && i < UI_ROW_HOLES_MAX; i++) h[n++] = holes[i];
+    const UiRect fp = ui_row_bg(c, y, zebra, selected, h, n, icon && selected);
+    if (icon) c.drawIconOn(icon, UI_ROW_X + 6, y + 2, selected ? MC_K : t.icon_shadow, selected ? t.card_lo : ui_row_face(zebra, false));
     c.setTextFont(2);
     c.setTextDatum(TL_DATUM);
-    c.setTextColor(selected ? t.label_sel : t.text, selected ? t.sel : zebra ? t.card_lo : t.win);
-    c.drawString(label ? label : "", UI_ROW_X + UI_ROW_LABEL_DX, y + 1);
+    c.setTextColor(selected ? t.label_sel : t.text, ui_row_face(zebra, selected));
+    c.drawString(l, UI_ROW_X + UI_ROW_LABEL_DX, y + 1);
     return fp;
 }
 
@@ -1451,8 +1785,17 @@ inline int ui_row_value_cols(const char* label)
 
 // A plain value on a row: 8x8 in fg, right-aligned to rx, at most cols characters (a longer
 // one cut, its last shown character a ~). Returns what it painted.
+// bg >= 0: with its cells, bg the row's face.
+inline UiRect ui_row_value_rect(int rx, int y, const char* s, int cols = 64)
+{
+    if (cols > 71) cols = 71;
+    int n = ui_strlen(s);
+    if (cols < 1 || n == 0) return {rx, y + 4, 0, 8};
+    if (n > cols) n = cols;
+    return {rx - n * 8, y + 4, n * 8, 8};
+}
 template<class C>
-UiRect ui_row_value(C& c, int rx, int y, const char* s, uint16_t fg, int cols = 64)
+UiRect ui_row_value(C& c, int rx, int y, const char* s, uint16_t fg, int cols = 64, int bg = -1)
 {
     char buf[72];
     if (cols > int(sizeof buf) - 1) cols = int(sizeof buf) - 1;
@@ -1465,7 +1808,8 @@ UiRect ui_row_value(C& c, int rx, int y, const char* s, uint16_t fg, int cols = 
         s = buf;
         n = cols;
     }
-    ui_text(c, 1, s, rx - n * 8, y + 4, fg);
+    if (bg < 0) ui_text(c, 1, s, rx - n * 8, y + 4, fg);
+    else ui_text_on(c, 1, s, rx - n * 8, y + 4, fg, uint16_t(bg));
     return {rx - n * 8, y + 4, n * 8, 8};
 }
 
@@ -1475,10 +1819,14 @@ UiRect ui_status_line(C& c, const char* text)
 {
     const MenuTheme& t = theme();
     const UiRect r = ui_status_line_rect();
-    c.fillRect(r.x, r.y, r.w, r.h, t.win);
     int n = ui_strlen(text);
     if (n > UI_STATUS_COLS) n = UI_STATUS_COLS;
-    if (n > 0) ui_text(c, 1, text, UI_WX + (UI_WW - n * 8) / 2, UI_STATUS_Y, t.warn, n);
+    const UiRect cell = {UI_WX + (UI_WW - n * 8) / 2, UI_STATUS_Y, n * 8, 8};
+    for (int y = r.y; y < r.y + r.h; y++) {
+        const UiSpan s = {r.x, r.x + r.w - 1, t.win};
+        ui_spans(c, y, &s, 1, &cell, 1);
+    }
+    if (n > 0) ui_text_on(c, 1, text, cell.x, UI_STATUS_Y, t.warn, t.win, n);
     return r;
 }
 

@@ -122,6 +122,12 @@ struct RecCanvas {
         if (s && s[0]) noteText(s, int(x), int(y), fg);
         return c.drawText(s, x, y, onPalette(fg));
     }
+    // Text with its cells (Task 63): noted as drawText's, which it replaces.
+    int32_t drawTextOn(const char* s, int32_t x, int32_t y, uint16_t fg, uint16_t bg)
+    {
+        if (s && s[0]) noteText(s, int(x), int(y), fg);
+        return c.drawTextOn(s, x, y, onPalette(fg), onPalette(bg));
+    }
     void fillRoundRect(int32_t x, int32_t y, int32_t w, int32_t h, int r, uint16_t col)
     {
         c.fillRoundRect(x, y, w, h, r, onPalette(col));
@@ -134,6 +140,11 @@ struct RecCanvas {
     {
         for (int i = 1; i < icon->ncolors; i++) onPalette(icon->pal565[i]);
         c.drawIcon(icon, x, y, onPalette(shadow565), dim);
+    }
+    void drawIconOn(const MenuIcon* icon, int32_t x, int32_t y, uint16_t shadow565, uint16_t bg565, bool dim = false)
+    {
+        for (int i = 1; i < icon->ncolors; i++) onPalette(icon->pal565[i]);
+        c.drawIconOn(icon, x, y, onPalette(shadow565), onPalette(bg565), dim);
     }
 };
 static RecCanvas g_canvas;
@@ -6903,6 +6914,74 @@ void test_selected_row_icon_has_a_dark_well()
     TEST_ASSERT_EQUAL_HEX8(raw(theme().win), px(UI_ROW_X + 5, other + 7));     // not on other rows
 }
 
+// Task 63: what a paint writes to the menu buffer (every byte can stall the VGA interrupt's
+// PSRAM reads): the bytes written and those written twice in one paint, from the canvas's
+// host-only counter. The budgets are the measured values plus a little.
+static uint8_t g_seen[W * H];
+struct Cost {
+    long bytes, twice;
+};
+static Cost paintCost(MenuModel& m)
+{
+    g_canvas.c.countWrites(g_seen);
+    renderChanges(m);
+    const Cost c{g_canvas.c.written(), g_canvas.c.overdrawn()};
+    g_canvas.c.countWrites(nullptr);
+    return c;
+}
+static void assertCost(Cost c, long maxBytes, long maxTwice, const std::string& what)
+{
+    char msg[160];
+    snprintf(msg, sizeof msg, "%s: %ld bytes, %ld twice", what.c_str(), c.bytes, c.twice);
+    TEST_ASSERT_TRUE_MESSAGE(c.bytes <= maxBytes && c.twice <= maxTwice, msg);
+}
+void test_paints_stay_in_their_write_budget()
+{
+    const long row = long(ui_row_rect(0).w) * ui_row_rect(0).h;        // 9894: a row's footprint
+    MenuModel m;
+    fillValues(m);
+    m.reopen();
+    assertCost(paintCost(m), W * H + 1500, 1500, "main, first paint");      // the screen once
+    for (MenuKey k : {MenuKey::Right, MenuKey::Down, MenuKey::Left, MenuKey::Up}) {
+        m.key(k, true);
+        // Two tiles and the description line; twice: the selected label's bold copy.
+        assertCost(paintCost(m), 25000, 600, "main move");
+    }
+    m.key(MenuKey::Enter, true);                 // the tile at the top left: Disks
+    assertCost(paintCost(m), 143000, 2000, "list entry");      // the window's area, about once
+    m.key(MenuKey::Esc, true);
+    assertCost(paintCost(m), 143000, 1500, "main from a list");
+    for (int s = 0; s < int(ListScr::Count); s++) {
+        MenuModel l;
+        fillValues(l);
+        openList(l, ListScr(s));
+        render(l);
+        for (int r = 1; r < listRows(ListScr(s)); r++) {
+            l.key(MenuKey::Down, true);
+            // Two rows and the help's lines (at most 2 x 68 cells of 8x8), each byte once.
+            assertCost(paintCost(l), 2 * row + 2 * 68 * 64, 0, "list move, screen " + std::to_string(s));
+        }
+    }
+    MenuModel d;
+    fillValues(d);
+    openTile(d, MenuTile::Disks);
+    render(d);
+    d.setDrive(1, "ZAXXON.DSK");
+    assertCost(paintCost(d), row, 0, "live value");
+    MenuModel w;
+    openWifiScreen(w);
+    render(w);
+    w.key(MenuKey::Down, true);
+    assertCost(paintCost(w), 2 * row, 0, "wifi move");
+    MenuModel p;
+    p.reopen();
+    render(p);
+    openTile(p, MenuTile::Reset);
+    assertCost(paintCost(p), 42500, 2500, "popup");                 // the dialog, about once
+    p.key(MenuKey::Down, true);
+    assertCost(paintCost(p), 11500, 400, "popup move");             // two option rows sharing a row
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -7136,5 +7215,6 @@ int main(int, char**)
     RUN_TEST(test_a_list_screen_to_an_old_screen_and_back_paints_cleanly);
     RUN_TEST(test_long_values_stay_right_of_their_labels);
     RUN_TEST(test_selected_row_icon_has_a_dark_well);
+    RUN_TEST(test_paints_stay_in_their_write_budget);
     return UNITY_END();
 }

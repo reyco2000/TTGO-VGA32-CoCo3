@@ -613,10 +613,8 @@ static void test_ui_window_is_the_layered_window_written_once()
         r.fillRoundRect(UI_WX, UI_WY, UI_WW, UI_WH, 3, theme().line);
         r.fillRoundRect(UI_WX + 1, UI_WY + 1, UI_WW - 2, UI_WH - 2, 3, theme().win);
         TEST_ASSERT_EQUAL_MEMORY(g_ref, g_fb, sizeof g_fb);
-        // Cleared: the screen once, then the window (rim and fill, none of it K) once more.
-        long window = 0;
-        for (int i = 0; i < W * H; i++) window += g_fb[i] != rgb565to222(MC_K);
-        TEST_ASSERT_EQUAL_INT32(clear ? long(W) * H + window : paintedCount(), cc.area);
+        // Every pixel painted written once; cleared, that is the whole screen (Task 63).
+        TEST_ASSERT_EQUAL_INT32(clear ? long(W) * H : paintedCount(), cc.area);
     }
 }
 
@@ -691,6 +689,62 @@ static void test_ui_status_line_and_frame()
     TEST_ASSERT_TRUE(ui_help_rect(UI_LIST_ROWS_MAX).y + UI_HELP_H < ui_status_line_rect().y);
 }
 
+// Task 63: each helper's opaque form (bg >= 0) paints its rect whole, each pixel once (the help
+// panel's bold "i" aside), and
+// looks as its rect cleared to bg and then the helper's transparent form.
+static uint8_t g_seen[W * H];
+template<class Old, class New>
+static void checkOpaque(const char* what, UiRect r, uint16_t bg, Old paintOld, New paintNew, long maxOver = 0)
+{
+    memset(g_ref, kUntouched, sizeof g_ref);
+    MenuCanvas ref(g_ref, g_id);
+    ref.setFonts(&kFonts[0], &kFonts[1], &kFonts[2]);
+    ref.fillRect(r.x, r.y, r.w, r.h, bg);
+    paintOld(ref);
+    memset(g_fb, kUntouched, sizeof g_fb);
+    MenuCanvas c = makeCanvas();
+    c.countWrites(g_seen);
+    paintNew(c);
+    TEST_ASSERT_EQUAL_MEMORY_MESSAGE(g_ref, g_fb, sizeof g_fb, what);
+    TEST_ASSERT_EQUAL_INT32_MESSAGE(long(r.w) * r.h, paintedCount(), what);
+    TEST_ASSERT_TRUE_MESSAGE(c.overdrawn() <= maxOver, what);
+}
+static void test_opaque_helpers_are_the_layered_look_written_once()
+{
+    for (int i = 0; i < 256 * 14; i++) g_glyphs[i] = uint8_t(0x5A ^ (i * 37));     // text with its cells showing
+    const MenuTheme& t = theme();
+    const uint16_t bg = t.sel;
+    const int rx = UI_ROW_RX, y = ui_row_y(1);
+    const char* const opts[3] = {"Off", "Right", "Left"};
+    using MC = MenuCanvas;
+    checkOpaque("pill", ui_pill_rect(rx, y, "English"), bg, [&](MC& c) { ui_pill(c, rx, y, "English"); },
+                [&](MC& c) { ui_pill(c, rx, y, "English", bg); });
+    for (bool on : {false, true})
+        checkOpaque("toggle", ui_toggle_rect(rx, y), bg, [&](MC& c) { ui_toggle(c, rx, y, on); },
+                    [&](MC& c) { ui_toggle(c, rx, y, on, bg); });
+    for (bool focused : {false, true})
+        checkOpaque("segmented", ui_segmented_rect(rx, y, opts, 3), bg,
+                    [&](MC& c) { ui_segmented(c, rx, y, opts, 3, 1, focused); },
+                    [&](MC& c) { ui_segmented(c, rx, y, opts, 3, 1, focused, bg); });
+    checkOpaque("value", ui_row_value_rect(rx, y, "A-LONG-NAME.DSK", 8), bg,
+                [&](MC& c) { ui_row_value(c, rx, y, "A-LONG-NAME.DSK", t.dim, 8); },
+                [&](MC& c) { ui_row_value(c, rx, y, "A-LONG-NAME.DSK", t.dim, 8, bg); });
+    checkOpaque("chip", {100, 10, ui_chip_width("6309"), 11}, t.head, [&](MC& c) { ui_chip(c, 100, 10, "6309"); },
+                [&](MC& c) { ui_chip(c, 100, 10, "6309", t.head); });
+    checkOpaque("badge", {100, 10, ui_badge_width(UI_BADGE_HD, "HD0"), 10}, t.card,
+                [&](MC& c) { ui_badge(c, 100, 10, UI_BADGE_HD, "HD0"); },
+                [&](MC& c) { ui_badge(c, 100, 10, UI_BADGE_HD, "HD0", t.card); });
+    checkOpaque("keycap", {100, 220, 6 * 8, 12}, t.win, [&](MC& c) { ui_keycap(c, 100, 220, "ENTER"); },
+                [&](MC& c) { ui_keycap(c, 100, 220, "ENTER", t.win); });
+    checkOpaque("help", {UI_BODY_X, 150, UI_BODY_W, 22}, t.win,
+                [&](MC& c) { ui_help_panel(c, UI_BODY_X, 150, UI_BODY_W, "Line one", "Line two"); },
+                [&](MC& c) { ui_help_panel(c, UI_BODY_X, 150, UI_BODY_W, "Line one", "Line two", t.win); },
+                2 * 9 * 14);        // but the faux-bold "i", drawn twice over the panel
+    for (bool sel : {false, true})
+        checkOpaque("card", {34, 28, 140, 70}, t.win, [&](MC& c) { ui_card(c, 36, 30, 136, 66, sel); },
+                    [&](MC& c) { ui_card_on(c, 36, 30, 136, 66, sel, t.win); });
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -716,6 +770,7 @@ int main(int, char**)
     RUN_TEST(test_helpers_use_only_base_colours);
     RUN_TEST(test_ui_window_is_the_layered_window_written_once);
     RUN_TEST(test_ui_row_bg_is_the_layered_row_written_once);
+    RUN_TEST(test_opaque_helpers_are_the_layered_look_written_once);
     RUN_TEST(test_ui_row_and_its_value);
     RUN_TEST(test_ui_status_line_and_frame);
     return UNITY_END();

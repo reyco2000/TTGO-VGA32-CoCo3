@@ -591,6 +591,41 @@ static void test_draw_icon_clipped()
         }
 }
 
+// Task 63: the opaque forms and the host-only write counter.
+static void test_text_on_and_icon_on_are_opaque_and_counted()
+{
+    static uint8_t seen[W * H];
+    MenuCanvas c = makeCanvas();
+    c.countWrites(seen);
+    c.setTextFont(1);
+    // As drawString's cells, without the datum or the colour state: 'A' outline, ' ' all bg.
+    TEST_ASSERT_EQUAL(8, c.drawTextOn("A ", 10, 20, 0xFFFF, 0x0540));
+    TEST_ASSERT_EQUAL_HEX8(0x3F, at(10, 20));
+    TEST_ASSERT_EQUAL_HEX8(0x08, at(11, 21));       // the box's hole: bg
+    TEST_ASSERT_EQUAL_HEX8(0x08, at(15, 22));       // the space: bg
+    TEST_ASSERT_EQUAL(8 * 3, countSet());
+    TEST_ASSERT_EQUAL(8 * 3, c.written());
+    TEST_ASSERT_EQUAL(0, c.overdrawn());
+    // drawIconOn: index 0 in bg, the rest as drawIcon; its whole 8x3 box once.
+    c.countWrites(seen);
+    c.drawIconOn(&kTestIcon, 100, 50, 0x0540, 0xF800);
+    TEST_ASSERT_EQUAL_HEX8(0x30, at(104, 50));      // a transparent pixel: bg (pure red)
+    TEST_ASSERT_EQUAL_HEX8(0x3F, at(100, 51));
+    TEST_ASSERT_EQUAL(24, c.written());
+    TEST_ASSERT_EQUAL(0, c.overdrawn());
+    // Over it again: all 24 twice; then fills count in words and bytes alike.
+    c.drawIconOn(&kTestIcon, 100, 50, 0x0540, 0xF800);
+    TEST_ASSERT_EQUAL(24, c.overdrawn());
+    c.countWrites(seen);
+    c.fillRect(1, 100, 13, 2, 0x0540);
+    c.fillRect(5, 100, 2, 1, 0x0540);
+    TEST_ASSERT_EQUAL(28, c.written());
+    TEST_ASSERT_EQUAL(2, c.overdrawn());
+    c.countWrites(nullptr);
+    c.fillScreen(0);
+    TEST_ASSERT_EQUAL(0, c.written());
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -618,5 +653,6 @@ int main(int, char**)
     RUN_TEST(test_draw_round_rect_is_the_fill_edge);
     RUN_TEST(test_draw_icon_runs_transparency_and_shadow);
     RUN_TEST(test_draw_icon_clipped);
+    RUN_TEST(test_text_on_and_icon_on_are_opaque_and_counted);
     return UNITY_END();
 }

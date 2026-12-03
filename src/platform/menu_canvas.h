@@ -14,6 +14,9 @@
 // No Arduino or ESP headers: the host tests build it.
 #pragma once
 #include <cstdint>
+#ifndef ARDUINO
+#include <cstring>
+#endif
 
 // Text datum, the values of osd_canvas.h.
 constexpr uint8_t TL_DATUM = 0, TC_DATUM = 1, TR_DATUM = 2;
@@ -72,8 +75,24 @@ public:
     {
         const uint32_t word = index(color) * 0x01010101u;
         uint32_t* p = reinterpret_cast<uint32_t*>(m_fb);
-        for (int i = 0, n = m_w * m_h / 4; i < n; i++) p[i] = word;
+        for (int i = 0, n = m_w * m_h / 4; i < n; i++) {
+            p[i] = word;
+            noteWord(i * 4);
+        }
     }
+
+#ifndef ARDUINO
+    // Host only (Task 63): counts the bytes a paint writes, and those of them written more
+    // than once (overdraw). seen: a w * h scratch the canvas clears; null stops counting.
+    void countWrites(uint8_t* seen)
+    {
+        m_seen = seen;
+        m_written = m_over = 0;
+        if (seen) memset(seen, 0, size_t(m_w) * size_t(m_h));
+    }
+    long written() const { return m_written; }
+    long overdrawn() const { return m_over; }
+#endif
 
     void drawPixel(int32_t x, int32_t y, uint16_t color)
     {
@@ -233,6 +252,32 @@ public:
         return dx - x;
     }
 
+    // The text with its cells, at (x, y) top left, fg on bg: every pixel of the cells written
+    // once, as drawString paints them but without the datum and the colour state. Clipped.
+    // Returns the width drawn (length * font width).
+    int32_t drawTextOn(const char* str, int32_t x, int32_t y, uint16_t fg, uint16_t bg)
+    {
+        const MenuFont* f = font();
+        if (!str || !f || !f->data) return 0;
+        const uint8_t pen = index(fg), brush = index(bg);
+        const int rowBytes = (f->w + 7) / 8;
+        int32_t dx = x;
+        for (const char* s = str; *s; s++, dx += f->w) {
+            if (dx >= m_w || dx + f->w <= 0) continue;
+            const uint8_t* glyph = f->data + unsigned(uint8_t(*s)) * f->h * rowBytes;
+            for (int r = 0; r < f->h; r++) {
+                const int32_t py = y + r;
+                if (py < 0 || py >= m_h) continue;
+                const uint8_t* bits = glyph + r * rowBytes;
+                for (int c = 0; c < f->w; c++) {
+                    const int32_t px = dx + c;
+                    if (px >= 0 && px < m_w) put(int(px), int(py), (bits[c >> 3] & (0x80 >> (c & 7))) ? pen : brush);
+                }
+            }
+        }
+        return dx - x;
+    }
+
     // Rounded rectangles for tall pixels (STYLE_GUIDE section 5.1): each corner is a few
     // rows cut in by a horizontal inset, r 0..3 (more is taken as 3). The insets of the
     // top rows are mirrored at the bottom; a row in both takes the top's. As
@@ -268,15 +313,19 @@ public:
                 if (w - 2 * k > 0) fill(x + k, y + i, x + w - 1 - k, y + i, px);
                 continue;
             }
-            const int32_t kp = roundInset(r, int(i - 1), int(h)), kn = roundInset(r, int(i + 1), int(h));
-            int32_t span = 1;
-            if (kp != k || kn != k) {
-                const int32_t d = (kp > kn ? kp : kn) - k;
-                span = d > 1 ? d : 1;
-            }
+            const int32_t span = roundOutlineSpan(r, int(i), int(h));
             fill(x + k, y + i, x + k + span - 1, y + i, px);
             fill(x + w - k - span, y + i, x + w - k - 1, y + i, px);
         }
+    }
+
+    // The length of drawRoundRect's span on each side of row i (0 < i < h - 1), from its inset.
+    static int roundOutlineSpan(int r, int i, int h)
+    {
+        const int k = roundInset(r, i, h), kp = roundInset(r, i - 1, h), kn = roundInset(r, i + 1, h);
+        if (kp == k && kn == k) return 1;
+        const int d = (kp > kn ? kp : kn) - k;
+        return d > 1 ? d : 1;
     }
 
     // A MenuIcon with its top left at (x, y): each logical pixel 2x1 physical, the
@@ -284,6 +333,21 @@ public:
     // (0x000A, the icons' drop shadow) drawn as shadow565. dim draws every colour a step
     // darker a channel (3 -> 1, 2 -> 1, 1 -> 0), for an icon that is off. Clipped.
     void drawIcon(const MenuIcon* icon, int32_t x, int32_t y, uint16_t shadow565, bool dim = false)
+    {
+        icon_(icon, x, y, shadow565, dim, -1);
+    }
+    // drawIcon with index 0 painted bg565: the icon's whole box written once, opaque.
+    void drawIconOn(const MenuIcon* icon, int32_t x, int32_t y, uint16_t shadow565, uint16_t bg565, bool dim = false)
+    {
+        icon_(icon, x, y, shadow565, dim, index(bg565));
+    }
+
+    // The colour of the icons' drop shadow in their palettes (NAVY).
+    static constexpr uint16_t kIconShadow565 = 0x000A;
+
+private:
+    // bg: the raw byte of index 0, or -1 to leave it as it is.
+    void icon_(const MenuIcon* icon, int32_t x, int32_t y, uint16_t shadow565, bool dim, int bg)
     {
         if (!icon || !icon->px || !icon->pal565) return;
         uint8_t raw[16];
@@ -310,15 +374,12 @@ public:
                 int e = i + 1;
                 while (e < w && ((rowp[e >> 1] >> ((e & 1) ? 0 : 4)) & 15) == v) e++;
                 if (v && v < n) fill(x + 2 * i, py, x + 2 * e - 1, py, raw[v]);
+                else if (!v && bg >= 0) fill(x + 2 * i, py, x + 2 * e - 1, py, uint8_t(bg));
                 i = e;
             }
         }
     }
 
-    // The colour of the icons' drop shadow in their palettes (NAVY).
-    static constexpr uint16_t kIconShadow565 = 0x000A;
-
-private:
     uint8_t* m_fb;
     const uint8_t* m_raw;
     int m_w, m_h;
@@ -339,8 +400,31 @@ private:
     // The byte stored for an RGB565 colour.
     uint8_t index(uint16_t c) const { return m_raw[rgb565to222(c)]; }
 
+#ifndef ARDUINO
+    uint8_t* m_seen = nullptr;
+    long m_written = 0, m_over = 0;
+    void note(int i)
+    {
+        if (!m_seen) return;
+        m_written++;
+        if (m_seen[i]) m_over++;
+        else m_seen[i] = 1;
+    }
+    void noteWord(int i)
+    {
+        for (int k = 0; k < 4; k++) note(i + k);
+    }
+#else
+    void note(int) {}
+    void noteWord(int) {}
+#endif
+
     // px: a raw byte.
-    void put(int x, int y, uint8_t px) { m_fb[y * m_w + (x ^ 2)] = px; }
+    void put(int x, int y, uint8_t px)
+    {
+        m_fb[y * m_w + (x ^ 2)] = px;
+        note(y * m_w + (x ^ 2));
+    }
 
     static int32_t clamp(int32_t v, int32_t lo, int32_t hi) { return v < lo ? lo : v > hi ? hi : v; }
 
@@ -361,7 +445,10 @@ private:
             int32_t x = x1;
             for (; x <= x2 && (x & 3); x++) put(int(x), int(y), px);
             uint32_t* row = reinterpret_cast<uint32_t*>(m_fb + y * m_w);
-            for (; x + 3 <= x2; x += 4) row[x >> 2] = word;
+            for (; x + 3 <= x2; x += 4) {
+                row[x >> 2] = word;
+                noteWord(y * m_w + x);
+            }
             for (; x <= x2; x++) put(int(x), int(y), px);
         }
     }

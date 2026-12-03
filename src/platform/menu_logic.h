@@ -1867,8 +1867,10 @@ private:
         if (!netRunning_) {
             if (wfDrawn_ < 0) {
                 static const UiKey kKeys[2] = {{"ESC", "Back"}, {"F3", "Exit"}};
-                paintFrame(c, kKeys, 2);
-                paintMessage(c, "Set Network On and restart");
+                static const char kMsg[] = "Set Network On and restart";
+                const UiRect cell = messageRect(kMsg);
+                paintFrame(c, kKeys, 2, &cell, 1);
+                paintMessage(c, kMsg);
                 wfDrawn_ = 0;
             }
             paintHeaderChanges(c);
@@ -1881,8 +1883,10 @@ private:
         case WifiView::Scanning:
             if (wfDrawn_ < 0) {
                 static const UiKey kKeys[2] = {{"ESC", "Cancel"}, {"F3", "Exit"}};
-                paintFrame(c, kKeys, 2);
-                paintMessage(c, "Scanning for WiFi networks...");
+                static const char kMsg[] = "Scanning for WiFi networks...";
+                const UiRect cell = messageRect(kMsg);
+                paintFrame(c, kKeys, 2, &cell, 1);
+                paintMessage(c, kMsg);
                 wfDrawn_ = 0;
             }
             break;
@@ -1901,6 +1905,12 @@ private:
     }
 
     // A line of 8x14 text in the middle of the window, for the screens with no rows.
+    static menudraw::UiRect messageRect(const char* text)
+    {
+        using namespace menudraw;
+        const int w = ui_strlen(text) * 8;
+        return {UI_WX + UI_WW / 2 - w / 2, UI_WY + 100, w, 14};
+    }
     template<class C>
     static void paintMessage(C& c, const char* text)
     {
@@ -1927,7 +1937,8 @@ private:
         using namespace menudraw;
         if (wfDrawn_ < 0) {
             static const UiKey kKeys[4] = {{"\x18\x19", "Move"}, {"ENTER", "Select"}, {"ESC", "Back"}, {"F3", "Exit"}};
-            paintFrame(c, kKeys, 4);
+            const UiRect holes[3] = {kPanelRect, ui_rows_rect(int(WifiRow::Count), WIFI_LIST_Y), ui_status_line_rect()};
+            paintFrame(c, kKeys, 4, holes, 3);
             paintWifiPanel(c, true);
             for (int i = 0; i < int(WifiRow::Count); i++) paintWifiRow(c, i, i == wfRow_);
             wfPanelDirty_ = wfRowsDirty_ = false;
@@ -1962,19 +1973,41 @@ private:
         }
     }
 
-    // The WiFi and DriveWire screens' status panel: a card (STYLE_GUIDE 7.5). full: with its
-    // shadow, on the screen's first paint; otherwise its face alone, which covers what was on it.
+    // The WiFi and DriveWire screens' status panel: a card (STYLE_GUIDE 7.5), its footprint.
+    static constexpr menudraw::UiRect kPanelRect = {menudraw::UI_ROW_X - 2, menudraw::WIFI_PANEL_Y - 2,
+                                                   menudraw::UI_ROW_W + 4, menudraw::WIFI_PANEL_H + 4};
+    // A text of the panel, 8x8 at (x, y) in fg; live: a value, which a live update repaints.
+    struct PanelText {
+        const char* s;
+        int x, y;
+        uint16_t fg;
+        bool live;
+    };
+    // full (the screen's first paint): the card on win, each pixel once, with the texts and the
+    // rects (the signal bars) in holes, painted whole after it. Otherwise not the card: the rects,
+    // the texts over the old ones (each with its cells), and the live ones' lines cleared past
+    // their end out to the face's edge.
     template<class C>
-    static void paintPanelCard(C& c, bool full)
+    static void paintPanel(C& c, bool full, const PanelText* texts, int ntexts, const menudraw::UiRect* rects,
+                           const uint16_t* rectCol, int nrects)
     {
         using namespace menudraw;
         const MenuTheme& t = theme();
+        constexpr int kMax = 12;
         if (full) {
-            ui_card(c, UI_ROW_X, WIFI_PANEL_Y, UI_ROW_W, WIFI_PANEL_H, false);
-            return;
+            UiRect holes[kMax];
+            int n = 0;
+            for (int i = 0; i < nrects && n < kMax; i++) holes[n++] = rects[i];
+            for (int i = 0; i < ntexts && n < kMax; i++) holes[n++] = ui_text_rect(1, texts[i].s, texts[i].x, texts[i].y);
+            ui_card_on(c, UI_ROW_X, WIFI_PANEL_Y, UI_ROW_W, WIFI_PANEL_H, false, t.win, holes, n);
         }
-        c.fillRoundRect(UI_ROW_X, WIFI_PANEL_Y, UI_ROW_W, WIFI_PANEL_H, 2, t.card);
-        c.fillRect(UI_ROW_X + 4, WIFI_PANEL_Y, UI_ROW_W - 8, 1, t.card_hi);
+        for (int i = 0; i < nrects; i++) c.fillRect(rects[i].x, rects[i].y, rects[i].w, rects[i].h, rectCol[i]);
+        const int right = UI_ROW_X + UI_ROW_W;          // the face's right edge (exclusive)
+        for (int i = 0; i < ntexts; i++) {
+            const PanelText& p = texts[i];
+            const int w = ui_text_on(c, 1, p.s, p.x, p.y, p.fg, t.card);
+            if (!full && p.live && p.x + w < right) c.fillRect(p.x + w, p.y, right - p.x - w, 8, t.card);
+        }
     }
 
     static constexpr int kWifiPanelLabelCols = 9;      // "DriveWire", the longest label
@@ -1990,10 +2023,12 @@ private:
         const MenuTheme& t = theme();
         const int x = UI_ROW_X, y = WIFI_PANEL_Y, w = UI_ROW_W;
         const bool up = panel_.ip[0] != 0;
-        paintPanelCard(c, full);
+        UiRect bars[4];
+        uint16_t barCol[4];
         for (int b = 0; b < 4; b++) {           // 64x28 signal bars
             const int h = 7 + b * 7;
-            c.fillRect(x + 16 + b * 16, y + 10 + 28 - h, 12, h, up ? t.accent : t.dim);
+            bars[b] = {x + 16 + b * 16, y + 10 + 28 - h, 12, h};
+            barCol[b] = up ? t.accent : t.dim;
         }
         const char* const labels[4] = {"State", "SSID", "IP", "DriveWire"};
         // The values' column: 8 px after the longest label. Every value is cut to the room
@@ -2006,12 +2041,15 @@ private:
         cutToWidth(c, ip, sizeof ip, panel_.ip, room);
         cutToWidth(c, dw, sizeof dw, panel_.dw[0] ? panel_.dw : "Off", room);
         const char* const values[4] = {state, ssid, ip, dw};
+        PanelText texts[9];
+        int n = 0;
         for (int i = 0; i < 4; i++) {
             const int ty = y + 2 + i * WIFI_PANEL_PITCH;
-            ui_text(c, 1, labels[i], lx, ty, t.dim);
-            ui_text(c, 1, values[i], vx, ty, t.text);
+            texts[n++] = {labels[i], lx, ty, t.dim, false};
+            texts[n++] = {values[i], vx, ty, t.text, true};
         }
-        if (wfNote_[0]) ui_text(c, 1, wfNote_, x + 104, y + 2 + 4 * WIFI_PANEL_PITCH, MC_ERROR);
+        texts[n++] = {wfNote_, x + 104, y + 2 + 4 * WIFI_PANEL_PITCH, MC_ERROR, true};      // an error, or none
+        paintPanel(c, full, texts, n, bars, barCol, 4);
     }
 
     template<class C>
@@ -2022,8 +2060,11 @@ private:
         static const uint8_t kIcon[] = {ROW_ICON_WIFI, ROW_ICON_CHECK, ROW_ICON_STOP, ROW_ICON_CROSS};
         const char* value = WifiRow(i) == WifiRow::Connect ? (wfSaved_[0] ? wfSaved_ : "none") : nullptr;
         const int y = ui_row_y(i, WIFI_LIST_Y);
-        ui_row(c, y, row_icon(kIcon[i]), kLabel[i], i % 2 == 0, hl);
-        if (value) ui_row_value(c, UI_ROW_RX, y, value, hl ? theme().label_sel : theme().dim, ui_row_value_cols(kLabel[i]));
+        const UiRect cell = ui_row_value_rect(UI_ROW_RX, y, value, ui_row_value_cols(kLabel[i]));
+        ui_row(c, y, row_icon(kIcon[i]), kLabel[i], i % 2 == 0, hl, &cell, value ? 1 : 0);
+        if (value)
+            ui_row_value(c, UI_ROW_RX, y, value, hl ? theme().label_sel : theme().dim, ui_row_value_cols(kLabel[i]),
+                         ui_row_face(i % 2 == 0, hl));
     }
 
     template<class C>
@@ -2050,7 +2091,9 @@ private:
             if (netDrawn_ < 0) {
                 static const UiKey kKeys[5] = {
                     {"\x18\x19", "Move"}, {"ENTER", "Select"}, {"R", "Rescan"}, {"ESC", "Back"}, {"F3", "Exit"}};
-                paintFrame(c, kKeys, 5);
+                const int shown = total - netTop_ < UI_NET_ROWS ? total - netTop_ : UI_NET_ROWS;
+                const UiRect holes[2] = {ui_rows_rect(shown), ui_status_line_rect()};
+                paintFrame(c, kKeys, 5, holes, 2);
                 if (netCount_ == 0) {
                     static const char kNone[] = "(no networks found - press R to scan again)";
                     ui_text(c, 1, kNone, UI_WX + (UI_WW - int(sizeof kNone - 1) * 8) / 2, ui_row_y(1) + 4, t.dim);
@@ -2092,10 +2135,11 @@ private:
             return;
         }
         const WifiNet& n = nets_[idx];
-        ui_row(c, y, nullptr, n.ssid, zebra, hl);
+        const UiRect open = ui_row_value_rect(UI_ROW_RX, y, "open");
+        ui_row(c, y, nullptr, n.ssid, zebra, hl, &open, n.secure ? 0 : 1);
         draw_signal(c, UI_ROW_X + 6, y + 2, n.rssi, t.accent);
-        if (n.secure) draw_lock(c, UI_ROW_RX - 12, y + 2, t.dim, hl ? t.sel : zebra ? t.card_lo : t.win);
-        else ui_row_value(c, UI_ROW_RX, y, "open", hl ? t.label_sel : t.dim);
+        if (n.secure) draw_lock(c, UI_ROW_RX - 12, y + 2, t.dim, ui_row_face(zebra, hl));
+        else ui_row_value(c, UI_ROW_RX, y, "open", hl ? t.label_sel : t.dim, 64, ui_row_face(zebra, hl));
     }
 
     // render_text_popup: one input field over the list, the text as typed with its tail
@@ -2322,7 +2366,8 @@ private:
         if (dwDrawn_ < 0) {
             static const UiKey kKeys[5] = {
                 {"\x18\x19", "Move"}, {"\x1b\x1a", "Change"}, {"ENTER", "Select"}, {"ESC", "Back"}, {"F3", "Exit"}};
-            paintFrame(c, kKeys, 5);
+            const UiRect holes[3] = {kPanelRect, ui_rows_rect(int(DwRow::Count), WIFI_LIST_Y), ui_status_line_rect()};
+            paintFrame(c, kKeys, 5, holes, 3);
             paintDwPanel(c, true);
             for (int i = 0; i < int(DwRow::Count); i++) paintDwRow(c, i, i == dwRow_);
             dwPanelDirty_ = dwRowsDirty_ = false;
@@ -2357,7 +2402,6 @@ private:
         using namespace menudraw;
         const MenuTheme& t = theme();
         const int x = UI_ROW_X, y = WIFI_PANEL_Y, w = UI_ROW_W;
-        paintPanelCard(c, full);
         char bytes[48];
         snprintf(bytes, sizeof bytes, "%u to the server, %u from it", unsigned(dwTo_), unsigned(dwFrom_));
         const char* const labels[2] = {"Link", "Bytes"};
@@ -2369,12 +2413,15 @@ private:
         cutToWidth(c, link, sizeof link, dwLink_, room);
         cutToWidth(c, cut, sizeof cut, bytes, room);
         const char* const values[2] = {link, cut};
+        PanelText texts[5];
+        int n = 0;
         for (int i = 0; i < 2; i++) {
             const int ty = y + 6 + i * WIFI_PANEL_PITCH;
-            ui_text(c, 1, labels[i], lx, ty, t.dim);
-            ui_text(c, 1, values[i], vx, ty, t.text);
+            texts[n++] = {labels[i], lx, ty, t.dim, false};
+            texts[n++] = {values[i], vx, ty, t.text, true};
         }
-        if (dwNeedsRestart()) ui_text(c, 1, "Restart to apply", vx, y + 6 + 3 * WIFI_PANEL_PITCH, t.warn);
+        texts[n++] = {dwNeedsRestart() ? "Restart to apply" : "", vx, y + 6 + 3 * WIFI_PANEL_PITCH, t.warn, true};
+        paintPanel(c, full, texts, n, nullptr, nullptr, 0);
     }
 
     template<class C>
@@ -2401,9 +2448,12 @@ private:
         default: break;
         }
         const int y = ui_row_y(i, WIFI_LIST_Y);
-        ui_row(c, y, row_icon(kIcon[i]), kLabel[i], i % 2 == 0, hl);
         // A 63-character host is cut to the room right of the label, with a ~.
-        if (value) ui_row_value(c, UI_ROW_RX, y, value, hl ? theme().label_sel : theme().dim, ui_row_value_cols(kLabel[i]));
+        const UiRect cell = ui_row_value_rect(UI_ROW_RX, y, value, ui_row_value_cols(kLabel[i]));
+        ui_row(c, y, row_icon(kIcon[i]), kLabel[i], i % 2 == 0, hl, &cell, value ? 1 : 0);
+        if (value)
+            ui_row_value(c, UI_ROW_RX, y, value, hl ? theme().label_sel : theme().dim, ui_row_value_cols(kLabel[i]),
+                         ui_row_face(i % 2 == 0, hl));
     }
 
     template<class C>
@@ -2499,7 +2549,8 @@ private:
             // The list screens (STYLE_GUIDE 5.3, 7.3): the frame, the help panel of the row
             // under the cursor, the rows, the status line.
             const bool change = screen_ != MenuScreen::Cartridge;
-            paintFrame(c, change ? kListKeys : kListKeysNoChange, change ? 4 : 3);
+            const UiRect holes[3] = {ui_rows_rect(rowCount()), ui_help_rect(rowCount()), ui_status_line_rect()};
+            paintFrame(c, change ? kListKeys : kListKeysNoChange, change ? 4 : 3, holes, 3);
             paintHelp(c);
             for (int i = 0; i < rowCount(); i++) paintRow(c, i, i == row_);
             ui_status_line(c, statusText());
@@ -2551,7 +2602,7 @@ private:
             uint16_t rows = dirtyRows_;
             if (drawnCursor_ != cursor) {
                 rows |= uint16_t((1u << drawnCursor_) | (1u << cursor));
-                paintHelp(c);
+                paintHelp(c, drawnCursor_);
             }
             for (int i = 0; i < rowCount(); i++)
                 if (rows & (1u << i)) paintRow(c, i, i == cursor);
@@ -2608,11 +2659,12 @@ private:
 
     // A restyled screen's frame: the window (black around it the first time, or after the
     // buffer was unknown), the header, the footer's separator and these keys.
+    // holes: what the caller paints whole right after, left out of the window's fill.
     template<class C>
-    void paintFrame(C& c, const menudraw::UiKey* keys, int nkeys)
+    void paintFrame(C& c, const menudraw::UiKey* keys, int nkeys, const menudraw::UiRect* holes = nullptr, int nholes = 0)
     {
         const char* const chips[3] = {"CoCo 3", cpu6309Applied_ ? "6309" : "6809", ram2MApplied_ ? "2048K" : "512K"};
-        menudraw::ui_frame(c, !blackOutside_, screenTitle(), chips, 3, sd_, wifiConnected(), keys, nkeys);
+        menudraw::ui_frame(c, !blackOutside_, screenTitle(), chips, 3, sd_, wifiConnected(), keys, nkeys, holes, nholes);
         blackOutside_ = midnightShown_ = true;
         hdrDirty_ = 0;
     }
@@ -2634,13 +2686,21 @@ private:
     void paintMain(C& c)
     {
         using namespace menudraw;
-        ui_window(c, !blackOutside_);
+        // The window with the status bar in its fill (the separator at y 200, foot under it),
+        // and holes for everything painted whole next: each pixel written once.
+        UiRect holes[UI_HEADER_HOLES + kTiles + 2 + kMenuDrives];
+        ui_header_holes(holes);
+        int n = UI_HEADER_HOLES;
+        for (int i = 0; i < kTiles; i++) holes[n++] = ui_tile_rect(i);
+        holes[n++] = ui_desc_rect();
+        holes[n++] = ui_keybar_rect();
+        for (int d = 0; d < kMenuDrives; d++) holes[n++] = ui_strip_rect(d);
+        ui_window(c, !blackOutside_, holes, n, UI_FOOT_SEP_Y_MAIN, theme().foot);
         blackOutside_ = midnightShown_ = true;
         hdrDirty_ = 0;
         paintHeader(c);
         for (int i = 0; i < kTiles; i++) paintTile(c, i, i == tile_);
         ui_desc(c, kTileDesc[tile_]);
-        ui_status_bar(c);
         for (int d = 0; d < kMenuDrives; d++) paintStripDrive(c, d);
         static const UiKey kKeys[4] = {{"\x18\x19\x1b\x1a", "Move"}, {"ENTER", "Open"}, {"ESC", "Close"}, {"F3", "Resume"}};
         ui_keybar(c, kKeys, 4, UI_KEYBAR_Y, theme().foot);
@@ -2930,35 +2990,57 @@ private:
         char buf[48];           // a value: up to kMenuNameCols, or Setup's summaries
         const RowView v = rowView(i, buf, sizeof buf);
         const int y = rowY(i);
-        ui_row(c, y, row_icon(v.icon), v.label, i % 2 == 0, hl);
-        const int rx = UI_ROW_RX;
+        const bool zebra = i % 2 == 0;
+        const int rx = UI_ROW_RX, face = ui_row_face(zebra, hl);
+        // The control's rects are holes in the row, which it then paints whole on the face.
+        UiRect holes[UI_ROW_HOLES_MAX];
+        int n = 0;
+        switch (v.ctl) {
+        case Ctl::Text:   holes[n++] = ui_row_value_rect(rx, y, v.value, ui_row_value_cols(v.label)); break;
+        case Ctl::Pill:   holes[n++] = ui_pill_rect(rx, y, v.value); break;
+        case Ctl::Seg:    holes[n++] = ui_segmented_rect(rx, y, v.opts, v.nopts); break;
+        case Ctl::Status: n = ui_status_holes(holes, rx, y, v.value); break;
+        case Ctl::Toggle:
+            holes[n++] = ui_toggle_rect(rx, y);
+            if (v.note) holes[n++] = ui_row_value_rect(holes[0].x - 8, y, v.note);
+            break;
+        default: break;
+        }
+        ui_row(c, y, row_icon(v.icon), v.label, zebra, hl, holes, n);
         switch (v.ctl) {
         case Ctl::Text: {
             // Right-aligned, cut to the room right of the label (16 px apart).
-            ui_row_value(c, rx, y, v.value, hl ? t.label_sel : v.dim ? t.dim : t.text, ui_row_value_cols(v.label));
+            ui_row_value(c, rx, y, v.value, hl ? t.label_sel : v.dim ? t.dim : t.text, ui_row_value_cols(v.label), face);
             break;
         }
-        case Ctl::Pill:   ui_pill(c, rx, y, v.value); break;
-        case Ctl::Seg:    ui_segmented(c, rx, y, v.opts, v.nopts, v.cur, hl); break;
-        case Ctl::Status: ui_status(c, rx, y, v.status, v.value); break;
+        case Ctl::Pill:   ui_pill(c, rx, y, v.value, face); break;
+        case Ctl::Seg:    ui_segmented(c, rx, y, v.opts, v.nopts, v.cur, hl, face); break;
+        case Ctl::Status: ui_status(c, rx, y, v.status, v.value, face); break;
         case Ctl::Toggle: {
-            const UiRect r = ui_toggle(c, rx, y, v.on);
-            if (v.note) ui_row_value(c, r.x - 8, y, v.note, t.warn);
+            const UiRect r = ui_toggle(c, rx, y, v.on, face);
+            if (v.note) ui_row_value(c, r.x - 8, y, v.note, t.warn, 64, face);
             break;
         }
         default: break;
         }
     }
 
-    // The help panel (STYLE_GUIDE 5.3) of the row under the cursor, under the list.
+    // The help panel (STYLE_GUIDE 5.3) of the row under the cursor, under the list: whole, or
+    // after a move from row was, only its lines (the panel and its "i" stay).
     template<class C>
-    void paintHelp(C& c) const
+    void paintHelp(C& c, int was = -1) const
     {
         using namespace menudraw;
         char buf[48];
         const RowView v = rowView(row_, buf, sizeof buf);
         const UiRect r = ui_help_rect(rowCount());
-        ui_help_panel(c, r.x, r.y, r.w, v.help[0], v.help[1]);
+        if (was < 0) {
+            ui_help_panel(c, r.x, r.y, r.w, v.help[0], v.help[1], theme().win);
+            return;
+        }
+        char oldBuf[48];
+        const RowView o = rowView(was, oldBuf, sizeof oldBuf);
+        ui_help_lines(c, r.x, r.y, r.w, v.help[0], v.help[1], o.help[0], o.help[1]);
     }
 
     // The Name row's value: the pak saved for the next boot ("None"), at most 32 characters
@@ -3118,7 +3200,9 @@ private:
             // only Cart, which never changes kind, is over): the screen underneath first, so no
             // edge of the old one stays.
             if (ui_dialog_box(d).h < popDrawnH_) paintScreen(c);
-            showDialog(c, d);
+            UiRect rows[3];
+            for (int i = 0; i < count && i < 3; i++) rows[i] = ui_dialog_option_rect(d, i);
+            showDialog(c, d, rows, count < 3 ? count : 3);      // the option rows are painted whole next
             popDrawnH_ = ui_dialog_box(d).h;
         }
         for (int pass = 0; pass < 2; pass++)       // the selected row last: rows share a gap row
@@ -3133,9 +3217,9 @@ private:
 
     // ui_dialog, keeping a note of where it went (lastDialog, for the tests).
     template<class C>
-    void showDialog(C& c, const menudraw::UiDialog& d)
+    void showDialog(C& c, const menudraw::UiDialog& d, const menudraw::UiRect* rows = nullptr, int nrows = 0)
     {
-        menudraw::ui_dialog(c, d);
+        menudraw::ui_dialog(c, d, rows, nrows);
         dlgDrawn_ = menudraw::ui_dialog_rect(d);
     }
 

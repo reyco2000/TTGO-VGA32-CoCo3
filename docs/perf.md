@@ -361,6 +361,14 @@ with 1 overrun each: the repaints write PSRAM while the interrupt reads it. Late
 0-2 a second, as with the menu closed. Nothing was visible: no flicker, and the menu looks as
 before. The owner accepted this cost for the 64 colours.
 
+Task 63: the menu writes less. With Phase 3 (VGA_STATS 1111808) moving around the menu gave
+p90 30.4k, peak 34325 and 39 overruns in about 2.5 minutes, from the paints' writes to the
+PSRAM buffer. The Midnight helpers now write each pixel once (docs/menu.md, Painting); the
+host counts, in bytes written (of them written twice): a main-menu move 58.6k (34.3k) -> 24.8k
+(0.5k); a list move 39-43k (6-10k) -> 25.5-27k (0); a live row value 11-12k (0.9-2.3k) -> 9.9k
+(0); a list screen's entry 239-261k (99-121k) -> 141k (1.3-1.8k); the first paint after open
+583k -> 155k; a popup 143k -> 42k; closing it 431k -> 141k. Board numbers pending.
+
 The figures below were taken before either skip, with the old 40x20 cell menu. The whole-screen overlay adds about 4000 cycles to the callback and 12 points of core 0,
 because every line now also draws 40 cells over the picture it has rendered. 25360 is
 inside the last clean point of 28000. The core 0 load falls back on closing.

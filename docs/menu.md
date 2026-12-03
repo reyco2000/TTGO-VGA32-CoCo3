@@ -218,7 +218,7 @@ Debug Server; plain text for the Cartridge name and the Disks drives (the image 
 `text`, or `- empty -` in `dim`, cut to the room right of the label). The Disks drives show the
 floppy or hard-disk icon, the `_EMPTY` one when the drive is empty. Under the rows, 6 px below
 the last, the help panel (`panel`, 22 high, a CYAN `i` and two 8x8 lines) explains the row
-under the cursor; it is repainted with the two rows on a move. The status line is 8x8 `warn`,
+under the cursor; on a move only its two lines are repainted (the panel and its `i` stay). The status line is 8x8 `warn`,
 centred at y 202, over the footer's separator.
 
 **WiFi and DriveWire** (STYLE_GUIDE 7.5): the same window, header, separator and rows; the key
@@ -227,7 +227,8 @@ network list adds `R Rescan`; DriveWire adds `←→ Change`). The status panel 
 48 high, with the same lines as before: labels `dim`, values `text` in a column 8 px after the
 longest label and cut with `~` to the card, WiFi's `Not saved: ...` note in RED (`MC_ERROR`),
 DriveWire's `Restart to apply` in `warn`, the big signal bars `accent` when connected, `dim`
-otherwise. A live update repaints the card's face and its lines only. The action rows start at
+otherwise. A live update repaints only the bars and the lines (each value's line cleared past
+its end out to the card's edge), not the card. The action rows start at
 y 84, with their values as plain 8x8 text cut to the room right of the label. On a selected row
 the row icon sits on a `card_lo` well, so light icons (the WiFi arcs) keep their contrast.
 The network list has 7 rows at pitch 17 from y 30 (the page it had), the signal bars in the
@@ -247,6 +248,25 @@ in place of the options: `card_lo` with a `sel_ring` outline, the text in `text`
 cursor in `accent`. The box is 340 wide, centred, and grows with its lines and options; the
 largest (four lines, three options) still fits the window. The screen under a dialog is not
 repainted when it opens; closing it repaints that screen whole, as before.
+
+**Each pixel written once** (Task 63). Every byte written to the buffer while it shows can
+stall the VGA interrupt's PSRAM reads (docs/perf.md), so the Midnight helpers do not fill an
+area and then paint over it. A part's layers (window, rim and shadow; a card and its ring; a
+row's band, ring, face and icon well) are painted a row at a time as spans (`ui_spans`): each
+pixel gets the colour of the last layer over it, which is the look of the layers drawn in
+turn. What is painted later is a hole in those spans and paints its whole rect itself: text
+through `drawTextOn` (its cells, glyph and background, `ui_text_on`), icons through
+`drawIconOn` (index 0 in the colour under it), and the controls, chips, badges, keycaps and the
+help panel through their `bg` argument (their corners in the colour under them). The window
+leaves holes for the header, the rows, the help panel, the status line, the key bar, the tiles
+and the drive strip; the main menu's status bar is part of its fill (`sepY`, `below`). What is
+still written twice is small: faux-bold text (the header's wordmark and title, the selected
+tile's label, a dialog's title and the help panel's `i`) over what is under it, and the signal
+bars and lock on the network list, and the gap row two popup option rows share. A cursor move and a live value write no pixel twice but
+the selected tile's bold label. The budgets are held by
+`test_paints_stay_in_their_write_budget` (test_menu) and
+`test_opaque_helpers_are_the_layered_look_written_once` (test_menu_ui), which use the canvas's
+host-only write counter (`countWrites`).
 
 `MenuCanvas` (menu_canvas.h) draws in RGB565 colours, as the source did, reduced to RRGGBB
 like FabGL does, and then to its device pixel through the 64-entry map `vgaRawMap()`
