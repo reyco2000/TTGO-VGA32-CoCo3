@@ -1864,13 +1864,15 @@ static_assert(kb_case_rect().x > UI_BODY_X && kb_case_rect().x + kb_case_rect().
 static_assert(kb_info_rect(1).y + 8 < ui_status_line_rect().y, "the info lines are over the status line");
 
 // The keyboard in the theme's colours (STYLE_GUIDE 7.5, the art kept): the case a panel r2 card
-// with a card outline; a key's cap card, warn for a key with a custom binding (K legends), MRED
-// for BREAK, sel with a sel_ring ring and label_sel legends for the selected key. A legend is
-// text (K on warn) when that character can be remapped, dim (D on warn) when it cannot, as the
-// source's black and grey. Each cap has a K edge along its bottom and right, as the reference
-// keyboard's shadow.
+// with a card outline. A key with something to remap is card_hi with K legends; a key with nothing
+// to remap card with text legends; a key with a custom binding warn, BREAK MRED, both with K
+// legends; the selected key the focus colour of the segmented control (STYLE_GUIDE 5.4), YELLOW
+// with K legends. Every legend is at least 5:1 on its face (WCAG: K on LSLATE 9.9, W on SLATE
+// 6.4, K on ORANGE 11.0, K on MRED 5.3, K on YELLOW 19.7). Each cap has a K edge along its
+// bottom and right, as the reference keyboard's shadow.
 constexpr uint16_t KB_BREAK = MC_MRED;
 constexpr uint16_t KB_EDGE = MC_K;
+constexpr uint16_t KB_FOCUS = MC_YELLOW;
 
 // Row yy of a triangle arrow glyph centred on (cx, cy), built from stacked lines: a span, or none.
 inline UiSpan kb_arrow_span(uint8_t glyph, int cx, int cy, int yy, uint16_t col)
@@ -1889,22 +1891,18 @@ inline UiSpan kb_arrow_span(uint8_t glyph, int cx, int cy, int yy, uint16_t col)
     return {x, x + len - 1, col};
 }
 
-// Key cap idx whole: the face, its edge or the selection ring, the arrow or the legends
-// (6x8, centred; a shifted character above the main one). custom: a character of this key is
-// bound. Each pixel written once. Returns kb_key_rect(idx).
+// Key cap idx whole: the face and its edge, the arrow or the legends (6x8, centred; a shifted
+// character above the main one). custom: a character of this key is bound. Each pixel written
+// once. Returns kb_key_rect(idx).
 template<class C>
 UiRect kb_draw_key(C& c, int idx, bool selected, bool custom)
 {
     const MenuTheme& t = theme();
     const KbKey& k = kKb.keys[idx];
     const UiRect r = kb_key_rect(idx);
-    const bool warm = custom && !selected && !k.red;
-    const uint16_t face = selected ? t.sel : k.red ? KB_BREAK : custom ? t.warn : t.card;
-    const auto fg = [&](bool map) -> uint16_t {
-        if (selected || k.red) return t.label_sel;
-        if (warm) return map ? MC_K : MC_D;
-        return map ? t.text : t.dim;
-    };
+    const bool remappable = k.km[0] >= 0;
+    const uint16_t face = selected ? KB_FOCUS : k.red ? KB_BREAK : custom ? t.warn : remappable ? t.card_hi : t.card;
+    const uint16_t fg = face == t.card ? t.text : MC_K;
     const int cx = r.x + r.w / 2, bottom = r.y + r.h - 1, right = r.x + r.w - 1;
     const char sh[2] = {k.shift, 0};
     UiRect cells[2];
@@ -1914,25 +1912,14 @@ UiRect kb_draw_key(C& c, int idx, bool selected, bool custom)
         cells[nc++] = ui_text_rect(0, k.label, cx - ui_strlen(k.label) * 3, r.y + (k.shift ? 8 : 4));
     }
     for (int yy = r.y; yy <= bottom; yy++) {
-        UiSpan s[5];
-        int n = 0;
-        s[n++] = {r.x, right, face};
-        if (selected) {
-            if (yy == r.y || yy == bottom) {
-                s[n++] = {r.x, right, t.sel_ring};
-            } else {
-                s[n++] = {r.x, r.x, t.sel_ring};
-                s[n++] = {right, right, t.sel_ring};
-            }
-        } else {
-            s[n++] = yy == bottom ? UiSpan{r.x, right, KB_EDGE} : UiSpan{right, right, KB_EDGE};
-        }
-        s[n++] = kb_arrow_span(k.glyph, cx, r.y + 8, yy, fg(k.mainMap));
-        ui_spans(c, yy, s, n, cells, nc);
+        const UiSpan s[3] = {{r.x, right, face},
+                             yy == bottom ? UiSpan{r.x, right, KB_EDGE} : UiSpan{right, right, KB_EDGE},
+                             kb_arrow_span(k.glyph, cx, r.y + 8, yy, fg)};
+        ui_spans(c, yy, s, 3, cells, nc);
     }
     if (k.glyph == KB_GLYPH_NONE) {
-        if (k.shift) ui_text_on(c, 0, sh, cells[0].x, cells[0].y, fg(k.shiftMap), face);
-        ui_text_on(c, 0, k.label, cells[nc - 1].x, cells[nc - 1].y, fg(k.mainMap), face);
+        if (k.shift) ui_text_on(c, 0, sh, cells[0].x, cells[0].y, fg, face);
+        ui_text_on(c, 0, k.label, cells[nc - 1].x, cells[nc - 1].y, fg, face);
     }
     return r;
 }

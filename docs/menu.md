@@ -284,10 +284,10 @@ test view), separator and key bar with today's keys as keycaps (`↑↓←→ Se
 `T Test`, `C Clear all`, `ESC Back`; on the test view `ESC Back`). The keyboard keeps the
 supervisor's layout (57 keys, the CoCo 3's rows) from y 42, in the theme's colours: the case a
 `panel` r2 card with a `card` outline and the badge's RGB dots (MRED, GREEN, SKY) and `CoCo 3`
-(`dim`); a key's cap `card`, `warn` for a key with a custom binding (K legends), MRED for BREAK,
-the selected key `sel` with a `sel_ring` ring inside its cap and `label_sel` legends; legends 6x8,
-`text` where that character can be remapped and `dim` where not (K and D on `warn`), as the
-source's black and grey; each cap a K edge along its bottom and right. The two info lines
+(`dim`); a key with something to remap `card_hi` with K legends, a key with nothing to remap
+`card` with `text` legends, a key with a custom binding `warn` and BREAK MRED (K legends), the
+selected key YELLOW with K legends (the segmented control's focus colour, STYLE_GUIDE 5.4);
+legends 6x8, each at least 5:1 on its face; each cap a K edge along its bottom and right. The two info lines
 under it are 8x8 `text` (`dim` for a key that cannot be remapped), padded to 50 columns. A move
 repaints the two caps and the info lines. The status (a failed save) is on the status line until
 the next key. The choice and capture boxes and the confirmations are the dialogs below, over the
@@ -306,7 +306,9 @@ the window; after that a new snapshot repaints only the lines that changed (or h
 address digit the field (`chip_fg` on `chip_bg`) and the rows, a dump step the new part of the bar
 (`card` outline, `card_lo`, `accent` fill) and its percentage. On the dump page the prompt is
 `accent`, `Do not remove the card` `warn`, an error RED (`MC_ERROR`). The note (`Sent to Serial`)
-is on the status line in `warn`, `The machine did not answer` in RED.
+is on the status line in `warn`, `The machine did not answer` in RED. To repaint only what changed
+and to colour the changes, `DebugScreen` keeps a copy of the snapshot and the memory window on
+show (`drawnState_`, `drawnWindow_`): about 240 bytes of internal RAM (`.dram0.data`).
 
 **Dialogs** (STYLE_GUIDE 5.6), the same box for every popup on every screen: a K shadow, an
 ORANGE (`warn`) rim and top band, `win` fill, a 34x28 glyph (`ICON_WARNING` for Reset, the

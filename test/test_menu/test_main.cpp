@@ -2713,12 +2713,13 @@ void test_the_keyboard_is_painted_with_its_colours()
     };
     const MenuTheme& t = theme();
     TEST_ASSERT_EQUAL_HEX8(raw(MC_MRED), keyPixel("BRK"));
-    TEST_ASSERT_EQUAL_HEX8(raw(t.card), keyPixel("ENTER"));        // nothing to remap: dim legends
+    TEST_ASSERT_EQUAL_HEX8(raw(t.card), keyPixel("ENTER"));        // nothing to remap
     TEST_ASSERT_EQUAL_HEX8(raw(t.card), keyPixel("Q"));
     TEST_ASSERT_EQUAL_HEX8(raw(t.warn), keyPixel("@"));            // has a binding
-    TEST_ASSERT_EQUAL_HEX8(raw(t.card), keyPixel(";"));            // remappable
-    TEST_ASSERT_EQUAL_HEX8(raw(t.sel), keyPixel("1"));             // selected
-    TEST_ASSERT_EQUAL_HEX8(raw(t.sel_ring), keyPixel("1", 0, 5));  // and its ring
+    TEST_ASSERT_EQUAL_HEX8(raw(t.card_hi), keyPixel(";"));         // remappable
+    TEST_ASSERT_EQUAL_HEX8(raw(t.card_hi), keyPixel("2"));         // its shifted character is
+    TEST_ASSERT_EQUAL_HEX8(raw(MC_YELLOW), keyPixel("1"));         // selected: the focus colour
+    TEST_ASSERT_EQUAL_HEX8(raw(MC_K), keyPixel("1", kKb.keys[keyIndex("1")].w - 1, 5));
     // The cap's edge, bottom and right, K; the case a panel with a card outline.
     const KbKey& q = kKb.keys[keyIndex("Q")];
     TEST_ASSERT_EQUAL_HEX8(raw(MC_K), keyPixel("Q", q.w - 1, 5));
@@ -2726,19 +2727,19 @@ void test_the_keyboard_is_painted_with_its_colours()
     const UiRect cr = kb_case_rect();
     TEST_ASSERT_EQUAL_HEX8(raw(t.card), px(cr.x + 10, cr.y));
     TEST_ASSERT_EQUAL_HEX8(raw(t.panel), px(cr.x + 3, cr.y + 2));
-    // The legends: text where a character can be remapped, dim where not, K on the warn cap.
+    // The legends: text on card, K on every lighter face.
     const auto legend = [](const char* s) {
         for (const Text& x : g_canvas.texts)
             if (x.s == s && x.y >= KB_Y && x.y < KB_Y + KB_ROWS * KB_PITCH_Y) return x.fg;
         TEST_FAIL_MESSAGE(s);
         return uint16_t(0);
     };
-    TEST_ASSERT_EQUAL_UINT16(t.dim, legend("Q"));
-    TEST_ASSERT_EQUAL_UINT16(t.text, legend("+"));
-    TEST_ASSERT_EQUAL_UINT16(t.text, legend(";"));
+    TEST_ASSERT_EQUAL_UINT16(t.text, legend("Q"));
+    TEST_ASSERT_EQUAL_UINT16(MC_K, legend("+"));
+    TEST_ASSERT_EQUAL_UINT16(MC_K, legend(";"));
     TEST_ASSERT_EQUAL_UINT16(MC_K, legend("@"));
-    TEST_ASSERT_EQUAL_UINT16(t.label_sel, legend("1"));
-    TEST_ASSERT_EQUAL_UINT16(t.label_sel, legend("BRK"));
+    TEST_ASSERT_EQUAL_UINT16(MC_K, legend("1"));
+    TEST_ASSERT_EQUAL_UINT16(MC_K, legend("BRK"));
     // The case, its badge and the dots.
     TEST_ASSERT_TRUE(shown("CoCo 3"));
     const int by = KB_Y + 4 * KB_PITCH_Y + 5;
@@ -7682,6 +7683,13 @@ void test_phase5_screens_stay_in_their_write_budget()
     paintCost(m);
     v.phase = DumpPhase::Running;
     v.total = 1000;
+    v.done = 0;
+    m.debug().setDump(v);
+    paintCost(m);
+    v.done = 10;
+    m.debug().setDump(v);
+    // The first step: only its part of the bar (1% of 396, 8 high) and the percentage.
+    assertCost(paintCost(m), 3 * 8 + 4 * 64, 0, "dump first step");
     v.done = 100;
     m.debug().setDump(v);
     paintCost(m);

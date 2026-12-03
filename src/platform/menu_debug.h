@@ -640,14 +640,14 @@ private:
     }
 
     // The bar (STYLE_GUIDE 5.4's level bar's colours): a card outline, card_lo inside, the part
-    // done accent 2 px in. from > 0: only the columns from there to the new fill (it grows).
+    // done accent 2 px in. from >= 0: only the columns from there to the new fill (it grows).
     template<class C>
     static void paintBar(C& c, int fill, int from)
     {
         using namespace menudraw;
         const MenuTheme& t = theme();
         const int x = kX, y = kBarY;
-        if (from > 0) {
+        if (from >= 0) {
             if (fill > from) c.fillRect(x + 2 + from, y + 2, fill - from, kBarH - 4, t.accent);
             return;
         }
@@ -695,7 +695,7 @@ private:
             if (pct > 100) pct = 100;
             if (pct == drawnPct_) return;
             const int fill = (kBarW - 4) * pct / 100;
-            paintBar(c, fill, drawnPct_ >= 0 && pct > drawnPct_ ? (kBarW - 4) * drawnPct_ / 100 : 0);
+            paintBar(c, fill, drawnPct_ >= 0 && pct > drawnPct_ ? (kBarW - 4) * drawnPct_ / 100 : -1);
             drawnPct_ = pct;
             snprintf(buf, sizeof buf, "%3d%%", pct);
             ui_text_on(c, 1, buf, kPctX, kBarY + 2, t.text, t.win);
