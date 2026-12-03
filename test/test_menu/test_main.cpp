@@ -198,13 +198,17 @@ static bool said(const char* text)
 }
 // Drawn on the accent bar: the cursor's row (SVW_DKBLUE), or a Midnight selected tile or
 // option row (sel).
+// Text with its cells (drawTextOn: a drive card, a file row) is noted without its bg: there the
+// pixel 2 px left of it, which is its row's or card's face, says.
 static bool highlighted(const char* text)
 {
     const Text* t = nullptr;
     for (auto it = g_canvas.texts.rbegin(); it != g_canvas.texts.rend() && !t; ++it)
         if (it->s.find(text) != std::string::npos && it->bg != kNoBg) t = &*it;
+    if (t) return t->bg == SVW_DKBLUE || t->bg == theme().sel;
+    t = find(text);
     TEST_ASSERT_NOT_NULL_MESSAGE(t, text);
-    return t->bg == SVW_DKBLUE || t->bg == theme().sel;
+    return colourOf(g_fb, t->x - 2, t->y + 3) == rgb565to222(theme().sel);
 }
 
 // --- the list rows (Phase 3) -----------------------------------------------------
@@ -446,19 +450,30 @@ void test_parent_folder_keeps_what_it_left()
     TEST_ASSERT_EQUAL_STRING("/", f);
     TEST_ASSERT_EQUAL_STRING("", left);
 }
+// The Browser's path chip (Phase 4): the path whole when it fits, else ~ and its end.
 void test_folder_is_shortened_from_the_left()
 {
-    char out[kMenuCols + 1];
-    menuShortFolder("/coco/", out);
+    char out[96];
+    const int cols = 40;
+    TEST_ASSERT_EQUAL_INT(6, ui_path_chip_text("/coco/", cols, out));
     TEST_ASSERT_EQUAL_STRING("/coco/", out);
     const std::string exact = "/" + std::string(38, 'x') + "/";
-    menuShortFolder(exact.c_str(), out);
+    TEST_ASSERT_EQUAL_INT(cols, ui_path_chip_text(exact.c_str(), cols, out));
     TEST_ASSERT_EQUAL_STRING(exact.c_str(), out);
     const std::string more = "/first/" + std::string(50, 'y') + "/end/";
-    menuShortFolder(more.c_str(), out);
-    TEST_ASSERT_EQUAL_size_t(kMenuCols, strlen(out));
+    TEST_ASSERT_EQUAL_INT(cols, ui_path_chip_text(more.c_str(), cols, out));
+    TEST_ASSERT_EQUAL_size_t(size_t(cols), strlen(out));
     TEST_ASSERT_EQUAL_CHAR('~', out[0]);
-    TEST_ASSERT_EQUAL_STRING(more.c_str() + more.size() - (kMenuCols - 1), out + 1);
+    TEST_ASSERT_EQUAL_STRING(more.c_str() + more.size() - (cols - 1), out + 1);
+    // The room is what the title leaves: a longer title, a shorter chip; the chip ends at the
+    // window's edge less 8 and starts 6 px after the title's last letter at the most.
+    TEST_ASSERT_TRUE(ui_path_chip_cols("Hard disk 1") < ui_path_chip_cols("Drive 0"));
+    for (const char* t : {"Drive 0", "Hard disk 1", "Cartridge"}) {
+        const UiRect r = ui_path_chip_rect(ui_path_chip_cols(t));
+        TEST_ASSERT_EQUAL_INT(UI_WX + UI_WW - 8, r.x + r.w);
+        TEST_ASSERT_TRUE(r.x >= UI_WX + 50 + (int(strlen(t)) - 1) * UI_TITLE_PITCH + 9 + 6);
+        TEST_ASSERT_TRUE(ui_path_chip_cols(t) >= 40);
+    }
 }
 
 // --- listing ----------------------------------------------------------------
@@ -795,7 +810,7 @@ void test_the_card_failing_on_open_is_on_the_status_line()
     render(m);
     const Text* t = find("Cannot read the card");
     TEST_ASSERT_NOT_NULL(t);
-    TEST_ASSERT_EQUAL_INT(STATUS_Y, t->y);
+    TEST_ASSERT_EQUAL_INT(UI_STATUS_Y, t->y);
 }
 
 // With the slashes 82 long; kMenuPathSize leaves room for 120, so a further 40 won't go.
@@ -850,17 +865,21 @@ void test_a_disk_path_too_long_is_refused_and_the_list_stays()
 }
 void test_a_folder_at_the_limit_shows_shortened_from_the_left()
 {
-    const std::string f = "/" + std::string(40, 'x') + "/end/";
-    makeDir(("/" + std::string(40, 'x')).c_str());
+    const std::string a = "/" + std::string(40, 'x'), b = a + "/" + std::string(30, 'y'), f = b + "/end/";
+    makeDir(a.c_str());
+    makeDir(b.c_str());
     makeDir(f.c_str());
     MenuModel m;
     browse(m, f.c_str());
     render(m);
     const Text* t = find("/end/");
     TEST_ASSERT_NOT_NULL(t);
-    TEST_ASSERT_EQUAL_INT(FB_FOLDER_Y, t->y);
+    TEST_ASSERT_EQUAL_INT(UI_WY + 7, t->y);                    // in the path chip
     TEST_ASSERT_EQUAL_CHAR('~', t->s[0]);
-    TEST_ASSERT_TRUE(t->s.size() == kMenuCols && t->s.find("/end/") == kMenuCols - 5);
+    const size_t cols = size_t(ui_path_chip_cols("Drive 0"));
+    TEST_ASSERT_TRUE(f.size() > cols);
+    TEST_ASSERT_TRUE(t->s.size() == cols && t->s.find("/end/") == cols - 5);
+    TEST_ASSERT_EQUAL_INT(UI_WX + UI_WW - 8, t->x + int(cols) * 8 + 6);     // the chip ends at the edge less 8
 }
 
 // --- blank names ------------------------------------------------------------
@@ -1548,6 +1567,13 @@ void test_key_mapper_row_value_and_opening()
 
 // --- disks ------------------------------------------------------------------
 
+// A drive card's two lines (STYLE_GUIDE 7.2): the id at y + 4, the name at y + 17, from x 74.
+static bool onCard(const char* text, int y, int dy)
+{
+    for (const Text& t : g_canvas.texts)
+        if (t.s == text && t.y == y + dy && t.x == UI_BODY_X + UI_CARD_TEXT_DX) return true;
+    return false;
+}
 void test_disks_rows_and_their_values()
 {
     MenuModel m;
@@ -1556,15 +1582,23 @@ void test_disks_rows_and_their_values()
     openTile(m, MenuTile::Disks);
     render(m);
     TEST_ASSERT_TRUE(shown("Disk Manager"));
-    TEST_ASSERT_EQUAL_UINT16(theme().sel, findFirst("Drive 0")->bg);
-    // The image names in text (white on the selected row), "- empty -" in dim.
-    TEST_ASSERT_TRUE(onRow("GAME.DSK", m.rowY(0)));
-    TEST_ASSERT_TRUE(onRow("NITROS9.VHD", m.rowY(kMenuHardDisk0)));
+    TEST_ASSERT_TRUE(highlighted("DRIVE 0"));
+    TEST_ASSERT_FALSE(highlighted("DRIVE 1"));
+    // The ids in accent, the image names in text (label_sel on the selected card), "- empty -"
+    // in faint.
+    const char* const ids[4] = {"DRIVE 0", "DRIVE 1", "HARD DISK 0", "HARD DISK 1"};
+    for (int d = 0; d < 4; d++) {
+        TEST_ASSERT_TRUE_MESSAGE(onCard(ids[d], m.rowY(d), 4), ids[d]);
+        TEST_ASSERT_EQUAL_UINT16(theme().accent, find(ids[d])->fg);
+    }
+    TEST_ASSERT_TRUE(onCard("GAME.DSK", m.rowY(0), 17));
+    TEST_ASSERT_TRUE(onCard("NITROS9.VHD", m.rowY(kMenuHardDisk0), 17));
     TEST_ASSERT_EQUAL_UINT16(theme().text, find("NITROS9.VHD")->fg);
-    TEST_ASSERT_TRUE(onRow("- empty -", m.rowY(1)));
-    TEST_ASSERT_EQUAL_UINT16(theme().dim, find("- empty -")->fg);
-    TEST_ASSERT_TRUE(shown("Hard disk 1"));
+    TEST_ASSERT_EQUAL_UINT16(theme().label_sel, find("GAME.DSK")->fg);
+    TEST_ASSERT_TRUE(onCard("- empty -", m.rowY(1), 17));
+    TEST_ASSERT_EQUAL_UINT16(theme().faint, find("- empty -")->fg);
     TEST_ASSERT_TRUE(shown("New blank disk"));
+    TEST_ASSERT_EQUAL_INT(UI_DISKS_ROW_Y0, m.rowY(int(DisksRow::Eject)));
     // Up/Down don't wrap.
     m.key(MenuKey::Up, true);
     TEST_ASSERT_EQUAL_INT(0, m.row());
@@ -1722,7 +1756,7 @@ void test_esc_leaves_the_list_for_the_drive_row()
     TEST_ASSERT_TRUE(m.screen() == MenuScreen::Disks);
     TEST_ASSERT_EQUAL_INT(int(DisksRow::Drive1), m.row());
     render(m);
-    TEST_ASSERT_TRUE(highlighted("Drive 1"));
+    TEST_ASSERT_TRUE(highlighted("DRIVE 1"));
 }
 void test_truncated_names_show_with_a_tilde_and_stay_apart_by_cursor()
 {
@@ -1747,10 +1781,10 @@ void test_same_name_in_two_folders_is_told_apart_by_the_folder_line()
     MenuModel m;
     browse(m, "/a/");
     render(m);
-    TEST_ASSERT_EQUAL_INT(FB_FOLDER_Y, find("/a/")->y);
+    TEST_ASSERT_EQUAL_INT(UI_WY + 7, find("/a/")->y);           // the path chip
     browse(m, "/b/");
     render(m);
-    TEST_ASSERT_EQUAL_INT(FB_FOLDER_Y, find("/b/")->y);
+    TEST_ASSERT_EQUAL_INT(UI_WY + 7, find("/b/")->y);
 }
 void test_folder_rows_say_dir_and_disk_rows_do_not()
 {
@@ -1833,7 +1867,7 @@ void test_hard_disk_list_shows_only_vhd_files()
     TEST_ASSERT_FALSE(has(m.list(), "game.dsk"));
     TEST_ASSERT_FALSE(has(m.list(), "._BIG.VHD"));
     render(m);
-    TEST_ASSERT_EQUAL_INT(SVW_TITLE_Y, find("Hard disk 1: pick a .vhd")->y);
+    TEST_ASSERT_EQUAL_INT(UI_WY + 4, find("Hard disk 1")->y);          // the header's title
     TEST_ASSERT_TRUE(enterOn(m, "nitros9.vhd") == MenuAct::Mount);
     TEST_ASSERT_EQUAL_INT(kMenuHardDisk0 + 1, m.actDrive());
     char path[kMenuPathSize];
@@ -1848,7 +1882,7 @@ void test_hard_disk_list_shows_only_vhd_files()
     TEST_ASSERT_TRUE(has(m.list(), "game.dsk"));
     TEST_ASSERT_FALSE(has(m.list(), "nitros9.vhd"));
     render(m);
-    TEST_ASSERT_EQUAL_INT(SVW_TITLE_Y, find("Drive 0: pick a disk")->y);
+    TEST_ASSERT_EQUAL_INT(UI_WY + 4, find("Drive 0")->y);
 }
 void test_empty_hard_disk_list_says_no_vhd()
 {
@@ -1896,14 +1930,14 @@ static void assertMidnightFrame(const char* what)
             }
         }
     TEST_ASSERT_EQUAL_HEX8(raw(theme().line), px(UI_WX + 10, UI_WY));             // the rim
-    TEST_ASSERT_EQUAL_HEX8(raw(theme().win), px(UI_WX + 10, UI_WY + UI_WH - 40));    // the fill
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().win), px(UI_WX + 4, UI_WY + UI_WH - 40));     // the fill, left of the rows
 }
 // The screen on show painted only where it should: an old screen inside its box (and the box
 // whole), a Midnight one its whole frame.
 static void assertPaintedInside(const MenuModel& m, const char* what)
 {
     const MenuScreen s = m.screen();
-    if (s == MenuScreen::Browser || s == MenuScreen::About || s == MenuScreen::KeyMapper || s == MenuScreen::Debug) {
+    if (s == MenuScreen::About || s == MenuScreen::KeyMapper || s == MenuScreen::Debug) {
         assertOnlyInsideTheBox(what);
         TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + 1, SVW_BOX_Y));
     } else {
@@ -1963,7 +1997,7 @@ void test_every_screen_and_popup_paints_inside_the_box()
         m.key(MenuKey::Down, true);
         renderChanges(m);
         if (s >= 6) assertDialogClean(m, std::to_string(s).c_str());
-        if (s != 2 && s != 5) {         // Midnight: the main menu, the lists, under their popups
+        if (s != 5) {         // Midnight: the main menu, the lists, Disks, the Browser, under their popups
             assertMidnightFrame(std::to_string(s).c_str());
             continue;
         }
@@ -2164,9 +2198,8 @@ void test_a_row_move_repaints_only_the_two_rows()
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::Down, true);
     renderChanges(m);
-    // The two rows (their rings included) and the help panel, which follows the cursor.
-    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(0))), r4(ui_row_rect(m.rowY(1))), r4(ui_help_rect(int(DisksRow::Count)))},
-                        "down");
+    // The two drive cards (their rings included); Disks has no help panel.
+    assertChangesOnlyIn({r4(m.rowRect(0)), r4(m.rowRect(1))}, "down");
     memcpy(g_before, g_fb, sizeof g_fb);
     render(m);
     TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
@@ -2219,7 +2252,7 @@ void test_the_status_line_repaints_on_its_own()
     m.setDrive(1, "GAME.DSK");
     m.setStatus("");
     renderChanges(m);
-    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(1))), r4(ui_status_line_rect())},
+    assertChangesOnlyIn({r4(m.rowRect(1)), r4(ui_status_line_rect())},
                         "mount");
 }
 void test_a_file_list_move_repaints_two_rows_and_the_position()
@@ -2231,18 +2264,18 @@ void test_a_file_list_move_repaints_two_rows_and_the_position()
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::Down, true);
     renderChanges(m);
-    assertChangesOnlyIn({{FB_LIST_X, FB_LIST_Y, FB_LIST_W, 2 * FB_ROW_H}, {FB_LIST_X, FB_FOLDER_Y - 1, FB_LIST_W, 10}},
-                        "down");
+    assertChangesOnlyIn({r4(ui_fl_row_rect(0)), r4(ui_fl_row_rect(1)), r4(ui_fl_position_rect())}, "down");
     memcpy(g_before, g_fb, sizeof g_fb);
     render(m);
     TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
-    // A page past the bottom scrolls: the list and its bar, still nothing else.
+    // A page past the bottom scrolls: the rows, the scrollbar and the position, nothing else.
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::PageDown, true);
     renderChanges(m);
-    assertChangesOnlyIn({{FB_LIST_X, FB_LIST_Y, FB_SB_X + 4 - FB_LIST_X, FB_ROWS * FB_ROW_H},
-                         {FB_LIST_X, FB_FOLDER_Y - 1, FB_LIST_W, 10}},
-                        "page");
+    assertChangesOnlyIn({r4(ui_fl_rows_rect()), r4(ui_fl_scrollbar_rect()), r4(ui_fl_position_rect())}, "page");
+    memcpy(g_before, g_fb, sizeof g_fb);
+    render(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
 }
 void test_a_popup_paints_over_and_closing_repaints_underneath()
 {
@@ -6273,7 +6306,8 @@ void test_cartridge_browser_starts_in_coco_carts_or_the_root()
     TEST_ASSERT_EQUAL_INT(2, m.list().size());  // .. and game.ccc
     TEST_ASSERT_TRUE(has(m.list(), "game.ccc"));
     render(m);
-    TEST_ASSERT_TRUE(shown("Cartridge: pick a .ccc or .rom"));
+    TEST_ASSERT_EQUAL_INT(UI_WY + 4, find("Cartridge")->y);            // the title
+    TEST_ASSERT_EQUAL_INT(UI_WY + 7, find("/coco/carts/")->y);         // the path chip
     TEST_ASSERT_TRUE(enterOn(m, "..") == MenuAct::ReadFolder);
     TEST_ASSERT_EQUAL_STRING("/coco/", m.folder());
     TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::CloseList);
@@ -6435,11 +6469,6 @@ void test_cart_icons_stay_in_their_slot()
             }
         TEST_ASSERT_TRUE(painted > 60);
     }
-    memset(g_fb, kUntouched, sizeof g_fb);
-    draw_tiny_cart(g_canvas, 100, 100);
-    for (int y = 0; y < H; y++)
-        for (int x = 0; x < W; x++)
-            if (px(x, y) != kUntouched) TEST_ASSERT_TRUE(x >= 100 && x < 114 && y >= 100 && y < 108);
 }
 void test_debug_and_cartridge_paint_inside_the_box()
 {
@@ -6551,8 +6580,9 @@ void test_a_list_move_touches_only_two_rows_and_the_help()
             memcpy(g_before, g_fb, sizeof g_fb);
             m.key(MenuKey::Down, true);
             renderChanges(m);
-            assertChangesOnlyIn({r4(ui_row_rect(m.rowY(r - 1))), r4(ui_row_rect(m.rowY(r))), r4(ui_help_rect(n))},
-                                what.c_str());
+            // Disks: its cards and rows, no help panel.
+            const UiRect help = ListScr(s) == ListScr::Disks ? m.rowRect(r) : ui_help_rect(n);
+            assertChangesOnlyIn({r4(m.rowRect(r - 1)), r4(m.rowRect(r)), r4(help)}, what.c_str());
             memcpy(g_before, g_fb, sizeof g_fb);
             render(m);
             TEST_ASSERT_EQUAL_MEMORY_MESSAGE(g_before, g_fb, sizeof g_fb, what.c_str());
@@ -6591,12 +6621,12 @@ void test_a_live_value_touches_only_its_row()
     memcpy(g_before, g_fb, sizeof g_fb);
     m.setDrive(1, "ZAXXON.DSK");
     renderChanges(m);
-    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(1)))}, "drive name");
+    assertChangesOnlyIn({r4(m.rowRect(1))}, "drive name");
     same(m, "drive name");
     memcpy(g_before, g_fb, sizeof g_fb);
-    m.setDrive(0, nullptr);                     // the cursor's row: empty, its icon too
+    m.setDrive(0, nullptr);                     // the cursor's card: empty, its icon too
     renderChanges(m);
-    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(0)))}, "eject");
+    assertChangesOnlyIn({r4(m.rowRect(0))}, "eject");
     same(m, "eject");
 
     MenuModel n;
@@ -6651,10 +6681,11 @@ void test_row_icon_table_is_complete()
     openTile(m, MenuTile::Disks);
     toRow(m, int(DisksRow::Eject));
     render(m);
+    // The drive cards' icons (Phase 4): at (+6, +9) on the card.
     const MenuIcon* const want[4] = {&RICON_FLOPPY, &RICON_FLOPPY_EMPTY, &RICON_HARDDISK_EMPTY, &RICON_HARDDISK};
     for (int d = 0; d < 4; d++) {
         memcpy(g_before, g_fb, sizeof g_fb);
-        g_canvas.drawIcon(want[d], UI_ROW_X + 6, m.rowY(d) + 2, theme().icon_shadow);
+        g_canvas.drawIcon(want[d], UI_BODY_X + 6, m.rowY(d) + 9, theme().icon_shadow);
         TEST_ASSERT_EQUAL_MEMORY_MESSAGE(g_before, g_fb, sizeof g_fb, std::to_string(d).c_str());
     }
 }
@@ -6689,8 +6720,6 @@ void test_each_row_has_the_control_the_style_guide_gives_it()
         {ListScr::Network, "DriveWire", Kind::Pill},     {ListScr::Network, "Debug Server", Kind::Status},
         {ListScr::Cartridge, "Cartridge", Kind::Text},   {ListScr::Cartridge, "Load cartridge...", Kind::None},
         {ListScr::Cartridge, "Unload cartridge", Kind::None},
-        {ListScr::Disks, "Drive 0", Kind::Text},         {ListScr::Disks, "Drive 1", Kind::Text},
-        {ListScr::Disks, "Hard disk 0", Kind::Text},     {ListScr::Disks, "Hard disk 1", Kind::Text},
         {ListScr::Disks, "Eject", Kind::Pill},           {ListScr::Disks, "New blank disk", Kind::Pill},
     };
     for (const Want& w : kWant) {
@@ -6760,6 +6789,7 @@ void test_the_key_bar_lists_only_the_keys_that_work()
 void test_every_row_has_its_help()
 {
     for (int s = 0; s < int(ListScr::Count); s++) {
+        if (ListScr(s) == ListScr::Disks) continue;     // Phase 4: drive cards, no room for a panel
         MenuModel m;
         openList(m, ListScr(s));
         const int n = listRows(ListScr(s));
@@ -6817,13 +6847,33 @@ void test_a_list_screen_to_an_old_screen_and_back_paints_cleanly()
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
     browse(m, "/");
     renderChanges(m);
-    assertOldScreenClean("browser");
+    assertMidnightFrame("browser");         // Phase 4: the Browser is a Midnight screen too
+    auto fresh = [&m](const char* what) {
+        memcpy(g_before, g_fb, sizeof g_fb);
+        render(m);
+        TEST_ASSERT_EQUAL_MEMORY_MESSAGE(g_before, g_fb, sizeof g_fb, what);      // as a fresh whole paint
+    };
+    fresh("browser");
     m.hideList();
     renderChanges(m);
     assertMidnightFrame("disks again");
-    memcpy(g_before, g_fb, sizeof g_fb);
-    render(m);
-    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);          // as a fresh whole paint
+    fresh("disks again");
+    // Disks, the main menu, About (old), back to Disks and the Browser.
+    m.key(MenuKey::Esc, true);
+    openTile(m, MenuTile::About);
+    renderChanges(m);
+    assertOldScreenClean("about");
+    m.key(MenuKey::Esc, true);
+    openTile(m, MenuTile::Disks);
+    renderChanges(m);
+    assertMidnightFrame("disks after about");
+    fresh("disks after about");
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
+    browse(m, "/");
+    renderChanges(m);
+    assertMidnightFrame("browser after about");
+    fresh("browser after about");
+    m.hideList();
     // The Keyboard screen and the Key Mapper.
     m.key(MenuKey::Esc, true);
     openKeyboardRow(m, KeyboardRow::KeyMapper);
@@ -6951,6 +7001,7 @@ void test_paints_stay_in_their_write_budget()
     assertCost(paintCost(m), 143000, 2000, "list entry");      // the window's area, about once
     m.key(MenuKey::Esc, true);
     assertCost(paintCost(m), 143000, 1500, "main from a list");
+    const long card = long(ui_drive_card_rect(0).w) * ui_drive_card_rect(0).h;     // 19856: a drive card's
     for (int s = 0; s < int(ListScr::Count); s++) {
         MenuModel l;
         fillValues(l);
@@ -6958,8 +7009,11 @@ void test_paints_stay_in_their_write_budget()
         render(l);
         for (int r = 1; r < listRows(ListScr(s)); r++) {
             l.key(MenuKey::Down, true);
-            // Two rows and the help's lines (at most 2 x 68 cells of 8x8), each byte once.
-            assertCost(paintCost(l), 2 * row + 2 * 68 * 64, 0, "list move, screen " + std::to_string(s));
+            // Two rows and the help's lines (at most 2 x 68 cells of 8x8), each byte once. Disks:
+            // two drive cards (or a card and a row, or two rows), no help.
+            const long most = ListScr(s) == ListScr::Disks ? (r < kMenuDrives ? 2 * card : r == kMenuDrives ? card + row : 2 * row)
+                                                           : 2 * row + 2 * 68 * 64;
+            assertCost(paintCost(l), most, 0, "list move, screen " + std::to_string(s) + " row " + std::to_string(r));
         }
     }
     MenuModel d;
@@ -6967,7 +7021,14 @@ void test_paints_stay_in_their_write_budget()
     openTile(d, MenuTile::Disks);
     render(d);
     d.setDrive(1, "ZAXXON.DSK");
-    assertCost(paintCost(d), row, 0, "live value");
+    assertCost(paintCost(d), card, 0, "live value");          // its card
+    d.key(MenuKey::Down, true);
+    d.key(MenuKey::Down, true);
+    d.key(MenuKey::Down, true);
+    d.key(MenuKey::Down, true);
+    paintCost(d);
+    d.key(MenuKey::Right, true);                    // Eject's drive
+    assertCost(paintCost(d), row, 0, "live value, a row");
     MenuModel w;
     openWifiScreen(w);
     render(w);
@@ -6980,6 +7041,319 @@ void test_paints_stay_in_their_write_budget()
     assertCost(paintCost(p), 42500, 2500, "popup");                 // the dialog, about once
     p.key(MenuKey::Down, true);
     assertCost(paintCost(p), 11500, 400, "popup move");             // two option rows sharing a row
+}
+
+// --- Phase 4: Disks and the Browser in the Midnight style ---------------------------------
+
+// A Browser of drive d (kMenuCartSlot: the cartridge one) on folder of the test's volume.
+static void browseFor(MenuModel& m, const char* folder, int d)
+{
+    m.setFolder(folder);
+    m.showList(d);                              // readFolder lists what drive_ asks for
+    m.readFolder(g_root, g_block, sizeof g_block);
+    m.showList(d);
+}
+// The row of the page that shows this name, or -1.
+static int fileRow(const char* name)
+{
+    for (const Text& t : g_canvas.texts)
+        if (t.s == name && t.x == UI_FL_X + UI_FL_NAME_DX)
+            for (int k = 0; k < UI_FL_ROWS; k++)
+                if (t.y == ui_fl_row_y(k) + 2) return k;
+    return -1;
+}
+// The badges drawn on row k, left to right.
+static std::vector<const Text*> badgesOn(int k)
+{
+    std::vector<const Text*> out;
+    for (const Text& t : g_canvas.texts)
+        if (t.y == ui_fl_row_y(k) + 2 && t.fg == MC_BADGE_TEXT) out.push_back(&t);
+    return out;
+}
+// Nothing outside the window and its shadow changed from kUntouched.
+static void assertOnlyInWindow(const char* what)
+{
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const bool outside = x < UI_WX || x >= UI_WX + UI_WW + 2 || y < UI_WY || y >= UI_WY + UI_WH + 2;
+            if (outside && px(x, y) != kUntouched) {
+                char msg[96];
+                snprintf(msg, sizeof msg, "%s: pixel (%d, %d) outside the window", what, x, y);
+                TEST_FAIL_MESSAGE(msg);
+            }
+        }
+}
+static void untouchOutsideTheWindow()
+{
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+            if (x < UI_WX || x >= UI_WX + UI_WW + 2 || y < UI_WY || y >= UI_WY + UI_WH + 2) g_fb[y * W + (x ^ 2)] = kUntouched;
+}
+
+// Disks and the Browser (drives, hard disks, cartridges) paint their whole frame in the
+// Midnight colours only, and entered from another Midnight screen they paint only the window.
+void test_disks_and_browser_paint_the_window_in_midnight_colours_only()
+{
+    makeDir("/a/sub");
+    touch(g_a, "GAME.DSK");
+    touch(g_a, "OS9.VHD");
+    touch(g_a, "PAK.CCC");
+    touch(g_a, "PAK2.ROM");
+    for (int s = 0; s < 4; s++) {
+        memset(g_fb, kUntouched, sizeof g_fb);
+        g_nonMidnight = 0;
+        MenuModel m;
+        fillValues(m);
+        m.reopen();
+        render(m);                              // the main menu, black around it
+        openTile(m, MenuTile::Disks);
+        toRow(m, int(DisksRow::Hard1));
+        if (s > 0) browseFor(m, "/a/", s == 1 ? 0 : s == 2 ? kMenuHardDisk0 : kMenuCartSlot);
+        m.setStatus("A status line");
+        untouchOutsideTheWindow();
+        renderChanges(m);
+        const std::string what = "screen " + std::to_string(s);
+        assertOnlyInWindow(what.c_str());
+        render(m);
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++)
+                if (px(x, y) == kUntouched) g_fb[y * W + (x ^ 2)] = raw(MC_K);
+        assertMidnightFrame(what.c_str());
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, g_nonMidnight, what.c_str());
+        TEST_ASSERT_EQUAL_INT_MESSAGE(UI_STATUS_Y, find("A status line")->y, what.c_str());
+    }
+}
+
+// STYLE_GUIDE 7.2: a card per drive, its icon (the empty one when empty), the LED DGREEN
+// mounted or D empty, the selected card sel with its sel_ring ring 2 px out, the others card.
+void test_drive_cards_show_empty_and_mounted()
+{
+    MenuModel m;
+    m.setDrive(0, "GAME.DSK");
+    m.setDrive(kMenuHardDisk0, "NITROS9.VHD");
+    openTile(m, MenuTile::Disks);
+    toRow(m, int(DisksRow::Drive1));
+    render(m);
+    const bool mounted[4] = {true, false, true, false};
+    for (int d = 0; d < 4; d++) {
+        const int y = m.rowY(d);
+        TEST_ASSERT_EQUAL_INT(UI_BODY_Y + d * UI_CARD_PITCH, y);
+        const UiRect led = ui_drive_led_rect(y);
+        TEST_ASSERT_EQUAL_HEX8(raw(MC_K), px(led.x, led.y));
+        TEST_ASSERT_EQUAL_HEX8_MESSAGE(raw(mounted[d] ? MC_LED_MOUNTED : MC_LED_EMPTY), px(led.x + 3, led.y + 3),
+                                       std::to_string(d).c_str());
+        const bool sel = d == 1;
+        TEST_ASSERT_EQUAL_HEX8(raw(sel ? theme().sel : theme().card), px(UI_BODY_X + 40, y + 20));
+        TEST_ASSERT_EQUAL_HEX8(raw(sel ? theme().sel_ring : theme().win), px(UI_BODY_X + 100, y - 2));
+    }
+    TEST_ASSERT_TRUE(onCard("- empty -", m.rowY(1), 17));
+    TEST_ASSERT_TRUE(onCard("- empty -", m.rowY(3), 17));
+    // A mount repaints its card alone, as a whole repaint would.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setDrive(1, "ZAXXON.DSK");
+    renderChanges(m);
+    assertChangesOnlyIn({r4(m.rowRect(1))}, "mount");
+    TEST_ASSERT_EQUAL_HEX8(raw(MC_LED_MOUNTED), px(ui_drive_led_rect(m.rowY(1)).x + 3, ui_drive_led_rect(m.rowY(1)).y + 3));
+    memcpy(g_before, g_fb, sizeof g_fb);
+    render(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    // The Eject and New blank disk rows under the cards keep their pills.
+    TEST_ASSERT_TRUE(onRow("Eject", m.rowY(int(DisksRow::Eject))));
+    TEST_ASSERT_TRUE(onRow("New blank disk", m.rowY(int(DisksRow::NewBlank))));
+    TEST_ASSERT_TRUE(m.rowRect(kMenuDrives - 1).y + m.rowRect(kMenuDrives - 1).h <= m.rowRect(int(DisksRow::Eject)).y);
+    TEST_ASSERT_TRUE(m.rowRect(int(DisksRow::NewBlank)).y + UI_ROW_PITCH <= ui_status_line_rect().y);
+}
+
+// The type icon of each row (STYLE_GUIDE 7.2), folder names YELLOW, files in text, the cursor's
+// row on sel with label_sel; the Browser key bar.
+void test_browser_type_icons_and_colours()
+{
+    makeDir("/a/sub");
+    touch(g_a, "GAME.DSK");
+    touch(g_a, "OS9.VHD");
+    touch(g_a, "PAK.CCC");
+    touch(g_a, "PAK2.ROM");
+    struct Want {
+        int drive;
+        const char* name;
+        const MenuIcon* icon;
+    };
+    static const Want kWant[] = {
+        {0, "..", &RICON_UP},          {0, "sub", &RICON_FOLDER},           {0, "GAME.DSK", &RICON_FLOPPY},
+        {kMenuHardDisk0, "OS9.VHD", &RICON_HARDDISK}, {kMenuCartSlot, "PAK.CCC", &RICON_CART}, {kMenuCartSlot, "PAK2.ROM", &RICON_CART},
+    };
+    for (const Want& w : kWant) {
+        MenuModel m;
+        browseFor(m, "/a/", w.drive);
+        m.key(MenuKey::End, true);              // the cursor on the last row, not these
+        if (std::string(w.name) == m.list().name(m.listCursor())) m.key(MenuKey::Home, true);
+        render(m);
+        const int k = fileRow(w.name);
+        TEST_ASSERT_TRUE_MESSAGE(k >= 0, w.name);
+        memcpy(g_before, g_fb, sizeof g_fb);
+        g_canvas.drawIcon(w.icon, UI_FL_X + 6, ui_fl_row_y(k), theme().icon_shadow);
+        TEST_ASSERT_EQUAL_MEMORY_MESSAGE(g_before, g_fb, sizeof g_fb, w.name);
+        const bool folder = w.icon == &RICON_UP || w.icon == &RICON_FOLDER;
+        TEST_ASSERT_EQUAL_UINT16_MESSAGE(folder ? MC_FOLDER : theme().text, find(w.name)->fg, w.name);
+        TEST_ASSERT_FALSE(highlighted(w.name));
+        // The key bar: Mount, or Load for a pak.
+        TEST_ASSERT_TRUE(shown(w.drive == kMenuCartSlot ? "Load" : "Mount"));
+        for (const char* key : {"\x18\x19", "Select", "PgUp/PgDn", "Page", "Home/End", "ENTER", "ESC", "Back"})
+            TEST_ASSERT_TRUE_MESSAGE(shown(key), key);
+    }
+    MenuModel m;
+    browseFor(m, "/a/", 0);
+    moveCursorTo(m, "sub");
+    render(m);
+    TEST_ASSERT_TRUE(highlighted("sub"));
+    TEST_ASSERT_EQUAL_UINT16(theme().label_sel, find("sub")->fg);
+    TEST_ASSERT_EQUAL_UINT16(theme().label_sel, find("<DIR>")->fg);
+}
+
+// Mount badges (STYLE_GUIDE 3.2, 7.2): after a mounted name, D0 / D1 GREEN, HD0 / HD1 ORANGE,
+// K text, one a drive, in drive order; none on a pak's list. A mount repaints those rows alone.
+void test_browser_mount_badges()
+{
+    touch(g_a, "GAME.DSK");
+    touch(g_a, "OTHER.DSK");
+    touch(g_a, "OS9.VHD");
+    touch(g_a, "NITROS9.VHD");
+    MenuModel m;
+    m.setDrive(0, "GAME.DSK");
+    m.setDrive(1, "GAME.DSK");
+    m.setDrive(kMenuHardDisk0, "OS9.VHD");
+    m.setDrive(kMenuHardDisk0 + 1, "OS9.VHD");
+    browseFor(m, "/a/", 0);
+    render(m);
+    int k = fileRow("GAME.DSK");
+    TEST_ASSERT_TRUE(k >= 0);
+    std::vector<const Text*> b = badgesOn(k);
+    TEST_ASSERT_EQUAL_INT(2, int(b.size()));
+    TEST_ASSERT_EQUAL_STRING("D0", b[0]->s.c_str());
+    TEST_ASSERT_EQUAL_STRING("D1", b[1]->s.c_str());
+    TEST_ASSERT_EQUAL_INT(UI_FL_X + UI_FL_NAME_DX + 8 * 8 + 6 + 2, b[0]->x);     // 6 px after the name, pad 2
+    TEST_ASSERT_TRUE(b[1]->x > b[0]->x + 16);
+    for (const Text* t : b) TEST_ASSERT_EQUAL_HEX8(raw(MC_BADGE_FLOPPY), px(t->x - 1, t->y + 3));
+    TEST_ASSERT_EQUAL_INT(0, int(badgesOn(fileRow("OTHER.DSK")).size()));
+    // D1 moves to OTHER.DSK: only those two rows change, as a whole repaint would have them.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setDrive(1, "OTHER.DSK");
+    renderChanges(m);
+    const int other = fileRow("OTHER.DSK");
+    assertChangesOnlyIn({r4(ui_fl_row_rect(k)), r4(ui_fl_row_rect(other))}, "remount");
+    TEST_ASSERT_EQUAL_INT(1, int(badgesOn(other).size()));
+    memcpy(g_before, g_fb, sizeof g_fb);
+    render(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
+    TEST_ASSERT_EQUAL_INT(1, int(badgesOn(k).size()));
+
+    MenuModel h;
+    h.setDrive(kMenuHardDisk0, "OS9.VHD");
+    h.setDrive(kMenuHardDisk0 + 1, "OS9.VHD");
+    browseFor(h, "/a/", kMenuHardDisk0 + 1);
+    moveCursorTo(h, "OS9.VHD");                 // on the selected row too
+    render(h);
+    b = badgesOn(fileRow("OS9.VHD"));
+    TEST_ASSERT_EQUAL_INT(2, int(b.size()));
+    TEST_ASSERT_EQUAL_STRING("HD0", b[0]->s.c_str());
+    TEST_ASSERT_EQUAL_STRING("HD1", b[1]->s.c_str());
+    for (const Text* t : b) TEST_ASSERT_EQUAL_HEX8(raw(MC_BADGE_HD), px(t->x - 1, t->y + 3));
+    TEST_ASSERT_TRUE(highlighted("OS9.VHD"));
+    TEST_ASSERT_EQUAL_INT(0, int(badgesOn(fileRow("NITROS9.VHD")).size()));
+
+    // A pak's list has no drives.
+    touch(g_a, "GAME.CCC");
+    MenuModel c;
+    c.setDrive(0, "GAME.CCC");
+    browseFor(c, "/a/", kMenuCartSlot);
+    render(c);
+    TEST_ASSERT_EQUAL_INT(0, int(badgesOn(fileRow("GAME.CCC")).size()));
+}
+
+// A name longer than 36 characters is cut with a ~ (as the drive keeps it), and its badges come
+// after the cut name, not over it.
+void test_a_long_file_name_is_cut_before_its_badges()
+{
+    const std::string name = std::string(50, 'L') + ".dsk";
+    touch(g_a, name);
+    MenuModel m;
+    m.setDrive(0, name.c_str());
+    m.setDrive(1, name.c_str());
+    browseFor(m, "/a/", 0);
+    render(m);
+    const std::string cut = std::string(35, 'L') + "~";
+    const int k = fileRow(cut.c_str());
+    TEST_ASSERT_TRUE(k >= 0);
+    const std::vector<const Text*> b = badgesOn(k);
+    TEST_ASSERT_EQUAL_INT(2, int(b.size()));
+    TEST_ASSERT_TRUE(b[0]->x >= UI_FL_X + UI_FL_NAME_DX + 36 * 8 + 6);
+    TEST_ASSERT_TRUE(b[1]->x + 2 * 8 + 2 <= ui_fl_row_rect(k).x + ui_fl_row_rect(k).w);
+}
+
+// The scrollbar: a card track, an accent thumb that follows the page; none on a short list.
+void test_browser_scrollbar_follows_the_page()
+{
+    MenuModel m;
+    fill(m, 60);
+    m.showList(0);
+    render(m);
+    const UiRect sb = ui_fl_scrollbar_rect();
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().accent), px(sb.x + 1, sb.y));               // at the top
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().card), px(sb.x + 1, sb.y + sb.h - 1));
+    for (int i = 0; i < 3; i++) m.key(MenuKey::PageDown, true);
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().card), px(sb.x + 1, sb.y));                 // mid-list
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().card), px(sb.x + 1, sb.y + sb.h - 1));
+    int thumb = 0;
+    for (int y = sb.y; y < sb.y + sb.h; y++) thumb += px(sb.x + 1, y) == raw(theme().accent);
+    TEST_ASSERT_EQUAL_INT(sb.h * UI_FL_ROWS / 60, thumb);
+    TEST_ASSERT_TRUE(shown("31/60"));
+    MenuModel s;
+    for (const char* n : {"x.dsk", "y.dsk", "z.dsk"}) touch(g_b, n);
+    TEST_ASSERT_TRUE(load(s.list(), g_b));
+    s.showList(0);
+    render(s);
+    for (int y = sb.y; y < sb.y + sb.h; y++) TEST_ASSERT_EQUAL_HEX8(raw(theme().card), px(sb.x + 1, y));
+}
+
+// Task 64: the Browser's and Disks' paints, in bytes written and written twice.
+void test_disks_and_browser_stay_in_their_write_budget()
+{
+    const long frow = long(ui_fl_row_rect(0).w) * ui_fl_row_rect(0).h;               // 7994
+    const long pos = long(ui_fl_position_rect().w) * ui_fl_position_rect().h;        // 512
+    const long sb = long(ui_fl_scrollbar_rect().w) * ui_fl_scrollbar_rect().h;        // 420
+    const long card = long(ui_drive_card_rect(0).w) * ui_drive_card_rect(0).h;
+    char name[32];
+    for (int i = 0; i < 40; i++) {
+        snprintf(name, sizeof name, "f%03d.dsk", i);
+        touch(g_a, name);
+    }
+    makeDir("/a/sub");
+    MenuModel m;
+    fillValues(m);
+    m.setDrive(0, "f001.dsk");
+    m.reopen();
+    paintCost(m);
+    openTile(m, MenuTile::Disks);
+    assertCost(paintCost(m), 143000, 2000, "disks entry");
+    m.key(MenuKey::Down, true);
+    assertCost(paintCost(m), 2 * card, 0, "disks move");
+    m.key(MenuKey::Up, true);
+    paintCost(m);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
+    browseFor(m, "/a/", 0);
+    assertCost(paintCost(m), 143000, 2000, "browser entry");
+    m.key(MenuKey::Down, true);
+    assertCost(paintCost(m), 2 * frow + pos, 0, "browser move");
+    m.key(MenuKey::PageDown, true);
+    m.key(MenuKey::PageDown, true);
+    assertCost(paintCost(m), UI_FL_ROWS * frow + sb + pos, 0, "browser page");
+    m.setDrive(1, "f015.dsk");             // on the page: its row alone
+    assertCost(paintCost(m), frow, 0, "browser badge");
+    TEST_ASSERT_TRUE(enterOn(m, "..") == MenuAct::ReadFolder);
+    // The header (its wordmark and title faux bold: written twice), the rows, the scrollbar, the
+    // position.
+    assertCost(paintCost(m), 594L * 20 + 1500 + UI_FL_ROWS * frow + sb + pos, 1500, "browser folder");
 }
 
 int main(int, char**)
@@ -7216,5 +7590,12 @@ int main(int, char**)
     RUN_TEST(test_long_values_stay_right_of_their_labels);
     RUN_TEST(test_selected_row_icon_has_a_dark_well);
     RUN_TEST(test_paints_stay_in_their_write_budget);
+    RUN_TEST(test_disks_and_browser_paint_the_window_in_midnight_colours_only);
+    RUN_TEST(test_drive_cards_show_empty_and_mounted);
+    RUN_TEST(test_browser_type_icons_and_colours);
+    RUN_TEST(test_browser_mount_badges);
+    RUN_TEST(test_a_long_file_name_is_cut_before_its_badges);
+    RUN_TEST(test_browser_scrollbar_follows_the_page);
+    RUN_TEST(test_disks_and_browser_stay_in_their_write_budget);
     return UNITY_END();
 }

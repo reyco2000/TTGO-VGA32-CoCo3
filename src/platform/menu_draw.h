@@ -1,11 +1,10 @@
 // license:BSD-3-Clause
 // copyright-holders:reyco
 // The F3 menu's look: a port of the supervisor of TTGO-VGA32-COCO (same author), from
-// src/supervisor/sv_render.{h,cpp} (wide green frame), sv_filebrowser.cpp (the file list),
-// sv_keymap.cpp and supervisor.cpp (the About screen's logo), for the screens not yet
-// restyled (Browser, About, Key Mapper, Debug). The main menu, the dialogs and the list
-// screens (with WiFi and DriveWire) are the Midnight redesign's (the second half of this
-// file, docs/gui-redesign/STYLE_GUIDE.md).
+// src/supervisor/sv_render.{h,cpp} (wide green frame), sv_keymap.cpp and supervisor.cpp (the
+// About screen's logo), for the screens not yet restyled (About, Key Mapper, Debug). The main
+// menu, the dialogs, the list screens (with WiFi and DriveWire), Disks and the file browser
+// are the Midnight redesign's (the second half of this file, docs/gui-redesign/STYLE_GUIDE.md).
 // Kept as close to the source as the canvas allows: the same constants, the same
 // shapes in the same order. Each function takes the canvas, any class with
 // MenuCanvas's methods (menu_canvas.h), where the source used its global one.
@@ -38,10 +37,6 @@ constexpr uint16_t SVW_GRAY = 0xAD55;
 constexpr uint16_t SVW_DKGRAY = 0x52AA;
 constexpr uint16_t SVW_RED = 0xFAAA;
 constexpr uint16_t SVW_ORANGE = 0xFD40;
-constexpr uint16_t SVW_LEAF = 0x0540;
-constexpr uint16_t SVW_TEAL = 0x054A;
-constexpr uint16_t SVW_PURPLE = 0xAAB5;
-constexpr uint16_t OSD_BLACK = 0x0000;
 
 constexpr int SVW_BOX_W = 560;
 constexpr int SVW_BOX_H = SV_BORDER_H;
@@ -78,12 +73,6 @@ void sv_render_wide_frame(C& tft, const char* title, const char* hint)
     tft.setTextFont(0);
     tft.drawString(hint, cx, SVW_HINT_Y);
     tft.setTextDatum(TL_DATUM);
-}
-
-template<class C>
-void sv_render_wide_clear(C& tft)
-{
-    tft.fillRect(SVW_BOX_X, SVW_BOX_Y, SVW_BOX_W, SVW_BOX_H, OSD_BLACK);
 }
 
 // The row icons (STYLE_GUIDE 6.3), as an index into kRowIcons: the call sites name the enum,
@@ -136,67 +125,8 @@ void draw_lock(C& tft, int x, int y, uint16_t fg, uint16_t bg)
     tft.fillRect(x + 5, y + 7, 2, 3, bg);
 }
 
-// sv_filebrowser.cpp: the list ------------------------------------------------
-// Its dense 10-pixel rows in the 8x8 font and its thin scrollbar. No drive buttons
-// above it here (the Disks screen has the drives), so the list starts higher, under a
-// folder line, and has 10 rows.
-constexpr int FB_LIST_X = SVW_BOX_X + 8;
-constexpr int FB_FOLDER_Y = SVW_BOX_Y + 32;
-constexpr int FB_LIST_Y = SVW_BOX_Y + 44;
-constexpr int FB_LIST_W = SVW_BOX_W - 24;
-constexpr int FB_ROW_H = 10;
-constexpr int FB_ROWS = 10;
-constexpr int FB_SB_X = SVW_BOX_X + SVW_BOX_W - 11;
-
-// 14x8 versions of the source's row-sized folder and of its 32x14 drive pictures
-// (draw_small_disk, draw_small_hd), to fit a 10-pixel row.
-template<class C>
-void draw_tiny_folder(C& tft, int x, int y)
-{
-    tft.fillRect(x, y, 6, 2, SVW_ORANGE);
-    tft.fillRect(x, y + 2, 14, 6, SVW_ORANGE);
-    tft.fillRect(x, y + 3, 14, 1, SVW_BLACK);
-}
-template<class C>
-void draw_tiny_disk(C& tft, int x, int y)
-{
-    tft.fillRect(x, y, 14, 8, SVW_RED);
-    tft.fillRect(x + 3, y + 1, 8, 2, SVW_WHITE);
-    tft.fillEllipse(x + 7, y + 5, 6, 3, SVW_BLACK);
-}
-template<class C>
-void draw_tiny_hd(C& tft, int x, int y)
-{
-    tft.fillRect(x, y, 14, 8, SVW_DKGRAY);
-    tft.fillRect(x + 2, y + 5, 7, 1, SVW_BLACK);
-    tft.fillRect(x + 10, y + 4, 2, 2, SVW_RED);
-}
-
-// ROW_ICON_CART in 14x8, for the cartridge browser's rows.
-template<class C>
-void draw_tiny_cart(C& tft, int x, int y)
-{
-    tft.fillRect(x + 1, y, 12, 6, SVW_DKGRAY);
-    tft.fillRect(x + 3, y + 1, 8, 3, SVW_WHITE);
-    tft.fillRect(x + 3, y + 1, 8, 1, SVW_RED);
-    tft.fillRect(x + 3, y + 6, 8, 2, SVW_ORANGE);
-}
-
-// Thin scrollbar on the right, only when the list is longer than the page.
-template<class C>
-void draw_list_scrollbar(C& tft, int count, int scroll)
-{
-    int h = FB_ROWS * FB_ROW_H;
-    tft.fillRect(FB_SB_X, FB_LIST_Y, 4, h, SVW_GREEN);
-    if (count <= FB_ROWS) return;
-    int len = h * FB_ROWS / count;
-    if (len < 8) len = 8;
-    int pos = (h - len) * scroll / (count - FB_ROWS);
-    tft.fillRect(FB_SB_X, FB_LIST_Y + pos, 4, len, SVW_DKBLUE);
-}
-
-// The status line of the old screens (the file list, Debug), between the list rows and the
-// hint: the 8x8 font, centred. The restyled screens have ui_status_line.
+// The status line of the old screens (Debug), between the list rows and the hint: the 8x8
+// font, centred. The restyled screens have ui_status_line.
 constexpr int STATUS_Y = SVW_HINT_Y - 14;
 template<class C>
 void draw_status(C& tft, const char* text)
@@ -558,9 +488,8 @@ void km_draw_test(C& tft, bool frame, const char* const line[2])
 // ============================================================================================
 // The Midnight redesign (docs/gui-redesign/STYLE_GUIDE.md, REDESIGN_PLAN.md Phase 1).
 // Colours, the theme and the ui_* helpers: the main menu and the dialogs (Phase 2), the list
-// screens (Phase 3); the other screens follow in Phases 4 and 5. Coordinates are physical
-// buffer pixels in the 640x240 frame of
-// STYLE_GUIDE section 2. Every helper returns (or, for ui_dialog, has a companion that
+// screens (Phase 3), Disks and the file browser (Phase 4); the other screens follow in Phase 5.
+// Coordinates are physical buffer pixels in the 640x240 frame of STYLE_GUIDE section 2. Every helper returns (or, for ui_dialog, has a companion that
 // returns) its footprint: the rectangle it may paint, so a caller can repaint just it.
 // ============================================================================================
 
@@ -945,6 +874,23 @@ inline void ui_header_holes(UiRect* out)
     out[1] = {UI_WX + 1, UI_WY + 3, UI_WW - 2, 18};     // the band and its line
 }
 
+// The head band and its line accent but for the holes, the CoCo wordmark and the title (at most
+// cols characters): what every header has.
+template<class C>
+void ui_header_base(C& c, const char* title, int cols, const UiRect* holes, int nh)
+{
+    const MenuTheme& t = theme();
+    for (int y = UI_WY + 1; y <= UI_WY + 20; y++) {
+        UiSpan s = {UI_WX + 1, UI_WX + UI_WW - 2, y == UI_WY + 20 ? t.line : t.head};
+        if (y < UI_WY + 3) s = {UI_WX + 4, UI_WX + UI_WW - 5, t.head};
+        ui_spans(c, y, &s, 1, holes, nh);
+    }
+    static const uint16_t kWord[4] = {MC_MRED, MC_GOLD, MC_GREEN, MC_SKY};
+    static const char* const kLetters[4] = {"C", "o", "C", "o"};
+    for (int k = 0; k < 4; k++) ui_faux_bold(c, kLetters[k], UI_WX + 6 + k * 9, UI_WY + 4, kWord[k], 2);
+    if (title) ui_faux_bold(c, title, UI_WX + 50, UI_WY + 4, t.text, 2, cols, UI_TITLE_PITCH);
+}
+
 template<class C>
 UiRect ui_header(C& c, const char* title, const char* const* chips, int nchips, bool sd, bool wifi)
 {
@@ -963,15 +909,7 @@ UiRect ui_header(C& c, const char* title, const char* const* chips, int nchips, 
     const UiRect sdBox = {UI_WX + UI_WW - 76, UI_WY + 5, 2 * RICON_SD.w, RICON_SD.h};
     if (sd) holes[nh++] = sdBox;
     holes[nh++] = ui_header_wifi_rect();
-    for (int y = UI_WY + 1; y <= UI_WY + 20; y++) {
-        UiSpan s = {UI_WX + 1, UI_WX + UI_WW - 2, y == UI_WY + 20 ? t.line : t.head};
-        if (y < UI_WY + 3) s = {UI_WX + 4, UI_WX + UI_WW - 5, t.head};
-        ui_spans(c, y, &s, 1, holes, nh);
-    }
-    static const uint16_t kWord[4] = {MC_MRED, MC_GOLD, MC_GREEN, MC_SKY};
-    static const char* const kLetters[4] = {"C", "o", "C", "o"};
-    for (int k = 0; k < 4; k++) ui_faux_bold(c, kLetters[k], UI_WX + 6 + k * 9, UI_WY + 4, kWord[k], 2);
-    if (title) ui_faux_bold(c, title, UI_WX + 50, UI_WY + 4, t.text, 2, ui_header_title_cols(chips, nchips), UI_TITLE_PITCH);
+    ui_header_base(c, title, ui_header_title_cols(chips, nchips), holes, nh);
     for (int i = 0; i < nchips; i++) ui_chip(c, holes[i].x, UI_WY + 6, chips[i], t.head);
     if (sd) c.drawIconOn(&RICON_SD, sdBox.x, sdBox.y, t.head, t.head);
     ui_header_wifi(c, wifi);
@@ -1828,6 +1766,261 @@ UiRect ui_status_line(C& c, const char* text)
     }
     if (n > 0) ui_text_on(c, 1, text, cell.x, UI_STATUS_Y, t.warn, t.win, n);
     return r;
+}
+
+// --- Disks and the file browser (STYLE_GUIDE 2.1, 5.2, 7.2; REDESIGN_PLAN Phase 4) ------------
+// Disks: the four drives as cards, then the Eject and New blank disk rows (5.3). The cards are 30
+// high at a pitch of 34 (the guide's 32 and 36 would put New blank disk on the status line at y
+// 202): each card's footprint, its ring 2 px out, is its own, so a card repaints alone.
+constexpr int UI_DRIVE_CARDS = 4;
+constexpr int UI_CARD_H = 30, UI_CARD_PITCH = 34;
+constexpr int UI_CARD_TEXT_DX = 44;                     // the lines, under the rows' labels
+constexpr int UI_DISKS_ROW_Y0 = UI_BODY_Y + UI_DRIVE_CARDS * UI_CARD_PITCH;     // 166
+constexpr int ui_drive_card_y(int k) { return UI_BODY_Y + k * UI_CARD_PITCH; }
+// What card k may paint: the card and its ring (or its shadow), 2 px around it.
+constexpr UiRect ui_drive_card_rect(int k) { return {UI_BODY_X - 2, ui_drive_card_y(k) - 2, UI_BODY_W + 4, UI_CARD_H + 4}; }
+// All four, together (a frame's hole for them).
+constexpr UiRect ui_drive_cards_rect() { return {UI_BODY_X - 2, UI_BODY_Y - 2, UI_BODY_W + 4, UI_DRIVE_CARDS * UI_CARD_PITCH}; }
+static_assert(ui_drive_card_rect(0).y + ui_drive_card_rect(0).h == ui_drive_card_rect(1).y, "the cards share no pixel");
+static_assert(ui_drive_card_rect(UI_DRIVE_CARDS - 1).y + ui_drive_card_rect(0).h <= ui_row_rect(UI_DISKS_ROW_Y0).y,
+              "the rows are under the cards");
+static_assert(ui_row_rect(ui_row_y(1, UI_DISKS_ROW_Y0)).y + UI_ROW_PITCH <= ui_status_line_rect().y,
+              "the two rows are over the status line");
+
+// The LED of a drive card, at the end of its first line: 7x6, a K border round the state's
+// colour (DGREEN mounted, D empty), as the drive strip's.
+inline UiRect ui_drive_led_rect(int y) { return {UI_BODY_X + UI_BODY_W - 15, y + 5, 7, 6}; }
+
+// Drive card k (STYLE_GUIDE 5.2, 7.2): the floppy or hard-disk row icon (its _EMPTY one when
+// empty) at (+6, +9); line 1 (8x8) the id in accent and the LED; line 2 the image name in text
+// (label_sel selected), or "- empty -" in faint, cut with a ~ to the card. Selected: the sel face
+// and its sel_ring ring. The footprint written once, what the card does not cover win.
+template<class C>
+UiRect ui_drive_card(C& c, int k, const char* id, const char* name, bool hd, bool selected)
+{
+    const MenuTheme& t = theme();
+    const int x = UI_BODY_X, y = ui_drive_card_y(k), w = UI_BODY_W;
+    const bool mounted = name && name[0];
+    const MenuIcon* icon = hd ? (mounted ? &RICON_HARDDISK : &RICON_HARDDISK_EMPTY) : (mounted ? &RICON_FLOPPY : &RICON_FLOPPY_EMPTY);
+    const uint16_t face = selected ? t.sel : t.card;
+    const int tx = x + UI_CARD_TEXT_DX, cols = (x + w - 8 - tx) / 8;
+    const char* s = mounted ? name : "- empty -";
+    char buf[72];
+    int n = ui_strlen(s);
+    if (n > cols) {
+        n = cols < int(sizeof buf) ? cols : int(sizeof buf) - 1;
+        for (int i = 0; i < n - 1; i++) buf[i] = s[i];
+        buf[n - 1] = '~';
+        buf[n] = 0;
+        s = buf;
+    }
+    const UiRect led = ui_drive_led_rect(y);
+    const UiRect holes[4] = {{x + 6, y + 9, 2 * icon->w, icon->h}, ui_text_rect(1, id, tx, y + 4), led,
+                             ui_text_rect(1, s, tx, y + 17)};
+    const UiRect fp = ui_card_on(c, x, y, w, UI_CARD_H, selected, t.win, holes, 4);
+    c.drawIconOn(icon, x + 6, y + 9, selected ? MC_K : t.icon_shadow, face);
+    ui_text_on(c, 1, id, tx, y + 4, t.accent, face);
+    for (int yy = led.y; yy < led.y + led.h; yy++) {
+        const bool in = yy > led.y && yy < led.y + led.h - 1;
+        const UiSpan sp[2] = {{led.x, led.x + led.w - 1, MC_K},
+                              in ? UiSpan{led.x + 1, led.x + led.w - 2, mounted ? MC_LED_MOUNTED : MC_LED_EMPTY} : UiSpan{1, 0, 0}};
+        ui_spans(c, yy, sp, 2);
+    }
+    ui_text_on(c, 1, s, tx, y + 17, mounted ? (selected ? t.label_sel : t.text) : t.faint, face);
+    return fp;
+}
+
+// The Browser's header: the head band, the wordmark and the title as every header's, and in
+// place of the chips and glyphs the path chip (STYLE_GUIDE 2.1): chip_bg r1, 14 high at WY+4,
+// right-aligned to WX+WW-8, the SD row icon at +4 and the path in 8x8 chip_fg at +38, 6 px of
+// padding after it. A path longer than the room after the title is cut from the left, its first
+// character then a ~, so the end of it (the folder the user is in) shows.
+constexpr int UI_PATH_CHIP_R = UI_WX + UI_WW - 8;      // 610, exclusive
+inline int ui_path_chip_cols(const char* title)
+{
+    const int n = ui_strlen(title);
+    const int end = n > 0 ? UI_WX + 50 + (n - 1) * UI_TITLE_PITCH + 9 : UI_WX + 44;
+    const int room = UI_PATH_CHIP_R - (end + 6) - 44;
+    return room > 0 ? (room / 8 < 95 ? room / 8 : 95) : 0;
+}
+// The path as the chip shows it (at most cols characters, out holds cols + 1). Returns its length.
+inline int ui_path_chip_text(const char* path, int cols, char* out)
+{
+    const int n = ui_strlen(path);
+    if (n <= cols) {
+        for (int i = 0; i <= n; i++) out[i] = path ? path[i] : 0;
+        return n;
+    }
+    if (cols <= 0) {
+        out[0] = 0;
+        return 0;
+    }
+    out[0] = '~';
+    const char* tail = path + (n - cols + 1);
+    for (int i = 1; (out[i] = *tail++) != 0; i++) {}
+    return cols;
+}
+inline UiRect ui_path_chip_rect(int len)
+{
+    const int w = 38 + len * 8 + 6;
+    return {UI_PATH_CHIP_R - w, UI_WY + 4, w, 14};
+}
+template<class C>
+UiRect ui_header_path(C& c, const char* title, const char* path)
+{
+    const MenuTheme& t = theme();
+    char shown[96];
+    const int len = ui_path_chip_text(path, ui_path_chip_cols(title), shown);
+    const UiRect chip = ui_path_chip_rect(len);
+    ui_header_base(c, title, -1, &chip, 1);
+    const UiRect inner[2] = {{chip.x + 4, UI_WY + 5, 2 * RICON_SD.w, RICON_SD.h}, ui_text_rect(1, shown, chip.x + 38, UI_WY + 7)};
+    ui_round_on(c, chip.x, chip.y, chip.w, chip.h, 1, t.chip_bg, t.head, inner, 2);
+    c.drawIconOn(&RICON_SD, inner[0].x, inner[0].y, t.icon_shadow, t.chip_bg);
+    ui_text_on(c, 1, shown, inner[1].x, inner[1].y, t.chip_fg, t.chip_bg);
+    return {UI_WX + 1, UI_WY + 1, UI_WW - 2, 20};
+}
+
+// The file list (STYLE_GUIDE 7.2): a card_lo panel with a card r2 outline across the body, the
+// NAME header (8x8 faint) and a card hairline at +13, then 10 rows at pitch 14 from +16 (the page
+// of PgUp/PgDn, as before), a 3-px scrollbar on the right. The header row's right end has the
+// position (n/m) where the guide has SIZE: the list has no sizes.
+constexpr int UI_FL_X = UI_BODY_X, UI_FL_Y = UI_BODY_Y, UI_FL_W = UI_BODY_W;
+constexpr int UI_FL_ROWS = 10, UI_FL_PITCH = 14;
+constexpr int UI_FL_ROW_Y0 = UI_FL_Y + 16;                                  // 46
+constexpr int UI_FL_H = 16 + UI_FL_ROWS * UI_FL_PITCH + 4;                  // 160: to y 189
+constexpr int UI_FL_NAME_DX = 40;                                           // names at x 70
+constexpr int UI_FL_RIGHT = UI_FL_X + UI_FL_W - 14;                         // 596: <DIR>, the position
+constexpr int UI_FL_POS_COLS = 8;
+constexpr UiRect ui_fl_rect() { return {UI_FL_X, UI_FL_Y, UI_FL_W, UI_FL_H}; }
+constexpr int ui_fl_row_y(int k) { return UI_FL_ROW_Y0 + k * UI_FL_PITCH; }
+// What row k may paint: the sel bar (r1, 14 high from y-1, x+3 to the scrollbar's gap) and the
+// panel's face either side of it. Rows share no pixel.
+constexpr UiRect ui_fl_row_rect(int k) { return {UI_FL_X + 1, ui_fl_row_y(k) - 1, UI_FL_W - 9, UI_FL_PITCH}; }
+constexpr UiRect ui_fl_rows_rect() { return {UI_FL_X + 1, UI_FL_ROW_Y0 - 1, UI_FL_W - 9, UI_FL_ROWS * UI_FL_PITCH}; }
+constexpr UiRect ui_fl_scrollbar_rect() { return {UI_FL_X + UI_FL_W - 7, UI_FL_ROW_Y0, 3, UI_FL_ROWS * UI_FL_PITCH}; }
+constexpr UiRect ui_fl_position_rect() { return {UI_FL_RIGHT - UI_FL_POS_COLS * 8, UI_FL_Y + 4, UI_FL_POS_COLS * 8, 8}; }
+static_assert(ui_fl_rows_rect().x + ui_fl_rows_rect().w < ui_fl_scrollbar_rect().x, "the rows end before the scrollbar");
+static_assert(ui_fl_rows_rect().y + ui_fl_rows_rect().h < UI_FL_Y + UI_FL_H - 1, "the rows are inside the panel");
+static_assert(UI_FL_Y + UI_FL_H <= ui_status_line_rect().y, "the panel is over the status line");
+
+// The panel: its rect (the window's win at the corners), face, outline, header row and hairline,
+// leaving the rows, the scrollbar and the position to their own helpers. Each pixel written once.
+template<class C>
+UiRect ui_fl_panel(C& c)
+{
+    const MenuTheme& t = theme();
+    const UiRect r = ui_fl_rect();
+    const UiRect holes[4] = {ui_fl_rows_rect(), ui_fl_scrollbar_rect(), ui_fl_position_rect(),
+                             ui_text_rect(1, "NAME", r.x + UI_FL_NAME_DX, r.y + 4)};
+    for (int y = r.y; y < r.y + r.h; y++) {
+        UiSpan s[5];
+        int n = 0;
+        s[n++] = {r.x, r.x + r.w - 1, t.win};             // the window's fill at the corners
+        s[n++] = ui_round_span(r.x, r.y, r.w, r.h, 2, y, t.card_lo);
+        n += ui_outline_spans(s + n, r.x, r.y, r.w, r.h, 2, y, t.card);
+        if (y == r.y + 13) s[n++] = {r.x + 4, r.x + r.w - 5, t.card};
+        ui_spans(c, y, s, n, holes, 4);
+    }
+    ui_text_on(c, 1, "NAME", holes[3].x, holes[3].y, t.faint, t.card_lo);
+    return r;
+}
+
+// The position (at most UI_FL_POS_COLS characters, right-aligned to UI_FL_RIGHT, faint): its
+// rect written once.
+template<class C>
+UiRect ui_fl_position(C& c, const char* text)
+{
+    const MenuTheme& t = theme();
+    const UiRect r = ui_fl_position_rect();
+    int n = ui_strlen(text);
+    if (n > UI_FL_POS_COLS) n = UI_FL_POS_COLS;
+    const UiRect cell = {UI_FL_RIGHT - n * 8, r.y, n * 8, 8};
+    for (int y = r.y; y < r.y + r.h; y++) {
+        const UiSpan s = {r.x, r.x + r.w - 1, t.card_lo};
+        ui_spans(c, y, &s, 1, &cell, 1);
+    }
+    if (n > 0) ui_text_on(c, 1, text, cell.x, cell.y, t.faint, t.card_lo, n);
+    return r;
+}
+
+// The scrollbar: a card track the rows' height and, when the list is longer than rows, an accent
+// thumb (at least 8 high) where top is. Each pixel written once.
+template<class C>
+UiRect ui_fl_scrollbar(C& c, int count, int top, int rows = UI_FL_ROWS)
+{
+    const MenuTheme& t = theme();
+    const UiRect r = ui_fl_scrollbar_rect();
+    int pos = 0, len = 0;
+    if (count > rows && rows > 0) {
+        len = r.h * rows / count;
+        if (len < 8) len = 8;
+        pos = (r.h - len) * top / (count - rows);
+        if (pos < 0) pos = 0;
+        if (pos > r.h - len) pos = r.h - len;
+    }
+    c.fillRect(r.x, r.y, r.w, pos, t.card);
+    c.fillRect(r.x, r.y + pos, r.w, len, t.accent);
+    c.fillRect(r.x, r.y + pos + len, r.w, r.h - pos - len, t.card);
+    return r;
+}
+
+// A mount badge after a name (STYLE_GUIDE 3.2, 5.4): D0 / D1 (UI_BADGE_FLOPPY), HD0 / HD1.
+struct UiFileBadge {
+    const char* text;
+    UiBadge kind;
+};
+constexpr int UI_FL_BADGES_MAX = 4;
+
+// Row k of the file list: the row icon at (+6, y), the name in 8x8 at (+40, y+2) in fg, its
+// badges 6 px after it (4 px apart, at y+1), and right (<DIR>, or null) right-aligned to
+// UI_FL_RIGHT in dim. The name is cut with a ~ so the badges and right still fit. Selected: the
+// sel bar, the name and right in label_sel, the icon's shadow K. No icon and no name: an empty
+// row. The footprint (ui_fl_row_rect) written once.
+template<class C>
+UiRect ui_fl_row(C& c, int k, const MenuIcon* icon, const char* name, uint16_t fg, const UiFileBadge* badges, int nb,
+                 const char* right, bool selected)
+{
+    const MenuTheme& t = theme();
+    const UiRect fp = ui_fl_row_rect(k);
+    const int y = ui_fl_row_y(k), nx = UI_FL_X + UI_FL_NAME_DX;
+    const uint16_t face = selected ? t.sel : t.card_lo;
+    if (nb > UI_FL_BADGES_MAX) nb = UI_FL_BADGES_MAX;
+    const int rn = ui_strlen(right);
+    int room = (rn > 0 ? UI_FL_RIGHT - rn * 8 - 8 : UI_FL_RIGHT) - nx;
+    for (int i = 0; i < nb; i++) room -= (i == 0 ? 6 : 4) + ui_badge_width(badges[i].kind, badges[i].text);
+    const int cols = room > 0 ? room / 8 : 0;
+    char buf[72];
+    const char* s = name ? name : "";
+    int n = ui_strlen(s);
+    if (n > cols) {
+        n = cols < int(sizeof buf) ? cols : int(sizeof buf) - 1;
+        for (int i = 0; i < n - 1; i++) buf[i] = s[i];
+        if (n > 0) buf[n - 1] = '~';
+        buf[n > 0 ? n : 0] = 0;
+        s = buf;
+    }
+    UiRect h[3 + UI_FL_BADGES_MAX];
+    int nh = 0;
+    if (icon) h[nh++] = {UI_FL_X + 6, y, 2 * icon->w, icon->h};
+    h[nh++] = ui_text_rect(1, s, nx, y + 2);
+    int bx = nx + n * 8 + 6;
+    for (int i = 0; i < nb; i++) {
+        h[nh++] = {bx, y + 1, ui_badge_width(badges[i].kind, badges[i].text), 10};
+        bx += h[nh - 1].w + 4;
+    }
+    if (rn > 0) h[nh++] = ui_text_rect(1, right, UI_FL_RIGHT - rn * 8, y + 2);
+    for (int yy = fp.y; yy < fp.y + fp.h; yy++) {
+        const UiSpan sp[2] = {{fp.x, fp.x + fp.w - 1, t.card_lo},
+                              selected ? ui_round_span(UI_FL_X + 3, y - 1, UI_FL_W - 12, UI_FL_PITCH, 1, yy, t.sel) : UiSpan{1, 0, 0}};
+        ui_spans(c, yy, sp, 2, h, nh);
+    }
+    int i = 0;
+    if (icon) c.drawIconOn(icon, h[i++].x, y, selected ? MC_K : t.icon_shadow, face);
+    ui_text_on(c, 1, s, nx, y + 2, selected ? t.label_sel : fg, face);
+    i++;
+    for (int b = 0; b < nb; b++, i++) ui_badge(c, h[i].x, h[i].y, badges[b].kind, badges[b].text, face);
+    if (rn > 0) ui_text_on(c, 1, right, h[i].x, y + 2, selected ? t.label_sel : t.dim, face);
+    return fp;
 }
 
 } // namespace menudraw

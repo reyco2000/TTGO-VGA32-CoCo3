@@ -22,9 +22,9 @@
 #include "platform/version.h"
 #include "platform/wifi_logic.h"
 
-constexpr int kMenuCols = 40;                   // status line and folder line, in characters
+constexpr int kMenuCols = 40;                   // a status message, in characters
 constexpr int kMenuNameCols = 36;
-constexpr int kMenuListRows = menudraw::FB_ROWS;    // the file list's page
+constexpr int kMenuListRows = menudraw::UI_FL_ROWS;     // the file list's page (PgUp/PgDn), and what it shows
 // The most names in one folder's list, folders and disks together. Past this, or past the
 // block menu.cpp gave it, the list stops and the screen says so. See docs/perf.md.
 constexpr size_t kMenuMaxDisks = 256;
@@ -84,18 +84,6 @@ inline void menuParentFolder(char* folder, char* left)
     char* slash = strrchr(folder, '/');
     strcpy(left, slash + 1);
     slash[1] = 0;
-}
-
-// The end of the path is the part that tells folders apart: ~ then the last 39 characters.
-inline void menuShortFolder(const char* folder, char out[kMenuCols + 1])
-{
-    const size_t n = strlen(folder);
-    if (n <= size_t(kMenuCols)) {
-        memcpy(out, folder, n + 1);
-        return;
-    }
-    out[0] = '~';
-    memcpy(out + 1, folder + n - (kMenuCols - 1), kMenuCols);
 }
 
 // One folder's rows: .. if asked for, the folders, the disks, each sorted ignoring case.
@@ -815,8 +803,10 @@ public:
     // name null or empty: nothing in the drive. d as actDrive().
     void setDrive(int d, const char* name)
     {
+        markFileRows(driveName_[d]);        // the Browser's rows with its badge, before and after
         if (name) menuDisplayName(name, driveName_[d]);
         else driveName_[d][0] = 0;
+        markFileRows(driveName_[d]);
         markRow(MenuScreen::Disks, d);
         markMain(uint16_t(kMainDisksBadge | (kMainStrip0 << d)));
     }
@@ -842,8 +832,19 @@ public:
     int row() const { return row_; }                 // on the list screens (Disks, Machine, Setup...)
     int popupCursor() const { return popSel_; }
     bool confirming() const { return confirming_; }  // a picker's No / Yes step
-    // Top of row i of the list screen on show (STYLE_GUIDE 5.3: from y 30 at pitch 17).
-    int rowY(int i) const { return menudraw::ui_row_y(i); }
+    // Top of row i of the list screen on show (STYLE_GUIDE 5.3: from y 30 at pitch 17); on
+    // Disks the drives' cards (7.2), then its two rows under them.
+    int rowY(int i) const
+    {
+        if (screen_ != MenuScreen::Disks) return menudraw::ui_row_y(i);
+        return i < kMenuDrives ? menudraw::ui_drive_card_y(i) : menudraw::ui_row_y(i - kMenuDrives, menudraw::UI_DISKS_ROW_Y0);
+    }
+    // What row i may paint (its ring included): a card on Disks, else the row's footprint.
+    menudraw::UiRect rowRect(int i) const
+    {
+        if (screen_ == MenuScreen::Disks && i < kMenuDrives) return menudraw::ui_drive_card_rect(i);
+        return menudraw::ui_row_rect(rowY(i));
+    }
     // What the status line shows: the last message, or on the file list its note.
     const char* statusText() const
     {
@@ -899,6 +900,7 @@ public:
             dirtyRows_ = 0;
             mainDirty_ = 0;
             listDirty_ = false;
+            fileDirty_ = 0;
             popFull_ = popup_ != MenuPopup::None;
             popDrawnH_ = 0;
             drawnCursor_ = cursorNow();
@@ -1309,6 +1311,18 @@ private:
     {
         if (screen_ == s) dirtyRows_ |= uint16_t(1u << r);
     }
+    // On the Browser of a drive: the rows on show with this name (as driveName_ has it), whose
+    // mount badges a mount or an eject changes.
+    void markFileRows(const char* name)
+    {
+        if (screen_ != MenuScreen::Browser || drive_ == kMenuCartSlot || !name[0]) return;
+        char shown[kMenuNameCols + 1];
+        for (int r = 0; r < kMenuListRows && listTop_ + r < list_.size(); r++) {
+            if (list_.kind(listTop_ + r) != FolderList::Kind::Disk) continue;
+            menuDisplayName(list_.name(listTop_ + r), shown);
+            if (strcmp(shown, name) == 0) fileDirty_ |= uint16_t(1u << r);
+        }
+    }
     // The main menu's parts that a value changes on its own (menuPoll, a mount): each is
     // repainted alone. Elsewhere the main menu is painted whole on the way back.
     static constexpr uint16_t kMainHeader = 1, kMainWifi = 2, kMainDisksBadge = 4, kMainCartBadge = 8,
@@ -1320,12 +1334,12 @@ private:
         if (screen_ == MenuScreen::Main) mainDirty_ |= bits;
         else if (midnightScreen()) hdrDirty_ |= bits & (kMainHeader | kMainWifi);
     }
-    // The screens in the Midnight style (the main menu, the list screens, WiFi and DriveWire):
-    // they paint the whole window. The rest (Browser, About, Key Mapper, Debug) their old box.
+    // The screens in the Midnight style (the main menu, the list screens, Disks, the Browser,
+    // WiFi and DriveWire): they paint the whole window. The rest (About, Key Mapper, Debug)
+    // their old box.
     bool midnightScreen() const
     {
         switch (screen_) {
-        case MenuScreen::Browser:
         case MenuScreen::About:
         case MenuScreen::KeyMapper:
         case MenuScreen::Debug: return false;
@@ -2534,15 +2548,17 @@ private:
             about_render(c, ver, stats);
             return;
         }
-        case MenuScreen::Browser: {
-            char title[48];
-            if (drive_ == kMenuCartSlot) snprintf(title, sizeof title, "Cartridge: pick a .ccc or .rom");
-            else if (drive_ >= kMenuHardDisk0) snprintf(title, sizeof title, "Hard disk %d: pick a .vhd", drive_ - kMenuHardDisk0);
-            else snprintf(title, sizeof title, "Drive %d: pick a disk", drive_);
-            sv_render_wide_frame(c, title, "Up/Dn  PgUp/PgDn  Home/End   ENTER Open   ESC Back   F3 Exit");
-            paintFolderLine(c);
-            paintList(c);
-            draw_status(c, statusText());
+        case MenuScreen::Browser:
+            paintBrowser(c);
+            return;
+        case MenuScreen::Disks: {
+            // STYLE_GUIDE 7.2: the frame, the four drive cards, the Eject and New blank disk rows,
+            // the status line. No help panel: there is no room for it.
+            const UiRect holes[3] = {ui_drive_cards_rect(), ui_rows_rect(rowCount() - kMenuDrives, UI_DISKS_ROW_Y0),
+                                     ui_status_line_rect()};
+            paintFrame(c, kListKeys, 4, holes, 3);
+            for (int i = 0; i < rowCount(); i++) paintRow(c, i, i == row_);
+            ui_status_line(c, statusText());
             return;
         }
         default: {
@@ -2584,25 +2600,31 @@ private:
         }
         case MenuScreen::About:
             break;
-        case MenuScreen::Browser:
-            if (listDirty_) {
-                paintFolderLine(c);
-                paintList(c);
-            } else if (drawnTop_ != listTop_) {
-                paintList(c);
-                paintPosition(c);
-            } else if (drawnCursor_ != cursor) {
-                paintFileRow(c, drawnCursor_ - listTop_);
-                paintFileRow(c, cursor - listTop_);
-                paintPosition(c);
-            }
+        case MenuScreen::Browser: {
+            // Another folder: the path chip, the rows, the scrollbar, the position. A page: the
+            // rows, the scrollbar, the position. A move: the two rows and the position. A mount
+            // or an eject: the rows with its badges (fileDirty_). The header has no chips or
+            // glyphs here, so hdrDirty_ asks nothing of it.
+            uint16_t rows = fileDirty_;
+            const bool page = listDirty_ || drawnTop_ != listTop_;
+            if (listDirty_) paintBrowserHeader(c);
+            if (page) rows = uint16_t((1u << kMenuListRows) - 1);
+            else if (drawnCursor_ != cursor) rows |= uint16_t((1u << (drawnCursor_ - listTop_)) | (1u << (cursor - listTop_)));
+            for (int r = 0; r < kMenuListRows; r++)
+                if (rows & (1u << r)) paintFileRow(c, r);
+            if (page) ui_fl_scrollbar(c, list_.size(), listTop_);
+            if (page || drawnCursor_ != cursor) paintPosition(c);
+            fileDirty_ = 0;
+            hdrDirty_ = 0;
             break;
+        }
         default: {
-            // A move: the two rows (each row's footprint holds its ring) and the help panel.
+            // A move: the two rows (each row's footprint holds its ring) and the help panel (a
+            // card's footprint holds its ring too; Disks has no help panel).
             uint16_t rows = dirtyRows_;
             if (drawnCursor_ != cursor) {
                 rows |= uint16_t((1u << drawnCursor_) | (1u << cursor));
-                paintHelp(c, drawnCursor_);
+                if (screen_ != MenuScreen::Disks) paintHelp(c, drawnCursor_);
             }
             for (int i = 0; i < rowCount(); i++)
                 if (rows & (1u << i)) paintRow(c, i, i == cursor);
@@ -2616,8 +2638,7 @@ private:
         drawnTop_ = listTop_;
         if (screen_ != MenuScreen::Main && screen_ != MenuScreen::About && strcmp(drawnStatus_, statusText()) != 0) {
             strcpy(drawnStatus_, statusText());
-            if (screen_ == MenuScreen::Browser) draw_status(c, drawnStatus_);
-            else ui_status_line(c, drawnStatus_);
+            ui_status_line(c, drawnStatus_);
         }
     }
 
@@ -2776,20 +2797,10 @@ private:
         using namespace menudraw;
         RowView v;
         if (screen_ == MenuScreen::Disks) {
-            static const char* const kLabel[] = {"Drive 0", "Drive 1", "Hard disk 0", "Hard disk 1", "Eject", "New blank disk"};
-            static const char* const kHelp[][2] = {
-                {"Floppy drive 0. ENTER lists the .dsk images on the card;", "the one picked is mounted in this drive."},
-                {"Floppy drive 1. ENTER lists the .dsk images on the card;", "the one picked is mounted in this drive."},
-                {"Hard disk 0. ENTER lists the .vhd images on the card;", "the one picked is mounted as this hard disk."},
-                {"Hard disk 1. ENTER lists the .vhd images on the card;", "the one picked is mounted as this hard disk."},
-                {"Takes the image out of the drive on the right.", "LEFT and RIGHT pick the drive, ENTER ejects."},
-                {"Makes an empty NEWnnn.dsk in /coco/disks/ and mounts it.", "LEFT and RIGHT pick the drive, ENTER makes it."},
-            };
+            // The drives are cards (ui_drive_card, these ids); no help panel on this screen.
+            static const char* const kLabel[] = {"DRIVE 0", "DRIVE 1", "HARD DISK 0", "HARD DISK 1", "Eject", "New blank disk"};
             static_assert(sizeof kLabel / sizeof kLabel[0] == size_t(DisksRow::Count), "a label a row");
-            static_assert(sizeof kHelp / sizeof kHelp[0] == size_t(DisksRow::Count), "a help a row");
             v.label = kLabel[i];
-            v.help[0] = kHelp[i][0];
-            v.help[1] = kHelp[i][1];
             switch (DisksRow(i)) {
             case DisksRow::Eject:
                 driveLabel(ejectDrive_, buf, n);
@@ -2981,7 +2992,8 @@ private:
         return v;
     }
 
-    // One row of a list screen: the row (zebra on even rows), then its control.
+    // One row of a list screen: the row (zebra on even rows), then its control. On Disks a drive
+    // is its card (STYLE_GUIDE 7.2).
     template<class C>
     void paintRow(C& c, int i, bool hl) const
     {
@@ -2989,6 +3001,10 @@ private:
         const MenuTheme& t = theme();
         char buf[48];           // a value: up to kMenuNameCols, or Setup's summaries
         const RowView v = rowView(i, buf, sizeof buf);
+        if (screen_ == MenuScreen::Disks && i < kMenuDrives) {
+            ui_drive_card(c, i, v.label, driveName_[i], i >= kMenuHardDisk0, hl);
+            return;
+        }
         const int y = rowY(i);
         const bool zebra = i % 2 == 0;
         const int rx = UI_ROW_RX, face = ui_row_face(zebra, hl);
@@ -3063,73 +3079,97 @@ private:
         snprintf(out, n, "%s%s", name, note);
     }
 
-    template<class C>
-    void paintFolderLine(C& c) const
+    // --- the file browser (STYLE_GUIDE 7.2) ----------------------------------------------------
+
+    // The header's title: the drive (or the cartridge slot) the list is for.
+    const char* browserTitle() const
     {
-        using namespace menudraw;
-        char t[kMenuCols + 1];
-        menuShortFolder(folder_, t);
-        c.fillRect(FB_LIST_X, FB_FOLDER_Y - 1, FB_LIST_W, 10, SVW_GREEN);
-        c.setTextFont(1);
-        c.setTextDatum(TL_DATUM);
-        c.setTextColor(SVW_BLACK, SVW_GREEN);
-        c.drawString(t, FB_LIST_X + 8, FB_FOLDER_Y);
-        paintPosition(c);
+        static const char* const kTitle[kMenuDrives + 1] = {"Drive 0", "Drive 1", "Hard disk 0", "Hard disk 1", "Cartridge"};
+        return kTitle[drive_ >= 0 && drive_ <= kMenuCartSlot ? drive_ : 0];
     }
 
-    // "cursor/count" at the right of the folder line.
+    // The Browser whole: the frame with the path chip in the header (no chips, no glyphs), the
+    // file list's panel, its rows, scrollbar and position, the status line; each pixel once.
+    template<class C>
+    void paintBrowser(C& c)
+    {
+        using namespace menudraw;
+        // The Browser key bar (STYLE_GUIDE 5.5) with the keys that work: Home and End too.
+        static constexpr UiKey kKeys[5] = {
+            {"\x18\x19", "Select"}, {"PgUp/PgDn", "Page"}, {"Home/End", "Ends"}, {"ENTER", "Mount"}, {"ESC", "Back"}};
+        static constexpr UiKey kCartKeys[5] = {
+            {"\x18\x19", "Select"}, {"PgUp/PgDn", "Page"}, {"Home/End", "Ends"}, {"ENTER", "Load"}, {"ESC", "Back"}};
+        UiRect h[UI_HEADER_HOLES + 3];
+        ui_header_holes(h);
+        h[UI_HEADER_HOLES] = ui_keybar_rect();
+        h[UI_HEADER_HOLES + 1] = ui_fl_rect();
+        h[UI_HEADER_HOLES + 2] = ui_status_line_rect();
+        ui_window(c, !blackOutside_, h, UI_HEADER_HOLES + 3, UI_FOOT_SEP_Y);
+        blackOutside_ = midnightShown_ = true;
+        hdrDirty_ = 0;
+        paintBrowserHeader(c);
+        ui_keybar(c, drive_ == kMenuCartSlot ? kCartKeys : kKeys, 5);
+        ui_fl_panel(c);
+        for (int r = 0; r < kMenuListRows; r++) paintFileRow(c, r);
+        ui_fl_scrollbar(c, list_.size(), listTop_);
+        paintPosition(c);
+        ui_status_line(c, statusText());
+    }
+
+    template<class C>
+    void paintBrowserHeader(C& c) const
+    {
+        menudraw::ui_header_path(c, browserTitle(), folder_);
+    }
+
+    // "cursor/count" at the right of the header row.
     template<class C>
     void paintPosition(C& c) const
     {
-        using namespace menudraw;
-        constexpr int x = FB_LIST_X + 8 + kMenuCols * 8 + 8;
         char pos[16];
         const int n = list_.size();
         snprintf(pos, sizeof pos, "%d/%d", n ? listCursor_ + 1 : 0, n);
-        c.fillRect(x, FB_FOLDER_Y - 1, FB_LIST_X + FB_LIST_W - x, 10, SVW_GREEN);
-        c.setTextFont(1);
-        c.setTextColor(SVW_DKBLUE, SVW_GREEN);
-        c.setTextDatum(TR_DATUM);
-        c.drawString(pos, FB_LIST_X + FB_LIST_W - 8, FB_FOLDER_Y);
-        c.setTextDatum(TL_DATUM);
+        menudraw::ui_fl_position(c, pos);
     }
 
-    template<class C>
-    void paintList(C& c) const
+    // The row icon of a list entry: up, folder, or by the file's extension (.dsk the floppy,
+    // .vhd the hard disk, .ccc and .rom the cartridge; anything else the page).
+    static const MenuIcon* fileIcon(FolderList::Kind kind, const char* name)
     {
-        for (int r = 0; r < menudraw::FB_ROWS; r++) paintFileRow(c, r);
-        menudraw::draw_list_scrollbar(c, list_.size(), listTop_);
+        if (kind == FolderList::Kind::Up) return &RICON_UP;
+        if (kind == FolderList::Kind::Folder) return &RICON_FOLDER;
+        if (menuIsDiskName(name)) return &RICON_FLOPPY;
+        if (menuIsVhdName(name)) return &RICON_HARDDISK;
+        if (menuIsCartName(name)) return &RICON_CART;
+        return &RICON_PAGE;
     }
 
-    // draw_file_row: an icon, the name, <DIR> right-aligned for a folder. The selected row
-    // is a full-width accent bar with white text.
+    // Row r of the page: the icon, the name (folders YELLOW), <DIR> for a folder, and after a
+    // mounted image its badges (D0, D1 GREEN; HD0, HD1 ORANGE), one for each drive whose name
+    // (driveName_) is this one's. Past the list's end, an empty row.
     template<class C>
     void paintFileRow(C& c, int r) const
     {
         using namespace menudraw;
         const int idx = listTop_ + r;
-        const int y = FB_LIST_Y + r * FB_ROW_H;
         const bool hl = idx == listCursor_;
-        const uint16_t bg = hl ? SVW_DKBLUE : SVW_GREEN;
-        c.fillRect(FB_LIST_X, y, FB_LIST_W, FB_ROW_H, bg);
-        if (idx >= list_.size()) return;
+        if (idx >= list_.size()) {
+            ui_fl_row(c, r, nullptr, nullptr, theme().text, nullptr, 0, nullptr, false);
+            return;
+        }
+        static const char* const kId[kMenuDrives] = {"D0", "D1", "HD0", "HD1"};
         const FolderList::Kind kind = list_.kind(idx);
-        if (kind != FolderList::Kind::Disk) draw_tiny_folder(c, FB_LIST_X + 4, y + 1);
-        else if (drive_ == kMenuCartSlot) draw_tiny_cart(c, FB_LIST_X + 4, y + 1);
-        else if (drive_ >= kMenuHardDisk0) draw_tiny_hd(c, FB_LIST_X + 4, y + 1);
-        else draw_tiny_disk(c, FB_LIST_X + 4, y + 1);
         char name[kMenuNameCols + 1];
         menuDisplayName(list_.name(idx), name);
-        c.setTextFont(1);
-        c.setTextDatum(TL_DATUM);
-        c.setTextColor(hl ? SVW_WHITE : SVW_BLACK, bg);
-        c.drawString(name, FB_LIST_X + 24, y + 1);
-        if (kind != FolderList::Kind::Disk) {
-            c.setTextColor(hl ? SVW_WHITE : SVW_DKBLUE, bg);
-            c.setTextDatum(TR_DATUM);
-            c.drawString("<DIR>", FB_LIST_X + FB_LIST_W - 8, y + 1);
-            c.setTextDatum(TL_DATUM);
-        }
+        UiFileBadge badges[kMenuDrives];
+        int nb = 0;
+        if (kind == FolderList::Kind::Disk && drive_ != kMenuCartSlot)
+            for (int d = 0; d < kMenuDrives; d++)
+                if (driveName_[d][0] && strcmp(driveName_[d], name) == 0)
+                    badges[nb++] = {kId[d], d >= kMenuHardDisk0 ? UI_BADGE_HD : UI_BADGE_FLOPPY};
+        const bool folder = kind != FolderList::Kind::Disk;
+        ui_fl_row(c, r, fileIcon(kind, list_.name(idx)), name, folder ? MC_FOLDER : theme().text, badges, nb,
+                  folder ? "<DIR>" : nullptr, hl);
     }
 
     template<class C>
@@ -3318,6 +3358,7 @@ private:
     // What is on the screen, so a key repaints only what it changed (s_tile_drawn).
     bool full_ = true, popFull_ = false, listDirty_ = false;
     uint16_t dirtyRows_ = 0, mainDirty_ = 0;
+    uint16_t fileDirty_ = 0;               // the Browser's rows on show whose badges a mount or eject changed
     int drawnCursor_ = 0, drawnTop_ = 0, drawnPopSel_ = 0;
     int popDrawnH_ = 0;                    // the height of the popup box on show, 0 for none
     menudraw::UiRect dlgDrawn_ = {0, 0, 0, 0};

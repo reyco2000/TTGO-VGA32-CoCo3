@@ -745,6 +745,67 @@ static void test_opaque_helpers_are_the_layered_look_written_once()
                     [&](MC& c) { ui_card_on(c, 36, 30, 136, 66, sel, t.win); });
 }
 
+// Task 64: the drive card, a file row and the file list's panel (with its empty rows, track and
+// position) are their layered look, each pixel of their rect written once.
+static void test_disks_and_browser_helpers_are_the_layered_look_written_once()
+{
+    for (int i = 0; i < 256 * 14; i++) g_glyphs[i] = uint8_t(0x5A ^ (i * 37));
+    const MenuTheme& t = theme();
+    using MC = MenuCanvas;
+    for (int k = 0; k < 4; k++) {
+        const bool sel = k == 1, hd = k >= 2, mounted = k % 2 == 0;
+        const char* id = hd ? "HARD DISK 0" : "DRIVE 0";
+        const char* name = mounted ? "GAME.DSK" : nullptr;
+        const int y = ui_drive_card_y(k), x = UI_BODY_X;
+        checkOpaque("drive card", ui_drive_card_rect(k), t.win,
+                    [&](MC& c) {
+                        ui_card(c, x, y, UI_BODY_W, UI_CARD_H, sel);
+                        const MenuIcon* ic = hd ? (mounted ? &RICON_HARDDISK : &RICON_HARDDISK_EMPTY)
+                                                : (mounted ? &RICON_FLOPPY : &RICON_FLOPPY_EMPTY);
+                        c.drawIcon(ic, x + 6, y + 9, sel ? MC_K : t.icon_shadow);
+                        ui_text(c, 1, id, x + UI_CARD_TEXT_DX, y + 4, t.accent);
+                        const UiRect led = ui_drive_led_rect(y);
+                        c.fillRect(led.x, led.y, led.w, led.h, MC_K);
+                        c.fillRect(led.x + 1, led.y + 1, led.w - 2, led.h - 2, mounted ? MC_LED_MOUNTED : MC_LED_EMPTY);
+                        ui_text(c, 1, mounted ? name : "- empty -", x + UI_CARD_TEXT_DX, y + 17,
+                                mounted ? (sel ? t.label_sel : t.text) : t.faint);
+                    },
+                    [&](MC& c) { ui_drive_card(c, k, id, name, hd, sel); });
+    }
+    const UiFileBadge badges[2] = {{"D0", UI_BADGE_FLOPPY}, {"HD1", UI_BADGE_HD}};
+    for (bool sel : {false, true}) {
+        const int k = 3, y = ui_fl_row_y(k);
+        checkOpaque("file row", ui_fl_row_rect(k), t.card_lo,
+                    [&](MC& c) {
+                        if (sel) c.fillRoundRect(UI_FL_X + 3, y - 1, UI_FL_W - 12, UI_FL_PITCH, 1, t.sel);
+                        c.drawIcon(&RICON_FOLDER, UI_FL_X + 6, y, sel ? MC_K : t.icon_shadow);
+                        const int nx = UI_FL_X + UI_FL_NAME_DX;
+                        ui_text(c, 1, "GAMES", nx, y + 2, sel ? t.label_sel : MC_FOLDER);
+                        ui_badge(c, nx + 5 * 8 + 6, y + 1, UI_BADGE_FLOPPY, "D0");
+                        ui_badge(c, nx + 5 * 8 + 6 + ui_badge_width(UI_BADGE_FLOPPY, "D0") + 4, y + 1, UI_BADGE_HD, "HD1");
+                        ui_text(c, 1, "<DIR>", UI_FL_RIGHT - 40, y + 2, sel ? t.label_sel : t.dim);
+                    },
+                    [&](MC& c) { ui_fl_row(c, k, &RICON_FOLDER, "GAMES", MC_FOLDER, badges, 2, "<DIR>", sel); });
+    }
+    const UiRect r = ui_fl_rect();
+    checkOpaque("file list panel", r, t.win,
+                [&](MC& c) {
+                    c.fillRoundRect(r.x, r.y, r.w, r.h, 2, t.card_lo);
+                    c.drawRoundRect(r.x, r.y, r.w, r.h, 2, t.card);
+                    c.fillRect(r.x + 4, r.y + 13, r.w - 8, 1, t.card);
+                    ui_text(c, 1, "NAME", r.x + UI_FL_NAME_DX, r.y + 4, t.faint);
+                    const UiRect sb = ui_fl_scrollbar_rect();
+                    c.fillRect(sb.x, sb.y, sb.w, sb.h, t.card);
+                    ui_text(c, 1, "3/30", UI_FL_RIGHT - 32, r.y + 4, t.faint);
+                },
+                [&](MC& c) {
+                    ui_fl_panel(c);
+                    for (int k = 0; k < UI_FL_ROWS; k++) ui_fl_row(c, k, nullptr, nullptr, t.text, nullptr, 0, nullptr, false);
+                    ui_fl_scrollbar(c, 5, 0);
+                    ui_fl_position(c, "3/30");
+                });
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -771,6 +832,7 @@ int main(int, char**)
     RUN_TEST(test_ui_window_is_the_layered_window_written_once);
     RUN_TEST(test_ui_row_bg_is_the_layered_row_written_once);
     RUN_TEST(test_opaque_helpers_are_the_layered_look_written_once);
+    RUN_TEST(test_disks_and_browser_helpers_are_the_layered_look_written_once);
     RUN_TEST(test_ui_row_and_its_value);
     RUN_TEST(test_ui_status_line_and_frame);
     return UNITY_END();
