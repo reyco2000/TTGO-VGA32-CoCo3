@@ -367,7 +367,12 @@ PSRAM buffer. The Midnight helpers now write each pixel once (docs/menu.md, Pain
 host counts, in bytes written (of them written twice): a main-menu move 58.6k (34.3k) -> 24.8k
 (0.5k); a list move 39-43k (6-10k) -> 25.5-27k (0); a live row value 11-12k (0.9-2.3k) -> 9.9k
 (0); a list screen's entry 239-261k (99-121k) -> 141k (1.3-1.8k); the first paint after open
-583k -> 155k; a popup 143k -> 42k; closing it 431k -> 141k. Board numbers pending.
+583k -> 155k; a popup 143k -> 42k; closing it 431k -> 141k. On the board (VGA_STATS a4704b9,
+short runs only: the debug server misses polls while the menu repaints) two runs gave 4 overruns
+in 17 s (peak 32276) and 0 in about 30 s (peak 25374), against Phase 3's 0.28 overruns a
+second. A second commit paused the paint 150 us every 2 KB (esp_rom_delay_us on inputTask);
+it doubled the rate (22 overruns in 42 s, peak 34958) and was reverted: the busy-wait runs on
+core 0, the VGA interrupt's core, so it only stretches the paint.
 
 The figures below were taken before either skip, with the old 40x20 cell menu. The whole-screen overlay adds about 4000 cycles to the callback and 12 points of core 0,
 because every line now also draws 40 cells over the picture it has rendered. 25360 is
