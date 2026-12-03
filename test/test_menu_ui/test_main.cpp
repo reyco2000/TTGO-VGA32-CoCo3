@@ -76,7 +76,7 @@ static void test_base_colours_are_exact()
         TEST_ASSERT_EQUAL_HEX8_MESSAGE(rrggbb(b.r, b.g, b.b), at(i, 0), b.name);
         for (int j = 0; j < i; j++) TEST_ASSERT_NOT_EQUAL(rgb565to222(kBase[j].c), rgb565to222(b.c));
     }
-    TEST_ASSERT_NOT_EQUAL(rgb565to222(SVW_GREEN), rgb565to222(MC_GREEN));
+    TEST_ASSERT_NOT_EQUAL(rgb565to222(0x07E0), rgb565to222(MC_GREEN));      // the old screens' pure green
 }
 
 static bool isBase(uint8_t v)

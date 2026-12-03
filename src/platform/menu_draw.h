@@ -1,16 +1,10 @@
 // license:BSD-3-Clause
 // copyright-holders:reyco
-// The F3 menu's look: a port of the supervisor of TTGO-VGA32-COCO (same author), from
-// src/supervisor/sv_render.{h,cpp} (wide green frame), sv_keymap.cpp and supervisor.cpp (the
-// About screen's logo), for the screens not yet restyled (About, Key Mapper, Debug). The main
-// menu, the dialogs, the list screens (with WiFi and DriveWire), Disks and the file browser
-// are the Midnight redesign's (the second half of this file, docs/gui-redesign/STYLE_GUIDE.md).
-// Kept as close to the source as the canvas allows: the same constants, the same
-// shapes in the same order. Each function takes the canvas, any class with
-// MenuCanvas's methods (menu_canvas.h), where the source used its global one.
-//
-// The geometry is the source's with DISPLAY_WIDTH 640 and DISPLAY_HEIGHT 240, the
-// pixel overlay's size, so the 560x192 box sits at (40, 24).
+// The F3 menu's look: the Midnight redesign (docs/gui-redesign/STYLE_GUIDE.md) on every
+// screen. Some parts are ports of the supervisor of TTGO-VGA32-COCO (same author): the WiFi
+// glyphs (sv_wifi.cpp), the About screen's logo (supervisor.cpp) and the Key Mapper's keyboard
+// layout (sv_keymap.cpp), now drawn in the theme's colours. Each function takes the canvas,
+// any class with MenuCanvas's methods (menu_canvas.h), where the source used its global one.
 //
 // No Arduino or ESP headers: the host tests build it.
 #pragma once
@@ -24,56 +18,7 @@ namespace menudraw {
 
 constexpr int DISPLAY_WIDTH = 640, DISPLAY_HEIGHT = 240;
 
-// sv_render.h ---------------------------------------------------------------
-constexpr int SV_BORDER_H = 192;
-constexpr int SV_BORDER_Y = (DISPLAY_HEIGHT - SV_BORDER_H) / 2;
-
-constexpr uint16_t SVW_GREEN = 0x07E0;
-constexpr uint16_t SVW_DIM = 0x02A0;     // dark green: dimmed text on the green box
-constexpr uint16_t SVW_BLACK = 0x0000;
-constexpr uint16_t SVW_DKBLUE = 0x0015;
-constexpr uint16_t SVW_WHITE = 0xFFFF;
-constexpr uint16_t SVW_GRAY = 0xAD55;
-constexpr uint16_t SVW_DKGRAY = 0x52AA;
-constexpr uint16_t SVW_RED = 0xFAAA;
-constexpr uint16_t SVW_ORANGE = 0xFD40;
-
-constexpr int SVW_BOX_W = 560;
-constexpr int SVW_BOX_H = SV_BORDER_H;
-constexpr int SVW_BOX_X = (DISPLAY_WIDTH - SVW_BOX_W) / 2;
-constexpr int SVW_BOX_Y = SV_BORDER_Y;
-constexpr int SVW_STRIP_H = 6;
-constexpr int SVW_TITLE_Y = SVW_BOX_Y + 14;
-constexpr int SVW_HINT_Y = SVW_BOX_Y + SVW_BOX_H - 26;
-
-constexpr int SVW_ROW_H = 16;
-constexpr int SVW_LIST_X = SVW_BOX_X + 8;
-constexpr int SVW_LIST_W = SVW_BOX_W - 16;
-constexpr int SVW_LIST_Y = SVW_BOX_Y + 36;
-constexpr int SVW_LIST_ROWS = (SVW_HINT_Y - 4 - SVW_LIST_Y) / SVW_ROW_H;
-
 constexpr int SVP_MSG_COLS = 40;      // a popup's message, before ui_wrap cuts it into lines
-
-// sv_render.cpp: the wide frame ----------------------------------------------
-
-// Green box, accent strips top and bottom, black title and key hints.
-template<class C>
-void sv_render_wide_frame(C& tft, const char* title, const char* hint)
-{
-    int cx = SVW_BOX_X + SVW_BOX_W / 2;
-    tft.fillRect(SVW_BOX_X, SVW_BOX_Y, SVW_BOX_W, SVW_BOX_H, SVW_GREEN);
-    tft.drawRect(SVW_BOX_X, SVW_BOX_Y, SVW_BOX_W, SVW_BOX_H, SVW_DKBLUE);
-    tft.fillRect(SVW_BOX_X + 4, SVW_BOX_Y + 4, SVW_BOX_W - 8, SVW_STRIP_H, SVW_DKBLUE);
-    tft.fillRect(SVW_BOX_X + 4, SVW_BOX_Y + SVW_BOX_H - 4 - SVW_STRIP_H, SVW_BOX_W - 8, SVW_STRIP_H, SVW_DKBLUE);
-
-    tft.setTextColor(SVW_BLACK, SVW_GREEN);
-    tft.setTextDatum(TC_DATUM);
-    tft.setTextFont(2);
-    tft.drawString(title, cx, SVW_TITLE_Y);
-    tft.setTextFont(0);
-    tft.drawString(hint, cx, SVW_HINT_Y);
-    tft.setTextDatum(TL_DATUM);
-}
 
 // The row icons (STYLE_GUIDE 6.3), as an index into kRowIcons: the call sites name the enum,
 // the table gives the generated icon (menu_icons.h). The source's names, and ours after them.
@@ -125,21 +70,7 @@ void draw_lock(C& tft, int x, int y, uint16_t fg, uint16_t bg)
     tft.fillRect(x + 5, y + 7, 2, 3, bg);
 }
 
-// The status line of the old screens (Debug), between the list rows and the hint: the 8x8
-// font, centred. The restyled screens have ui_status_line.
-constexpr int STATUS_Y = SVW_HINT_Y - 14;
-template<class C>
-void draw_status(C& tft, const char* text)
-{
-    tft.fillRect(SVW_LIST_X, STATUS_Y - 1, SVW_LIST_W, 10, SVW_GREEN);
-    tft.setTextFont(1);
-    tft.setTextColor(SVW_DKBLUE, SVW_GREEN);
-    tft.setTextDatum(TC_DATUM);
-    tft.drawString(text, SVW_BOX_X + SVW_BOX_W / 2, STATUS_Y);
-    tft.setTextDatum(TL_DATUM);
-}
-
-// supervisor.cpp: the About screen --------------------------------------------
+// supervisor.cpp: the About screen's logo (ui_logo paints it) ------------------------------
 
 // COCOBYTE LOGO: 91x12 pixels, horizontal bitmap (LSB first, 12 bytes a row).
 constexpr unsigned char bitmap_cocobyte[] = {
@@ -160,335 +91,11 @@ constexpr int LOGO_W = 91;
 constexpr int LOGO_H = 12;
 constexpr int LOGO_ROW_BYTES = 12;  // ceil(91/8)
 
-// Monochrome XBM bitmap, scaled (set bits = pixel on).
-template<class C>
-void draw_mono_bitmap_scaled(C& tft, int x0, int y0, const unsigned char* bmp, int w, int h, int scale,
-                             uint16_t color)
-{
-    for (int row = 0; row < h; row++) {
-        for (int col = 0; col < w; col++) {
-            uint8_t b = bmp[row * LOGO_ROW_BYTES + (col >> 3)];
-            if (b & (1 << (col & 7))) {  // XBM format: LSB first
-                if (scale == 1) tft.drawPixel(x0 + col, y0 + row, color);
-                else tft.fillRect(x0 + col * scale, y0 + row * scale, scale, scale, color);
-            }
-        }
-    }
-}
-
-// ver_str: "v<version>  Build <date>". stats: the Heap/PSRAM line.
-template<class C>
-void about_render(C& tft, const char* ver_str, const char* stats)
-{
-    // No title: the logo sits in the title row.
-    sv_render_wide_frame(tft, "", "ESC Back   F3 Exit");
-
-    const int cx = SVW_BOX_X + SVW_BOX_W / 2;  // horizontal center
-    const int x1 = cx - 152;                    // separator left
-    const int x2 = cx + 152;                    // and right
-
-    // Row 1: logo (scaled 2x = 182x24) centered
-    const int logo_scale = 2;
-    const int logo_sw = LOGO_W * logo_scale;
-    const int logo_sh = LOGO_H * logo_scale;
-    const int logo_y = SVW_BOX_Y + 13;      // just under the top strip
-    draw_mono_bitmap_scaled(tft, cx - logo_sw / 2, logo_y, bitmap_cocobyte, LOGO_W, LOGO_H, logo_scale, SVW_DKBLUE);
-
-    // Row 2: project subtitle (two lines)
-    int y = logo_y + logo_sh + 10;
-    tft.setTextFont(1);
-    tft.setTextColor(SVW_BLACK, SVW_GREEN);
-    tft.setTextDatum(TC_DATUM);
-    tft.drawString("Tandy Color Computer 3 Emulator", cx, y);
-    y += 10;
-    tft.drawString("ESP32 TTGO VGA", cx, y);
-
-    // Separator
-    y += 16;
-    tft.drawFastHLine(x1, y, x2 - x1, SVW_DKBLUE);
-
-    // Rows 3-5: copyright and credits
-    y += 10;
-    tft.drawString("(C) 2026 Reinaldo Torres", cx, y);
-    y += 12;
-    tft.setTextColor(SVW_DKBLUE, SVW_GREEN);
-    tft.drawString("Based on MAME", cx, y);
-    y += 12;
-    tft.drawString("Co-developed with Claude Code", cx, y);
-
-    // Separator
-    y += 16;
-    tft.drawFastHLine(x1, y, x2 - x1, SVW_DKBLUE);
-
-    // Row 6: version badge
-    y += 9;
-    int ver_w = tft.textWidth(ver_str) + 16;
-    int ver_x = cx - ver_w / 2;
-    tft.fillRect(ver_x, y, ver_w, 13, SVW_WHITE);
-    tft.drawRect(ver_x, y, ver_w, 13, SVW_DKBLUE);
-    tft.setTextColor(SVW_BLACK, SVW_WHITE);
-    tft.drawString(ver_str, cx, y + 3);
-
-    // Row 7: system stats
-    y += 21;
-    tft.setTextColor(SVW_DKBLUE, SVW_GREEN);
-    tft.drawString(stats, cx, y);
-
-    tft.setTextDatum(TL_DATUM);
-}
-
-// sv_keymap.cpp: the Key Mapper ------------------------------------------------
-//
-// The CoCo 3 keyboard picture only (the machine here is a CoCo 3). kb_build's layout is
-// computed at compile time; kb_px with s_kb_scale 22 is applied to the source's units.
-constexpr int KB_KEY_H = 17;
-constexpr int KB_PITCH_Y = 19;
-constexpr int KB_ROWS = 5;
-constexpr int KB_Y = SVW_BOX_Y + 34;
-constexpr int KB_INFO_Y = KB_Y + KB_ROWS * KB_PITCH_Y + 8;
-constexpr int KB_MAX_KEYS = 60;
-constexpr int KB_SCALE = 22;        // s_kb_scale: the CoCo 3 layout at 1.1x
-
-constexpr uint16_t KB_CASE = SVW_GRAY;      // silver-gray case body
-constexpr uint16_t KB_CAP = SVW_WHITE;      // remappable key cap
-constexpr uint16_t KB_CAP_FIX = 0xFFF5;     // cream: key with nothing to remap
-constexpr uint16_t KB_BREAK = 0xF800;       // red BREAK key
-
-enum : uint8_t { KB_GLYPH_NONE, KB_GLYPH_UP, KB_GLYPH_DOWN, KB_GLYPH_LEFT, KB_GLYPH_RIGHT };
-
-// One key cap: legends, position inside the keyboard, and up to two entries of the remap
-// table (remapLabel's indices, -1 = none), compacted into km[].
-struct KbKey {
-    char label[6];          // main legend
-    char shift;             // shifted character drawn above it, 0 = none
-    uint8_t glyph;          // arrow drawn instead of the label
-    bool red;               // BREAK
-    bool mainMap;           // the main legend is remappable
-    bool shiftMap;          // the shifted character is remappable
-    int16_t x;
-    int16_t w;
-    uint8_t row;
-    int8_t km[2];
-};
-
-constexpr int kbPx(int v) { return v * KB_SCALE / 20; }
-
-struct KbLayout {
-    KbKey keys[KB_MAX_KEYS] = {};
-    int count = 0;
-    int width = 0;
-
-    constexpr KbKey& add(const char* label, int x, int row, int w, int kmMain = -1, int kmShift = -1, char shift = 0)
-    {
-        KbKey& k = keys[count++];
-        for (int i = 0; i < 5 && label[i]; i++) k.label[i] = label[i];
-        k.shift = shift;
-        k.glyph = KB_GLYPH_NONE;
-        k.red = false;
-        k.mainMap = kmMain >= 0;
-        k.shiftMap = kmShift >= 0;
-        k.x = int16_t(kbPx(x));
-        k.row = uint8_t(row);
-        k.w = int16_t(kbPx(x + w) - kbPx(x));
-        k.km[0] = int8_t(kmMain >= 0 ? kmMain : kmShift);
-        k.km[1] = int8_t(kmMain >= 0 ? kmShift : -1);
-        if (k.x + k.w > width) width = k.x + k.w;
-        return k;
-    }
-
-    constexpr void arrow(uint8_t glyph, int x, int row, int w)
-    {
-        constexpr const char* name[] = {"", "UP", "DOWN", "LEFT", "RIGHT"};
-        constexpr int km[] = {-1, 22, 23, 24, 25};
-        add(name[glyph], x, row, w, km[glyph]).glyph = glyph;
-    }
-
-    // A run of single-character keys (letters), none remappable.
-    constexpr void run(const char* chars, int x, int row, int pitch, int w)
-    {
-        for (; *chars; chars++, x += pitch) {
-            const char label[2] = {*chars, '\0'};
-            add(label, x, row, w);
-        }
-    }
-
-    // Number row: the digit is fixed, the shifted symbol is remappable; ":" / "*" and
-    // "-" / "=" are remappable both ways.
-    constexpr void numberRow(int x, int pitch, int w)
-    {
-        constexpr char mainCh[] = "1234567890:-";
-        constexpr char shiftCh[] = "!\"#$%&'()\0*=";
-        constexpr int kmMain[12] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 9, 11};
-        constexpr int kmShift[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, -1, 10, 12};
-        for (int i = 0; i < 12; i++, x += pitch) {
-            const char label[2] = {mainCh[i], '\0'};
-            add(label, x, 0, w, kmMain[i], kmShift[i], shiftCh[i]);
-        }
-    }
-};
-
-// kb_build, CoCo 3: 57 keys, measured from a photo of the real keyboard. Staggered rows;
-// ALT/CTRL left of Q/A; BREAK top right; the arrows in a diamond down the right edge
-// (UP, LEFT+RIGHT, DOWN) with F1/F2 below them beside the space bar. 30 units per key
-// step. Remap-table indices: symbols 0-21, UP 22, DOWN 23, LEFT 24, RIGHT 25, ALT 26,
-// CTRL 27, CLEAR 28, F1 29, F2 30.
-constexpr KbLayout kbBuild()
-{
-    KbLayout l;
-    l.numberRow(8, 30, 28);
-    l.add("BRK", 400, 0, 36).red = true;
-    l.add("ALT", 0, 1, 28, 26);
-    l.run("QWERTYUIOP", 30, 1, 30, 28);
-    l.add("@", 330, 1, 28, 13);
-    l.add("CLR", 362, 1, 28, 28);
-    l.arrow(KB_GLYPH_UP, 393, 1, 28);
-    l.add("CTRL", 8, 2, 28, 27);
-    l.run("ASDFGHJKL", 38, 2, 30, 28);
-    l.add(";", 308, 2, 28, 15, 14, '+');
-    l.add("ENTER", 338, 2, 36);
-    l.arrow(KB_GLYPH_LEFT, 378, 2, 28);
-    l.arrow(KB_GLYPH_RIGHT, 408, 2, 28);
-    l.add("SHIFT", 16, 3, 34);
-    l.run("ZXCVBNM", 52, 3, 30, 28);
-    l.add(",", 262, 3, 28, 18, 16, '<');
-    l.add(".", 292, 3, 28, 19, 17, '>');
-    l.add("/", 322, 3, 28, 21, 20, '?');
-    l.add("SHIFT", 354, 3, 34);
-    l.arrow(KB_GLYPH_DOWN, 393, 3, 28);
-    l.add("SPACE", 80, 4, 238);
-    l.add("F1", 374, 4, 28, 29);
-    l.add("F2", 408, 4, 28, 30);
-    return l;
-}
-constexpr KbLayout kKb = kbBuild();
-static_assert(kKb.count == 57, "the CoCo 3 keyboard has 57 keys");
-
-constexpr int kbOriginX() { return SVW_BOX_X + (SVW_BOX_W - kKb.width) / 2; }
-
-// Triangle arrow glyph centred on (cx, cy), built from stacked rectangles.
-template<class C>
-void kb_draw_arrow(C& tft, uint8_t glyph, int cx, int cy, uint16_t color)
-{
-    if (glyph == KB_GLYPH_UP || glyph == KB_GLYPH_DOWN) {
-        for (int r = 0; r < 6; r++) {       // 6 rows, 2..22 pixels wide
-            int half = (glyph == KB_GLYPH_UP) ? 1 + r * 2 : 11 - r * 2;
-            tft.fillRect(cx - half, cy - 3 + r, half * 2, 1, color);
-        }
-    } else {
-        for (int r = -4; r <= 4; r++) {     // 9 rows, tip pointing sideways
-            int len = (4 - abs(r)) * 4 + 2;
-            int x = (glyph == KB_GLYPH_LEFT) ? cx + 8 - len : cx - 8;
-            tft.fillRect(x, cy + r, len, 1, color);
-        }
-    }
-}
-
-// Key caps: white = remappable, cream = fixed, orange = has a custom binding, red = BREAK,
-// accent with white legends = selected. A legend is black when that character can be
-// remapped and grey when it cannot. custom: a character of this key is bound.
-template<class C>
-void kb_draw_key(C& tft, int idx, bool selected, bool custom)
-{
-    const KbKey* k = &kKb.keys[idx];
-    bool remappable = (k->km[0] >= 0);
-    uint16_t bg = selected ? SVW_DKBLUE
-                : k->red ? KB_BREAK
-                : custom ? SVW_ORANGE
-                : remappable ? KB_CAP : KB_CAP_FIX;
-    bool light = selected || k->red;        // white legends on a dark cap
-    uint16_t fg_main = light ? SVW_WHITE : (k->mainMap ? SVW_BLACK : SVW_DKGRAY);
-    uint16_t fg_shift = light ? SVW_WHITE : (k->shiftMap ? SVW_BLACK : SVW_DKGRAY);
-    int x = kbOriginX() + k->x;
-    int y = KB_Y + k->row * KB_PITCH_Y;
-    int cx = x + k->w / 2;
-
-    tft.fillRect(x, y, k->w, KB_KEY_H, bg);
-    // shadow edge along the bottom and right, as on the reference keyboard
-    tft.drawFastHLine(x, y + KB_KEY_H - 1, k->w, SVW_DKGRAY);
-    tft.drawFastVLine(x + k->w - 1, y, KB_KEY_H, SVW_DKGRAY);
-
-    if (k->glyph != KB_GLYPH_NONE) {
-        kb_draw_arrow(tft, k->glyph, cx, y + 8, fg_main);
-        return;
-    }
-    tft.setTextFont(0);
-    tft.setTextDatum(TC_DATUM);
-    if (k->shift) {
-        // shifted character on top, main character below
-        char sh[2] = {k->shift, '\0'};
-        tft.setTextColor(fg_shift, bg);
-        tft.drawString(sh, cx, y);
-        tft.setTextColor(fg_main, bg);
-        tft.drawString(k->label, cx, y + 8);
-    } else {
-        tft.setTextColor(fg_main, bg);
-        tft.drawString(k->label, cx, y + 4);
-    }
-    tft.setTextDatum(TL_DATUM);
-}
-
-// Silver case behind the keys, with the RGB dots and machine name of the reference
-// keyboard's badge. The CoCo 3 has F1/F2 right of the space bar, so its badge is on the left.
-template<class C>
-void kb_draw_case(C& tft)
-{
-    int x = kbOriginX();
-    tft.fillRect(x - 8, KB_Y - 4, kKb.width + 16, KB_ROWS * KB_PITCH_Y + 6, KB_CASE);
-    tft.drawRect(x - 8, KB_Y - 4, kKb.width + 16, KB_ROWS * KB_PITCH_Y + 6, SVW_DKGRAY);
-
-    int by = KB_Y + 4 * KB_PITCH_Y + 5;
-    int bx = x + 6;
-    tft.fillRect(bx, by + 1, 8, 5, 0xF800);
-    tft.fillRect(bx + 10, by + 1, 8, 5, 0x07E0);
-    tft.fillRect(bx + 20, by + 1, 8, 5, 0x001F);
-    tft.setTextFont(0);
-    tft.setTextDatum(TL_DATUM);
-    tft.setTextColor(SVW_BLACK, KB_CASE);
-    tft.drawString("CoCo 3", bx + 34, by);
-}
-
-// Two lines under the keyboard: what the selected key can be remapped to (line[1] may be
-// empty). dim: the key cannot be remapped.
-template<class C>
-void kb_draw_info(C& tft, const char* const line[2], bool dim)
-{
-    tft.setTextFont(1);
-    tft.setTextDatum(TL_DATUM);
-    tft.setTextColor(dim ? SVW_DIM : SVW_BLACK, SVW_GREEN);
-    for (int i = 0; i < 2; i++) {
-        char padded[52];
-        snprintf(padded, sizeof(padded), "%-50s", line[i]);
-        tft.drawString(padded, kbOriginX(), KB_INFO_Y + i * 11);
-    }
-}
-
-// The Key Mapper's frame, and the Test screen's.
-constexpr const char* kKeymapHint = "Arrows Select key   ENTER Remap   T Test   C Clear all   ESC Back";
-
-// The test screen's two result lines: the previous one dimmed, the newest in black; each
-// is cleared first since the centred text changes width.
-template<class C>
-void km_draw_test(C& tft, bool frame, const char* const line[2])
-{
-    if (frame) sv_render_wide_frame(tft, "Key Mapper Test", "Press keys   ESC Back");
-    int cx = SVW_BOX_X + SVW_BOX_W / 2;
-    tft.setTextFont(2);
-    tft.setTextDatum(TC_DATUM);
-    tft.setTextColor(SVW_DKBLUE, SVW_GREEN);
-    tft.drawString("Press any key to test", cx, SVW_BOX_Y + 56);
-    for (int i = 0; i < 2; i++) {
-        int y = SVW_BOX_Y + 88 + i * 20;
-        tft.fillRect(SVW_BOX_X + 8, y, SVW_BOX_W - 16, 14, SVW_GREEN);
-        tft.setTextColor(i == 0 ? SVW_DIM : SVW_BLACK, SVW_GREEN);
-        if (line[i][0]) tft.drawString(line[i], cx, y);
-    }
-    tft.setTextDatum(TL_DATUM);
-}
-
 // ============================================================================================
 // The Midnight redesign (docs/gui-redesign/STYLE_GUIDE.md, REDESIGN_PLAN.md Phase 1).
 // Colours, the theme and the ui_* helpers: the main menu and the dialogs (Phase 2), the list
-// screens (Phase 3), Disks and the file browser (Phase 4); the other screens follow in Phase 5.
+// screens (Phase 3), Disks and the file browser (Phase 4), About, the Key Mapper and Debug
+// (Phase 5).
 // Coordinates are physical buffer pixels in the 640x240 frame of STYLE_GUIDE section 2. Every helper returns (or, for ui_dialog, has a companion that
 // returns) its footprint: the rectangle it may paint, so a caller can repaint just it.
 // ============================================================================================
@@ -1635,8 +1242,7 @@ constexpr int WIFI_PANEL_Y = UI_BODY_Y;
 constexpr int WIFI_PANEL_H = 48;
 constexpr int WIFI_PANEL_PITCH = 9;
 constexpr int WIFI_LIST_Y = WIFI_PANEL_Y + WIFI_PANEL_H + 6;   // 84: the card's shadow, then 4 px
-constexpr int UI_NET_ROWS = 7;
-static_assert(UI_NET_ROWS == SVW_LIST_ROWS, "the network list keeps the page it had");
+constexpr int UI_NET_ROWS = 7;                          // the page the old screen had
 
 constexpr int ui_row_y(int i, int y0 = UI_ROW_Y0) { return y0 + i * UI_ROW_PITCH; }
 // What a row may paint: the row and its focus ring, 1 px around it. Rows at the pitch share
@@ -1753,9 +1359,10 @@ UiRect ui_row_value(C& c, int rx, int y, const char* s, uint16_t fg, int cols = 
     return {rx - n * 8, y + 4, n * 8, 8};
 }
 
-// The status line over the footer: its band cleared to win, the text in 8x8 warn, centred.
+// The status line over the footer: its band cleared to win, the text in 8x8 warn (or fg),
+// centred.
 template<class C>
-UiRect ui_status_line(C& c, const char* text)
+UiRect ui_status_line(C& c, const char* text, int fg = -1)
 {
     const MenuTheme& t = theme();
     const UiRect r = ui_status_line_rect();
@@ -1766,7 +1373,7 @@ UiRect ui_status_line(C& c, const char* text)
         const UiSpan s = {r.x, r.x + r.w - 1, t.win};
         ui_spans(c, y, &s, 1, &cell, 1);
     }
-    if (n > 0) ui_text_on(c, 1, text, cell.x, UI_STATUS_Y, t.warn, t.win, n);
+    if (n > 0) ui_text_on(c, 1, text, cell.x, UI_STATUS_Y, fg < 0 ? t.warn : uint16_t(fg), t.win, n);
     return r;
 }
 
@@ -2023,6 +1630,376 @@ UiRect ui_fl_row(C& c, int k, const MenuIcon* icon, const char* name, uint16_t f
     for (int b = 0; b < nb; b++, i++) ui_badge(c, h[i].x, h[i].y, badges[b].kind, badges[b].text, face);
     if (rn > 0) ui_text_on(c, 1, right, h[i].x, y + 2, selected ? t.label_sel : t.dim, face);
     return fp;
+}
+
+// --- the restyle-only screens (STYLE_GUIDE 7.5; REDESIGN_PLAN Phase 5) ----------------------
+// About, the Key Mapper (its keyboard, the capture and the test view) and Debug's pages: the
+// Midnight window, header and key bar around what they showed before, in the theme's colours.
+// Each paints its parts whole, each pixel once, as the other screens do.
+
+// The window's body above the status line (y 30 to 200): a screen that lays out its own content
+// leaves this hole in the window and paints it whole.
+constexpr UiRect ui_body_rect() { return {UI_WX + 4, UI_BODY_Y, UI_WW - 8, UI_STATUS_Y - 1 - UI_BODY_Y}; }
+static_assert(ui_body_rect().y + ui_body_rect().h == ui_status_line_rect().y, "the body ends on the status line");
+
+// A rect in one colour but for the holes (the caller paints them whole), each pixel once.
+template<class C>
+UiRect ui_fill(C& c, UiRect r, uint16_t col, const UiRect* holes = nullptr, int nholes = 0)
+{
+    for (int y = r.y; y < r.y + r.h; y++) {
+        const UiSpan s = {r.x, r.x + r.w - 1, col};
+        ui_spans(c, y, &s, 1, holes, nholes);
+    }
+    return r;
+}
+
+// Text centred in a band as high as the font (cut to the band): the band in bg, the text fg on
+// it, each pixel once. Returns the band.
+template<class C>
+UiRect ui_text_band(C& c, uint8_t font, const char* s, UiRect band, uint16_t fg, uint16_t bg)
+{
+    const int fw = font == 0 ? 6 : 8;
+    int n = ui_strlen(s);
+    if (n > band.w / fw) n = band.w / fw;
+    const UiRect cell = ui_text_rect(font, s, band.x + (band.w - n * fw) / 2, band.y, n);
+    ui_fill(c, band, bg, &cell, 1);
+    if (n > 0) ui_text_on(c, font, s, cell.x, cell.y, fg, bg, n);
+    return band;
+}
+
+// The CoCoByte logo at (x0, y0), scale times its size: the set bits fg, the rest bg, the
+// whole box written once in runs. Returns the box.
+inline bool ui_logo_bit(int row, int col) { return bitmap_cocobyte[row * LOGO_ROW_BYTES + (col >> 3)] & (1 << (col & 7)); }
+template<class C>
+UiRect ui_logo(C& c, int x0, int y0, int scale, uint16_t fg, uint16_t bg)
+{
+    for (int row = 0; row < LOGO_H; row++)
+        for (int col = 0; col < LOGO_W;) {
+            const bool on = ui_logo_bit(row, col);
+            int end = col + 1;
+            while (end < LOGO_W && ui_logo_bit(row, end) == on) end++;
+            c.fillRect(x0 + col * scale, y0 + row * scale, (end - col) * scale, scale, on ? fg : bg);
+            col = end;
+        }
+    return {x0, y0, LOGO_W * scale, LOGO_H * scale};
+}
+
+// About (supervisor.cpp's about_render, on the Midnight window): the About icon top-left of the
+// body, the logo (2x, accent) centred under the header, the subtitle, a card separator, the
+// credits, a separator, the version as a chip (chip_fg on chip_bg) and the Heap/PSRAM line.
+// Text in text, the secondary lines dim. ver: "v<version>  Build <date>". Paints ui_body_rect()
+// whole, each pixel once.
+constexpr int UI_ABOUT_CX = UI_WX + UI_WW / 2;            // 320
+constexpr int UI_ABOUT_LOGO_Y = 37, UI_ABOUT_SEP_HALF = 152, UI_ABOUT_VER_Y = 156, UI_ABOUT_VER_H = 13;
+inline UiRect ui_about_icon_rect() { return {UI_BODY_X + 6, UI_BODY_Y + 6, 2 * ICON_ABOUT.w, ICON_ABOUT.h}; }
+inline UiRect ui_about_version_rect(const char* ver)
+{
+    const int w = ui_strlen(ver) * 8 + 16;
+    return {UI_ABOUT_CX - w / 2, UI_ABOUT_VER_Y, w, UI_ABOUT_VER_H};
+}
+template<class C>
+UiRect ui_about(C& c, const char* ver, const char* stats)
+{
+    const MenuTheme& t = theme();
+    struct Line {
+        const char* s;
+        int y;
+        uint16_t fg;
+    };
+    const Line lines[7] = {{"Tandy Color Computer 3 Emulator", 71, t.text}, {"ESP32 TTGO VGA", 81, t.dim},
+                           {"(C) 2026 Reinaldo Torres", 107, t.text},     {"Based on MAME", 119, t.dim},
+                           {"Co-developed with Claude Code", 131, t.dim}, {stats, 177, t.dim},
+                           {nullptr, 0, 0}};
+    const UiRect logo = {UI_ABOUT_CX - LOGO_W, UI_ABOUT_LOGO_Y, 2 * LOGO_W, 2 * LOGO_H};
+    const UiRect badge = ui_about_version_rect(ver);
+    UiRect holes[12];
+    int n = 0;
+    holes[n++] = ui_about_icon_rect();
+    holes[n++] = logo;
+    for (const Line* l = lines; l->s; l++) holes[n++] = ui_text_rect(1, l->s, UI_ABOUT_CX - ui_strlen(l->s) * 4, l->y);
+    holes[n++] = {UI_ABOUT_CX - UI_ABOUT_SEP_HALF, 97, 2 * UI_ABOUT_SEP_HALF, 1};
+    holes[n++] = {UI_ABOUT_CX - UI_ABOUT_SEP_HALF, 147, 2 * UI_ABOUT_SEP_HALF, 1};
+    holes[n++] = badge;
+    ui_fill(c, ui_body_rect(), t.win, holes, n);
+    c.drawIconOn(&ICON_ABOUT, holes[0].x, holes[0].y, t.icon_shadow, t.win);
+    ui_logo(c, logo.x, logo.y, 2, t.accent, t.win);
+    for (const Line* l = lines; l->s; l++) ui_text_on(c, 1, l->s, UI_ABOUT_CX - ui_strlen(l->s) * 4, l->y, l->fg, t.win);
+    c.fillRect(holes[n - 3].x, holes[n - 3].y, holes[n - 3].w, 1, t.card);
+    c.fillRect(holes[n - 2].x, holes[n - 2].y, holes[n - 2].w, 1, t.card);
+    const UiRect cell = ui_text_rect(1, ver, badge.x + 8, badge.y + 3);
+    ui_round_on(c, badge.x, badge.y, badge.w, badge.h, 1, t.chip_bg, t.win, &cell, 1);
+    ui_text_on(c, 1, ver, cell.x, cell.y, t.chip_fg, t.chip_bg);
+    return ui_body_rect();
+}
+
+// sv_keymap.cpp: the Key Mapper ------------------------------------------------
+//
+// The CoCo 3 keyboard picture only (the machine here is a CoCo 3). kb_build's layout is
+// computed at compile time; kb_px with s_kb_scale 22 is applied to the source's units.
+constexpr int KB_KEY_H = 17;
+constexpr int KB_PITCH_Y = 19;
+constexpr int KB_ROWS = 5;
+constexpr int KB_Y = UI_BODY_Y + 12;                // 42: the case's top 8 px under the body's
+constexpr int KB_INFO_Y = KB_Y + KB_ROWS * KB_PITCH_Y + 8;
+constexpr int KB_INFO_COLS = 50;
+constexpr int KB_MAX_KEYS = 60;
+constexpr int KB_SCALE = 22;        // s_kb_scale: the CoCo 3 layout at 1.1x
+
+enum : uint8_t { KB_GLYPH_NONE, KB_GLYPH_UP, KB_GLYPH_DOWN, KB_GLYPH_LEFT, KB_GLYPH_RIGHT };
+
+// One key cap: legends, position inside the keyboard, and up to two entries of the remap
+// table (remapLabel's indices, -1 = none), compacted into km[].
+struct KbKey {
+    char label[6];          // main legend
+    char shift;             // shifted character drawn above it, 0 = none
+    uint8_t glyph;          // arrow drawn instead of the label
+    bool red;               // BREAK
+    bool mainMap;           // the main legend is remappable
+    bool shiftMap;          // the shifted character is remappable
+    int16_t x;
+    int16_t w;
+    uint8_t row;
+    int8_t km[2];
+};
+
+constexpr int kbPx(int v) { return v * KB_SCALE / 20; }
+
+struct KbLayout {
+    KbKey keys[KB_MAX_KEYS] = {};
+    int count = 0;
+    int width = 0;
+
+    constexpr KbKey& add(const char* label, int x, int row, int w, int kmMain = -1, int kmShift = -1, char shift = 0)
+    {
+        KbKey& k = keys[count++];
+        for (int i = 0; i < 5 && label[i]; i++) k.label[i] = label[i];
+        k.shift = shift;
+        k.glyph = KB_GLYPH_NONE;
+        k.red = false;
+        k.mainMap = kmMain >= 0;
+        k.shiftMap = kmShift >= 0;
+        k.x = int16_t(kbPx(x));
+        k.row = uint8_t(row);
+        k.w = int16_t(kbPx(x + w) - kbPx(x));
+        k.km[0] = int8_t(kmMain >= 0 ? kmMain : kmShift);
+        k.km[1] = int8_t(kmMain >= 0 ? kmShift : -1);
+        if (k.x + k.w > width) width = k.x + k.w;
+        return k;
+    }
+
+    constexpr void arrow(uint8_t glyph, int x, int row, int w)
+    {
+        constexpr const char* name[] = {"", "UP", "DOWN", "LEFT", "RIGHT"};
+        constexpr int km[] = {-1, 22, 23, 24, 25};
+        add(name[glyph], x, row, w, km[glyph]).glyph = glyph;
+    }
+
+    // A run of single-character keys (letters), none remappable.
+    constexpr void run(const char* chars, int x, int row, int pitch, int w)
+    {
+        for (; *chars; chars++, x += pitch) {
+            const char label[2] = {*chars, '\0'};
+            add(label, x, row, w);
+        }
+    }
+
+    // Number row: the digit is fixed, the shifted symbol is remappable; ":" / "*" and
+    // "-" / "=" are remappable both ways.
+    constexpr void numberRow(int x, int pitch, int w)
+    {
+        constexpr char mainCh[] = "1234567890:-";
+        constexpr char shiftCh[] = "!\"#$%&'()\0*=";
+        constexpr int kmMain[12] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 9, 11};
+        constexpr int kmShift[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, -1, 10, 12};
+        for (int i = 0; i < 12; i++, x += pitch) {
+            const char label[2] = {mainCh[i], '\0'};
+            add(label, x, 0, w, kmMain[i], kmShift[i], shiftCh[i]);
+        }
+    }
+};
+
+// kb_build, CoCo 3: 57 keys, measured from a photo of the real keyboard. Staggered rows;
+// ALT/CTRL left of Q/A; BREAK top right; the arrows in a diamond down the right edge
+// (UP, LEFT+RIGHT, DOWN) with F1/F2 below them beside the space bar. 30 units per key
+// step. Remap-table indices: symbols 0-21, UP 22, DOWN 23, LEFT 24, RIGHT 25, ALT 26,
+// CTRL 27, CLEAR 28, F1 29, F2 30.
+constexpr KbLayout kbBuild()
+{
+    KbLayout l;
+    l.numberRow(8, 30, 28);
+    l.add("BRK", 400, 0, 36).red = true;
+    l.add("ALT", 0, 1, 28, 26);
+    l.run("QWERTYUIOP", 30, 1, 30, 28);
+    l.add("@", 330, 1, 28, 13);
+    l.add("CLR", 362, 1, 28, 28);
+    l.arrow(KB_GLYPH_UP, 393, 1, 28);
+    l.add("CTRL", 8, 2, 28, 27);
+    l.run("ASDFGHJKL", 38, 2, 30, 28);
+    l.add(";", 308, 2, 28, 15, 14, '+');
+    l.add("ENTER", 338, 2, 36);
+    l.arrow(KB_GLYPH_LEFT, 378, 2, 28);
+    l.arrow(KB_GLYPH_RIGHT, 408, 2, 28);
+    l.add("SHIFT", 16, 3, 34);
+    l.run("ZXCVBNM", 52, 3, 30, 28);
+    l.add(",", 262, 3, 28, 18, 16, '<');
+    l.add(".", 292, 3, 28, 19, 17, '>');
+    l.add("/", 322, 3, 28, 21, 20, '?');
+    l.add("SHIFT", 354, 3, 34);
+    l.arrow(KB_GLYPH_DOWN, 393, 3, 28);
+    l.add("SPACE", 80, 4, 238);
+    l.add("F1", 374, 4, 28, 29);
+    l.add("F2", 408, 4, 28, 30);
+    return l;
+}
+constexpr KbLayout kKb = kbBuild();
+static_assert(kKb.count == 57, "the CoCo 3 keyboard has 57 keys");
+
+constexpr int kbOriginX() { return UI_WX + (UI_WW - kKb.width) / 2; }
+// Key i's cap, and the case round the keys (with its badge).
+constexpr UiRect kb_key_rect(int i) { return {kbOriginX() + kKb.keys[i].x, KB_Y + kKb.keys[i].row * KB_PITCH_Y, kKb.keys[i].w, KB_KEY_H}; }
+constexpr UiRect kb_case_rect() { return {kbOriginX() - 8, KB_Y - 4, kKb.width + 16, KB_ROWS * KB_PITCH_Y + 6}; }
+// Info line i (0, 1) under the keyboard.
+constexpr UiRect kb_info_rect(int i) { return {kbOriginX(), KB_INFO_Y + i * 11, KB_INFO_COLS * 8, 8}; }
+static_assert(kb_case_rect().x > UI_BODY_X && kb_case_rect().x + kb_case_rect().w < UI_BODY_X + UI_BODY_W, "the case fits the body");
+static_assert(kb_info_rect(1).y + 8 < ui_status_line_rect().y, "the info lines are over the status line");
+
+// The keyboard in the theme's colours (STYLE_GUIDE 7.5, the art kept): the case a panel r2 card
+// with a card outline; a key's cap card, warn for a key with a custom binding (K legends), MRED
+// for BREAK, sel with a sel_ring ring and label_sel legends for the selected key. A legend is
+// text (K on warn) when that character can be remapped, dim (D on warn) when it cannot, as the
+// source's black and grey. Each cap has a K edge along its bottom and right, as the reference
+// keyboard's shadow.
+constexpr uint16_t KB_BREAK = MC_MRED;
+constexpr uint16_t KB_EDGE = MC_K;
+
+// Row yy of a triangle arrow glyph centred on (cx, cy), built from stacked lines: a span, or none.
+inline UiSpan kb_arrow_span(uint8_t glyph, int cx, int cy, int yy, uint16_t col)
+{
+    if (glyph == KB_GLYPH_UP || glyph == KB_GLYPH_DOWN) {
+        const int r = yy - (cy - 3);        // 6 rows, 2..22 pixels wide
+        if (r < 0 || r >= 6) return {1, 0, col};
+        const int half = glyph == KB_GLYPH_UP ? 1 + r * 2 : 11 - r * 2;
+        return {cx - half, cx + half - 1, col};
+    }
+    if (glyph != KB_GLYPH_LEFT && glyph != KB_GLYPH_RIGHT) return {1, 0, col};
+    const int r = yy - cy;                  // 9 rows, tip pointing sideways
+    if (r < -4 || r > 4) return {1, 0, col};
+    const int len = (4 - abs(r)) * 4 + 2;
+    const int x = glyph == KB_GLYPH_LEFT ? cx + 8 - len : cx - 8;
+    return {x, x + len - 1, col};
+}
+
+// Key cap idx whole: the face, its edge or the selection ring, the arrow or the legends
+// (6x8, centred; a shifted character above the main one). custom: a character of this key is
+// bound. Each pixel written once. Returns kb_key_rect(idx).
+template<class C>
+UiRect kb_draw_key(C& c, int idx, bool selected, bool custom)
+{
+    const MenuTheme& t = theme();
+    const KbKey& k = kKb.keys[idx];
+    const UiRect r = kb_key_rect(idx);
+    const bool warm = custom && !selected && !k.red;
+    const uint16_t face = selected ? t.sel : k.red ? KB_BREAK : custom ? t.warn : t.card;
+    const auto fg = [&](bool map) -> uint16_t {
+        if (selected || k.red) return t.label_sel;
+        if (warm) return map ? MC_K : MC_D;
+        return map ? t.text : t.dim;
+    };
+    const int cx = r.x + r.w / 2, bottom = r.y + r.h - 1, right = r.x + r.w - 1;
+    const char sh[2] = {k.shift, 0};
+    UiRect cells[2];
+    int nc = 0;
+    if (k.glyph == KB_GLYPH_NONE) {
+        if (k.shift) cells[nc++] = ui_text_rect(0, sh, cx - 3, r.y);
+        cells[nc++] = ui_text_rect(0, k.label, cx - ui_strlen(k.label) * 3, r.y + (k.shift ? 8 : 4));
+    }
+    for (int yy = r.y; yy <= bottom; yy++) {
+        UiSpan s[5];
+        int n = 0;
+        s[n++] = {r.x, right, face};
+        if (selected) {
+            if (yy == r.y || yy == bottom) {
+                s[n++] = {r.x, right, t.sel_ring};
+            } else {
+                s[n++] = {r.x, r.x, t.sel_ring};
+                s[n++] = {right, right, t.sel_ring};
+            }
+        } else {
+            s[n++] = yy == bottom ? UiSpan{r.x, right, KB_EDGE} : UiSpan{right, right, KB_EDGE};
+        }
+        s[n++] = kb_arrow_span(k.glyph, cx, r.y + 8, yy, fg(k.mainMap));
+        ui_spans(c, yy, s, n, cells, nc);
+    }
+    if (k.glyph == KB_GLYPH_NONE) {
+        if (k.shift) ui_text_on(c, 0, sh, cells[0].x, cells[0].y, fg(k.shiftMap), face);
+        ui_text_on(c, 0, k.label, cells[nc - 1].x, cells[nc - 1].y, fg(k.mainMap), face);
+    }
+    return r;
+}
+
+// The case behind the keys, with the RGB dots (MRED, GREEN, SKY) and the machine's name (dim)
+// of the reference keyboard's badge, which the CoCo 3 has on the left (F1/F2 are right of the
+// space bar): kb_case_rect() whole but for the keys, each pixel once (the corners win).
+template<class C>
+UiRect kb_draw_case(C& c)
+{
+    const MenuTheme& t = theme();
+    const UiRect r = kb_case_rect();
+    const int by = KB_Y + 4 * KB_PITCH_Y + 5, bx = kbOriginX() + 6;
+    const UiRect label = ui_text_rect(0, "CoCo 3", bx + 34, by);
+    constexpr int kRowKeys = 16;
+    for (int yy = r.y; yy < r.y + r.h; yy++) {
+        // This row's keys and the label are holes: the keys paint themselves whole.
+        UiRect holes[kRowKeys + 1];
+        int nh = 0;
+        holes[nh++] = label;
+        const int dy = yy - KB_Y;
+        if (dy >= 0 && dy < KB_ROWS * KB_PITCH_Y && dy % KB_PITCH_Y < KB_KEY_H)
+            for (int i = 0; i < kKb.count && nh <= kRowKeys; i++)
+                if (kKb.keys[i].row == dy / KB_PITCH_Y) holes[nh++] = {kbOriginX() + kKb.keys[i].x, yy, kKb.keys[i].w, 1};
+        UiSpan s[7];
+        int n = 0;
+        s[n++] = {r.x, r.x + r.w - 1, t.win};
+        s[n++] = ui_round_span(r.x, r.y, r.w, r.h, 2, yy, t.panel);
+        n += ui_outline_spans(s + n, r.x, r.y, r.w, r.h, 2, yy, t.card);
+        if (yy > by && yy <= by + 5) {
+            s[n++] = {bx, bx + 7, MC_MRED};
+            s[n++] = {bx + 10, bx + 17, MC_GREEN};
+            s[n++] = {bx + 20, bx + 27, MC_SKY};
+        }
+        ui_spans(c, yy, s, n, holes, nh);
+    }
+    ui_text_on(c, 0, "CoCo 3", label.x, label.y, t.dim, t.panel);
+    return r;
+}
+
+// The two lines under the keyboard: what the selected key can be remapped to (line[1] may be
+// empty), in text, or dim when the key cannot be remapped; each padded to KB_INFO_COLS so it
+// covers the longer line it replaces (its cells written once).
+template<class C>
+void kb_draw_info(C& c, const char* const line[2], bool dim)
+{
+    const MenuTheme& t = theme();
+    for (int i = 0; i < 2; i++) {
+        char padded[KB_INFO_COLS + 2];
+        snprintf(padded, sizeof(padded), "%-*s", KB_INFO_COLS, line[i]);
+        const UiRect r = kb_info_rect(i);
+        ui_text_on(c, 1, padded, r.x, r.y, dim ? t.dim : t.text, t.win, KB_INFO_COLS);
+    }
+}
+
+// The test view: "Press any key to test" (8x14, faint) and the last two keys' lines under it
+// (8x14, the older dim, the newest text), each centred in its band.
+constexpr int KM_TEST_Y = 80, KM_TEST_LINE_Y = 112, KM_TEST_LINE_PITCH = 20, KM_TEST_LINE_COLS = 36;
+constexpr UiRect km_test_title_rect() { return {UI_BODY_X, KM_TEST_Y, UI_BODY_W, 14}; }
+constexpr UiRect km_test_line_rect(int i)
+{
+    return {UI_ABOUT_CX - KM_TEST_LINE_COLS * 4, KM_TEST_LINE_Y + i * KM_TEST_LINE_PITCH, KM_TEST_LINE_COLS * 8, 14};
+}
+template<class C>
+void km_draw_test_line(C& c, int i, const char* line)
+{
+    ui_text_band(c, 2, line, km_test_line_rect(i), i == 0 ? theme().dim : theme().text, theme().win);
 }
 
 } // namespace menudraw

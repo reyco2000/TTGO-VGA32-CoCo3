@@ -5,7 +5,9 @@
 // between them as there: Status (the CPU and the GIME), Memory (128 bytes as the CPU sees
 // them) and Dump RAM to SD (two hex-text files). The source's RS-232 page is not here: this
 // machine has no ACIA. As the source, each page's frame is painted once and only its text
-// is written again after that (sv_debug_invalidate), so typing an address does not flicker.
+// is written again after that (sv_debug_invalidate), so typing an address does not flicker;
+// now only the lines that changed, on the Midnight window (STYLE_GUIDE 7.5): the page's name
+// in the header, its keys in the key bar, labels dim, values text, changed values accent.
 //
 // What it knows nothing of: the machine and the card. menu.cpp reads the machine on core 1
 // (the same request slot as /api/registers and /api/mem) into DebugState and DebugWindow,
@@ -301,6 +303,39 @@ constexpr int kDbgNoteCols = 40;      // the status line
 
 // --- the screen ---------------------------------------------------------------------
 
+// How a Status or Memory line is coloured (STYLE_GUIDE 7.5: labels dim, values text, changes
+// accent): each character's class. A line is segments split by two or more spaces; in each, the
+// label runs through its first '=' or ':' ("PC=", "FF90:", "Task 0 FFA8:"), or, with neither,
+// is its first word when that starts with a letter and is not hex ("MMU", "Task"); the rest is
+// the value. A "--" byte (not read) is Missing. Spaces are Value: they have no colour.
+enum : uint8_t { kDbgLabel, kDbgValue, kDbgMissing };
+inline bool dbgHexChar(char ch) { return (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'F'); }
+inline void dbgClassify(const char* s, uint8_t* cls, int n)
+{
+    int i = 0;
+    while (i < n) {
+        while (i < n && s[i] == ' ') cls[i++] = kDbgValue;
+        if (i >= n) break;
+        int e = i;
+        while (e < n && !(s[e] == ' ' && (e + 1 >= n || s[e + 1] == ' '))) e++;
+        int l = i;
+        while (l < e && s[l] != '=' && s[l] != ':') l++;
+        if (l < e) {
+            l++;
+        } else {
+            const bool letter = (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z');
+            bool hex = true;
+            for (l = i; l < e && s[l] != ' '; l++) hex = hex && dbgHexChar(s[l]);
+            if (!letter || hex) l = i;
+        }
+        for (int k = i; k < e; k++) cls[k] = k < l ? kDbgLabel : kDbgValue;
+        for (int k = l; k + 1 < e; k++)
+            if (s[k] == '-' && s[k + 1] == '-' && (k == l || s[k - 1] == ' ') && (k + 2 >= e || s[k + 2] == ' '))
+                cls[k] = cls[k + 1] = kDbgMissing;
+        i = e;
+    }
+}
+
 // The Debug screen's keys and painting. MenuModel owns one and gives it the keys while it
 // is on show; back() says Esc asked for the main menu.
 class DebugScreen {
@@ -312,6 +347,7 @@ public:
     {
         invalidate();
         note_[0] = 0;
+        noteError_ = false;
     }
     void invalidate() { frame_ = -1; }
 
@@ -358,46 +394,32 @@ public:
     DebugPage page() const { return DebugPage(page_); }
     uint16_t addr() const { return addr_; }
     const DumpView& dump() const { return dump_; }
-    void setState(const DebugState& s) { state_ = s; }
-    void setWindow(const DebugWindow& w) { window_ = w; }
-    void setDump(const DumpView& d) { dump_ = d; }
-    // A line under the page (the status line): "Sent to Serial", say. Gone at a page change.
-    void setNote(const char* text) { snprintf(note_, sizeof note_, "%s", text ? text : ""); }
-
-    template<class C>
-    void render(C& c)
+    void setState(const DebugState& s)
     {
-        using namespace menudraw;
-        const int key = frameKey();
-        if (frame_ != key) {
-            sv_render_wide_frame(c, title(), hint());
-            frame_ = key;
-            drawnPct_ = -1;
-            drawnFile_ = -1;
-            drawnNote_[0] = 1;     // not a string the note can be
-        }
-        c.setTextFont(1);
-        c.setTextDatum(TL_DATUM);
-        switch (page()) {
-        case DebugPage::Status: paintStatus(c); break;
-        case DebugPage::Memory: paintMemory(c); break;
-        default:                paintDump(c); break;
-        }
-        if (strcmp(drawnNote_, note_) != 0) {
-            draw_status(c, note_);
-            snprintf(drawnNote_, sizeof drawnNote_, "%s", note_);
-        }
+        state_ = s;
+        stateNew_ = true;
+    }
+    void setWindow(const DebugWindow& w)
+    {
+        window_ = w;
+        windowNew_ = true;
+    }
+    void setDump(const DumpView& d)
+    {
+        dump_ = d;
+        dumpNew_ = true;
+    }
+    // A line under the page (the status line): "Sent to Serial", say, or an error (MC_ERROR).
+    // Gone at a page change.
+    void setNote(const char* text, bool error = false)
+    {
+        snprintf(note_, sizeof note_, "%s", text ? text : "");
+        noteError_ = error;
     }
 
-    // The screen's layout, for the tests: sv_debug.cpp's.
-    static constexpr int kX = menudraw::SVW_BOX_X + 40, kY = menudraw::SVW_BOX_Y + 36, kLh = 10;
-    // The Memory page's 55 columns, centred in the box.
-    static constexpr int kDumpX = menudraw::SVW_BOX_X + (menudraw::SVW_BOX_W - kDbgRowChars * 8) / 2;
-    static constexpr int kBarW = 400, kBarH = 12;
-
-private:
-    // The frame on show: a page, or the dump page in one of its phases (the hint changes).
-    int frameKey() const { return page() == DebugPage::DumpRam ? 16 + int(dump_.phase) : page_; }
+    // The page's frame is not on show: MenuModel paints the window around ui_body_rect() and the
+    // status line, with title() in the header and keys() in the key bar, before render().
+    bool frameStale() const { return frame_ != frameKey(); }
     const char* title() const
     {
         switch (page()) {
@@ -406,146 +428,300 @@ private:
         default:                return "Dump RAM to SD";
         }
     }
-    const char* hint() const
+    // Today's hint keys as keycaps (STYLE_GUIDE 5.5). Returns how many, at most kKeysMax.
+    static constexpr int kKeysMax = 5;
+    int keys(menudraw::UiKey* out) const
     {
-        switch (page()) {
-        case DebugPage::Status: return "Left/Right Page   ENTER To serial   ESC Back   F3 Exit";
-        case DebugPage::Memory: return "Left/Right Page  Up/Dn Scroll  0-F Address  ENTER To serial  ESC Back";
-        default: break;
+        using menudraw::UiKey;
+        static constexpr UiKey kStatus[4] = {{"\x1b\x1a", "Page"}, {"ENTER", "To serial"}, {"ESC", "Back"}, {"F3", "Exit"}};
+        static constexpr UiKey kMemory[5] = {
+            {"\x1b\x1a", "Page"}, {"\x18\x19", "Scroll"}, {"0-F", "Address"}, {"ENTER", "To serial"}, {"ESC", "Back"}};
+        static constexpr UiKey kIdle[4] = {{"\x1b\x1a", "Page"}, {"ENTER", "Save"}, {"ESC", "Back"}, {"F3", "Exit"}};
+        static constexpr UiKey kRunning[1] = {{"ESC", "Cancel"}};
+        static constexpr UiKey kAfter[4] = {{"\x1b\x1a", "Page"}, {"ENTER", "Save another"}, {"ESC", "Back"}, {"F3", "Exit"}};
+        const UiKey* k = kAfter;
+        int n = 4;
+        if (page() == DebugPage::Status) k = kStatus;
+        else if (page() == DebugPage::Memory) k = kMemory, n = 5;
+        else if (dump_.phase == DumpPhase::Idle) k = kIdle;
+        else if (dump_.phase == DumpPhase::Running) k = kRunning, n = 1;
+        for (int i = 0; i < n; i++) out[i] = k[i];
+        return n;
+    }
+
+    // The page: whole after a new frame (ui_body_rect(), each pixel once), then only what a new
+    // snapshot, address or dump step changed; the note on the status line when it changes.
+    template<class C>
+    void render(C& c)
+    {
+        using namespace menudraw;
+        const bool full = frameStale();
+        if (full) {
+            frame_ = frameKey();
+            drawnPct_ = -1;
+            drawnFile_ = -1;
+            drawnNote_[0] = 1;     // not a string the note can be
+            UiRect holes[kLinesMax];
+            const int n = layout(holes);
+            ui_fill(c, ui_body_rect(), theme().win, holes, n);
         }
-        switch (dump_.phase) {
-        case DumpPhase::Idle:    return "Left/Right Page   ENTER Save   ESC Back   F3 Exit";
-        case DumpPhase::Running: return "ESC Cancel";
-        default:                 return "Left/Right Page   ENTER Save another   ESC Back   F3 Exit";
+        switch (page()) {
+        case DebugPage::Status: paintStatus(c, full); break;
+        case DebugPage::Memory: paintMemory(c, full); break;
+        default:                paintDump(c, full); break;
+        }
+        if (strcmp(drawnNote_, note_) != 0) {
+            ui_status_line(c, note_, noteError_ ? int(MC_ERROR) : -1);
+            snprintf(drawnNote_, sizeof drawnNote_, "%s", note_);
         }
     }
 
-    // One text line padded with spaces, so a shorter value erases a longer one (dbg_text).
+    // The screen's layout, for the tests: sv_debug.cpp's, under the Midnight header.
+    static constexpr int kX = 80, kY = menudraw::UI_BODY_Y + 12, kLh = 10;
+    // The Memory page's 55 columns, centred in the window.
+    static constexpr int kDumpX = menudraw::UI_WX + (menudraw::UI_WW - kDbgRowChars * 8) / 2;
+    static constexpr int kBarW = 400, kBarH = 12;
+    static constexpr int kLinesMax = 12;
+    // The dump page's lines start 4 lower; its bar is 46 under them, the percentage after it.
+    static constexpr int kDumpY = kY + 4, kBarY = kDumpY + 46, kPctX = kX + kBarW + 8;
+
+private:
+    // The frame on show: a page, or the dump page in one of its phases (the keys change).
+    int frameKey() const { return page() == DebugPage::DumpRam ? 16 + int(dump_.phase) : page_; }
+
+    // Where the Status page's line i is.
+    static int statusY(int i)
+    {
+        int y = kY + (i >= kDbgStatusHeadGime ? 4 : 0);
+        for (int j = 0; j < i; j++) y += (j == kDbgStatusHeadCpu || j == kDbgStatusHeadGime) ? kLh + 2 : kLh;
+        return y;
+    }
+    // The y of the dump page's text line i, in the phase on show.
+    int dumpLineY(int i) const
+    {
+        static const int kIdle[6] = {0, 16, 26, 42, 52, 68}, kRun[3] = {0, 16, 26}, kEnd[4] = {0, 16, 26, 36};
+        const int* t = dump_.phase == DumpPhase::Idle ? kIdle : dump_.phase == DumpPhase::Running ? kRun : kEnd;
+        return kDumpY + t[i];
+    }
+    int dumpLines() const { return dump_.phase == DumpPhase::Idle ? 6 : dump_.phase == DumpPhase::Running ? 3 : 4; }
+    // The page's text lines (each padded to its columns) and the bar: what render() paints whole
+    // in the body's fill. Returns how many.
+    int layout(menudraw::UiRect* out) const
+    {
+        int n = 0;
+        switch (page()) {
+        case DebugPage::Status:
+            for (int i = 0; i < kDbgStatusLines; i++) out[n++] = {kX, statusY(i), kDbgCols * 8, 8};
+            break;
+        case DebugPage::Memory:
+            out[n++] = {kDumpX, kY, kDbgRowChars * 8, 8};
+            for (int r = 0; r <= kDbgDumpRows; r++) out[n++] = {kDumpX, memRowY(r - 1), kDbgRowChars * 8, 8};
+            break;
+        default:
+            for (int i = 0; i < dumpLines(); i++) out[n++] = {kX, dumpLineY(i), kDbgCols * 8, 8};
+            if (dump_.phase == DumpPhase::Running) {
+                out[n++] = {kX, kBarY, kBarW, kBarH};
+                out[n++] = {kPctX, kBarY + 2, 4 * 8, 8};
+            }
+            break;
+        }
+        return n;
+    }
+    // The Memory page: the address line, the column heading (row -1), the 8 rows.
+    static int memRowY(int r) { return kY + kLh + 4 + (r + 1) * kLh; }
+
+    // One text line in fg on win, padded with spaces to cols, so it covers a longer one (dbg_text).
     template<class C>
-    static void text(C& c, int x, int y, const char* s, int cols = kDbgCols)
+    static void text(C& c, int x, int y, const char* s, uint16_t fg, int cols = kDbgCols)
     {
         char line[kDbgCols + 1];
         if (cols > kDbgCols) cols = kDbgCols;
         snprintf(line, sizeof line, "%-*s", cols, s);
-        c.drawString(line, x, y);
+        menudraw::ui_text_on(c, 1, line, x, y, fg, menudraw::theme().win, cols);
+    }
+    // A Status or Memory line padded to cols, coloured by dbgClassify: labels dim, values text,
+    // Missing faint; with was, a value character that differs from was's is accent. Each run of a
+    // colour is one text with its cells, so the line is written once. Returns whether any was.
+    template<class C>
+    static bool segLine(C& c, int x, int y, const char* s, const char* was, int cols)
+    {
+        using namespace menudraw;
+        const MenuTheme& t = theme();
+        char line[kDbgCols + 1];
+        uint8_t cls[kDbgCols];
+        snprintf(line, sizeof line, "%-*s", cols, s);
+        dbgClassify(line, cls, cols);
+        const int wn = was ? int(strlen(was)) : 0;
+        bool any = false;
+        const auto colour = [&](int i) -> uint16_t {
+            if (cls[i] == kDbgLabel) return t.dim;
+            if (cls[i] == kDbgMissing) return t.faint;
+            if (was && line[i] != ' ' && (i >= wn || was[i] != line[i])) {
+                any = true;
+                return t.accent;
+            }
+            return t.text;
+        };
+        int i = 0;
+        uint16_t run = colour(0);
+        while (i < cols) {
+            int e = i + 1;
+            while (e < cols && (line[e] == ' ' || colour(e) == run)) e++;
+            const char keep = line[e < cols ? e : cols];
+            line[e < cols ? e : cols] = 0;
+            ui_text_on(c, 1, line + i, x + i * 8, y, run, t.win);
+            line[e < cols ? e : cols] = keep;
+            i = e;
+            if (i < cols) run = colour(i);
+        }
+        return any;
     }
 
     template<class C>
-    void paintStatus(C& c) const
+    void paintStatus(C& c, bool full)
     {
         using namespace menudraw;
-        int y = kY;
-        char buf[kDbgCols + 8];
+        if (!full && !stateNew_) return;
+        char now[kDbgCols + 8], was[kDbgCols + 8];
         for (int i = 0; i < kDbgStatusLines; i++) {
+            const uint16_t bit = uint16_t(1u << i);
             const bool head = i == kDbgStatusHeadCpu || i == kDbgStatusHeadGime;
-            if (i == kDbgStatusHeadGime) y += 4;
-            dbgStatusLine(state_, i, buf, sizeof buf);
-            c.setTextColor(head ? SVW_DKBLUE : SVW_BLACK, SVW_GREEN);
-            text(c, kX, y, buf);
-            y += head ? kLh + 2 : kLh;
+            dbgStatusLine(state_, i, now, sizeof now);
+            was[0] = 0;
+            if (!full) dbgStatusLine(drawnState_, i, was, sizeof was);
+            const bool diff = !full && strcmp(now, was) != 0;
+            if (!full && !diff && !(accented_ & bit)) continue;
+            if (head) {
+                text(c, kX, statusY(i), now, theme().faint);
+                continue;
+            }
+            const bool any = segLine(c, kX, statusY(i), now, diff ? was : nullptr, kDbgCols);
+            accented_ = any ? uint16_t(accented_ | bit) : uint16_t(accented_ & ~bit);
         }
+        drawnState_ = state_;
+        stateNew_ = false;
     }
 
     template<class C>
-    void paintMemory(C& c) const
+    void paintMemory(C& c, bool full)
     {
         using namespace menudraw;
+        const MenuTheme& t = theme();
         const int x = kDumpX;
-        int y = kY;
-        char buf[kDbgCols + 8];
-        // The address field: an accent bar, as it always takes hex digits.
-        c.setTextColor(SVW_BLACK, SVW_GREEN);
-        c.drawString("Addr:", x, y);
-        c.setTextColor(SVW_WHITE, SVW_DKBLUE);
-        snprintf(buf, sizeof buf, " $%04X ", unsigned(addr_));
-        c.drawString(buf, x + 6 * 8, y);
-        c.setTextColor(SVW_BLACK, SVW_GREEN);
-        c.drawString("(type 4 hex digits)", x + 14 * 8, y);
-        y += kLh + 4;
-        c.setTextColor(SVW_DKBLUE, SVW_GREEN);
-        c.drawString("ADDR  +0 +1 +2 +3 +4 +5 +6 +7  +8 +9 +A +B +C +D +E +F", x, y);
-        y += kLh;
-        c.setTextColor(SVW_BLACK, SVW_GREEN);
+        char buf[kDbgCols + 8], was[kDbgCols + 8];
+        // The address line: "Addr:" dim, the field (it always takes hex digits) a chip, the
+        // reminder dim; the field alone when the address changes.
+        if (full) {
+            text(c, x, kY, "Addr:", t.dim, 6);
+            text(c, x + 13 * 8, kY, " (type 4 hex digits)", t.dim, kDbgRowChars - 13);
+            text(c, x, memRowY(-1), "ADDR  +0 +1 +2 +3 +4 +5 +6 +7  +8 +9 +A +B +C +D +E +F", t.faint, kDbgRowChars);
+        }
+        if (full || drawnAddr_ != addr_) {
+            snprintf(buf, sizeof buf, " $%04X ", unsigned(addr_));
+            ui_text_on(c, 1, buf, x + 6 * 8, kY, t.chip_fg, t.chip_bg);
+            drawnAddr_ = addr_;
+        }
+        if (!full && !windowNew_) return;
+        // A change at the same address is accent; another address is a new page of rows.
+        const bool same = !full && drawnWindow_.addr == window_.addr;
         for (int r = 0; r < kDbgDumpRows; r++) {
-            const uint16_t a = uint16_t(window_.addr + r * kDbgDumpCols);
-            dbgScreenRow(buf, sizeof buf, a, window_.bytes + r * kDbgDumpCols, window_.unread[r]);
-            text(c, x, y, buf, kDbgRowChars);
-            y += kLh;
+            const uint16_t bit = uint16_t(1u << r);
+            dbgScreenRow(buf, sizeof buf, uint16_t(window_.addr + r * kDbgDumpCols), window_.bytes + r * kDbgDumpCols,
+                         window_.unread[r]);
+            dbgScreenRow(was, sizeof was, uint16_t(drawnWindow_.addr + r * kDbgDumpCols),
+                         drawnWindow_.bytes + r * kDbgDumpCols, drawnWindow_.unread[r]);
+            const bool diff = full || strcmp(buf, was) != 0;
+            if (!diff && !(memAccented_ & bit)) continue;
+            const bool any = segLine(c, x, memRowY(r), buf, same && diff ? was : nullptr, kDbgRowChars);
+            memAccented_ = any ? uint16_t(memAccented_ | bit) : uint16_t(memAccented_ & ~bit);
+        }
+        drawnWindow_ = window_;
+        windowNew_ = false;
+    }
+
+    // The bar (STYLE_GUIDE 5.4's level bar's colours): a card outline, card_lo inside, the part
+    // done accent 2 px in. from > 0: only the columns from there to the new fill (it grows).
+    template<class C>
+    static void paintBar(C& c, int fill, int from)
+    {
+        using namespace menudraw;
+        const MenuTheme& t = theme();
+        const int x = kX, y = kBarY;
+        if (from > 0) {
+            if (fill > from) c.fillRect(x + 2 + from, y + 2, fill - from, kBarH - 4, t.accent);
+            return;
+        }
+        for (int yy = y; yy < y + kBarH; yy++) {
+            const bool edge = yy == y || yy == y + kBarH - 1, in = yy >= y + 2 && yy < y + kBarH - 2;
+            const UiSpan s[4] = {{x, x + kBarW - 1, edge ? t.card : t.card_lo}, {x, x, t.card}, {x + kBarW - 1, x + kBarW - 1, t.card},
+                                 in && fill > 0 ? UiSpan{x + 2, x + 1 + fill, t.accent} : UiSpan{1, 0, 0}};
+            ui_spans(c, yy, s, 4);
         }
     }
 
     template<class C>
-    void paintDump(C& c)
+    void paintDump(C& c, bool full)
     {
         using namespace menudraw;
+        const MenuTheme& t = theme();
         const int x = kX;
-        int y = kY + 4;
         char buf[kDbgCols + 8];
         const char* name = dump_.name[0] ? dump_.name : "DUMPnnn";
+        const bool news = full || dumpNew_;
+        dumpNew_ = false;
         switch (dump_.phase) {
         case DumpPhase::Idle:
-            c.setTextColor(SVW_DKBLUE, SVW_GREEN);
+            if (!news) return;
             snprintf(buf, sizeof buf, "Writes two hex-text files to %s:", kDbgDumpDir);
-            text(c, x, y, buf);
-            y += 16;
-            c.setTextColor(SVW_BLACK, SVW_GREEN);
+            text(c, x, dumpLineY(0), buf, t.text);
             snprintf(buf, sizeof buf, "  %s-CPU.txt  64KB CPU address space", name);
-            text(c, x, y, buf);
-            y += 10;
+            text(c, x, dumpLineY(1), buf, t.text);
             snprintf(buf, sizeof buf, "  %s-RAM.txt  %uKB physical RAM", name, unsigned(dump_.ramKB));
-            text(c, x, y, buf);
-            y += 16;
-            text(c, x, y, "The machine stays paused during the dump.");
-            y += 10;
-            text(c, x, y, "ESC cancels it; a file cut short is removed.");
-            y += 16;
-            c.setTextColor(dump_.card && dump_.name[0] ? SVW_DKBLUE : SVW_RED, SVW_GREEN);
-            text(c, x, y, !dump_.card ? "No SD card" : dump_.name[0] ? "[ENTER] Save" : "No free name (DUMP001-999 taken)");
+            text(c, x, dumpLineY(2), buf, t.text);
+            text(c, x, dumpLineY(3), "The machine stays paused during the dump.", t.dim);
+            text(c, x, dumpLineY(4), "ESC cancels it; a file cut short is removed.", t.dim);
+            text(c, x, dumpLineY(5), !dump_.card ? "No SD card" : dump_.name[0] ? "[ENTER] Save" : "No free name (DUMP001-999 taken)",
+                 dump_.card && dump_.name[0] ? t.accent : MC_ERROR);
             return;
         case DumpPhase::Running: {
             if (drawnFile_ != dump_.file) {
-                c.setTextColor(SVW_DKBLUE, SVW_GREEN);
-                text(c, x, y, "Saving to the SD card, please wait...");
-                c.setTextColor(SVW_BLACK, SVW_GREEN);
+                text(c, x, dumpLineY(0), "Saving to the SD card, please wait...", t.text);
                 snprintf(buf, sizeof buf, "Writing %s%s-%s.txt", kDbgDumpDir, name, dump_.file ? "RAM" : "CPU");
-                text(c, x, y + 16, buf);
-                text(c, x, y + 26, "Do not remove the card.");
+                text(c, x, dumpLineY(1), buf, t.dim);
+                text(c, x, dumpLineY(2), "Do not remove the card.", t.warn);
                 drawnFile_ = dump_.file;
             }
-            y += 46;
-            const int pct = dump_.total ? int(uint64_t(dump_.done) * 100 / dump_.total) : 0;
+            int pct = dump_.total ? int(uint64_t(dump_.done) * 100 / dump_.total) : 0;
+            if (pct > 100) pct = 100;
             if (pct == drawnPct_) return;
+            const int fill = (kBarW - 4) * pct / 100;
+            paintBar(c, fill, drawnPct_ >= 0 && pct > drawnPct_ ? (kBarW - 4) * drawnPct_ / 100 : 0);
             drawnPct_ = pct;
-            c.drawRect(x, y, kBarW, kBarH, SVW_BLACK);
-            const int fill = (kBarW - 4) * (pct > 100 ? 100 : pct) / 100;
-            if (fill > 0) c.fillRect(x + 2, y + 2, fill, kBarH - 4, SVW_DKBLUE);
-            snprintf(buf, sizeof buf, "%3d%%", pct > 100 ? 100 : pct);
-            c.setTextColor(SVW_BLACK, SVW_GREEN);
-            c.drawString(buf, x + kBarW + 8, y + 2);
+            snprintf(buf, sizeof buf, "%3d%%", pct);
+            ui_text_on(c, 1, buf, kPctX, kBarY + 2, t.text, t.win);
             return;
         }
         default:
             break;
         }
+        if (!news) return;
         // Done, Failed, Cancelled: what is on the card now.
         const bool failed = dump_.phase == DumpPhase::Failed;
-        c.setTextColor(failed ? SVW_RED : SVW_DKBLUE, SVW_GREEN);
         if (failed) snprintf(buf, sizeof buf, "ERROR: %s", dump_.error);
         else if (dump_.phase == DumpPhase::Cancelled) snprintf(buf, sizeof buf, dump_.error[0] ? "Cancelled: %s" : "Cancelled.", dump_.error);
         else snprintf(buf, sizeof buf, "Saved to %s:", kDbgDumpDir);
-        text(c, x, y, buf);
-        y += 16;
-        c.setTextColor(SVW_BLACK, SVW_GREEN);
+        text(c, x, dumpLineY(0), buf, failed ? MC_ERROR : dump_.phase == DumpPhase::Cancelled ? t.warn : t.text);
         const bool any = dump_.kb[0] >= 0 || dump_.kb[1] >= 0;
         for (int f = 0; f < 2; f++) {
             if (dump_.kb[f] >= 0) snprintf(buf, sizeof buf, "  %s-%s.txt (%ld KB)", dump_.name, f ? "RAM" : "CPU", dump_.kb[f]);
             else buf[0] = 0;
-            text(c, x, y, buf);
-            y += 10;
+            text(c, x, dumpLineY(1 + f), buf, t.text);
         }
-        text(c, x, y, any && dump_.phase != DumpPhase::Done ? "The file above is whole; nothing else was kept."
-                      : !any                               ? "Nothing was saved."
-                                                           : "");
+        text(c, x, dumpLineY(3),
+             any && dump_.phase != DumpPhase::Done ? "The file above is whole; nothing else was kept."
+             : !any                               ? "Nothing was saved."
+                                                  : "",
+             t.dim);
     }
 
     int page_ = 0;
@@ -554,7 +730,14 @@ private:
     DebugWindow window_;
     DumpView dump_;
     char note_[kDbgNoteCols + 1] = {};
-    // What is painted: the frame (frameKey, -1 none), the dump's bar and file, the note.
+    bool noteError_ = false;
+    // What is painted: the frame (frameKey, -1 none), the snapshot and the window the lines show
+    // (a new one's changes are accent: accented_ and memAccented_ hold the lines that have some),
+    // the address field, the dump's bar and file, the note.
+    DebugState drawnState_;
+    DebugWindow drawnWindow_;
+    bool stateNew_ = false, windowNew_ = false, dumpNew_ = false;
+    uint16_t accented_ = 0, memAccented_ = 0, drawnAddr_ = 0;
     int frame_ = -1, drawnPct_ = -1, drawnFile_ = -1;
     char drawnNote_[kDbgNoteCols + 1] = {};
 };

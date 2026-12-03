@@ -254,7 +254,8 @@ popups have the same style, and so do the lists (Setup, Machine, Keyboard, Netwo
 and the WiFi and DriveWire screens: icon rows with their values as switches, choices and
 buttons, and a help line for the row under the cursor. Disks shows the drives as cards, and the
 file list has type icons, the folder in a path chip and a badge after each mounted image. About,
-the Key Mapper and Debug are still the supervisor's green box, until the redesign reaches them. Arrows move
+the Key Mapper (its keyboard picture kept) and Debug (its dense pages kept) have the same window,
+header and key bar. Arrows move
 over the tiles and up and down the lists; Left/Right change a value; Enter opens or applies;
 Esc goes back one level (on the tiles it closes); F3 closes from anywhere. Disks lists drives 0 and 1 and hard disks 0 and 1 (Enter opens the
 file list, `.dsk` or `.vhd`, with PgUp/PgDn/Home/End), Eject and New blank disk. Memory and

@@ -485,7 +485,7 @@ void blockOnCore1(void* p)
 bool readState(DebugState* s)
 {
     if (onCore1(menuStateOnCore1, s)) return true;
-    s_model.debug().setNote("The machine did not answer");
+    s_model.debug().setNote("The machine did not answer", true);
     return false;
 }
 
@@ -495,7 +495,7 @@ bool readWindow(DebugWindow* w)
     w->addr = s_model.debug().addr();
     PeekCtx c{w->addr, kDbgDumpBytes, w->bytes, w->unread};
     if (onCore1(peekOnCore1, &c)) return true;
-    s_model.debug().setNote("The machine did not answer");
+    s_model.debug().setNote("The machine did not answer", true);
     return false;
 }
 

@@ -50,12 +50,8 @@ struct Text {
     bool dup = false;
 };
 
-// Colours drawn with that are not one of the menu's colours (RRGGBB): those menu_draw.h
-// uses (its SVW_* constants), the canvas's default text colours, KB_BREAK (pure red),
-// KB_CAP_FIX (cream) and the CoCo badge's pure blue; and the Midnight base colours (MC_*,
-// STYLE_GUIDE 3.1) of the main menu and the dialogs. A new colour is a change of look.
-static constexpr uint8_t kMenuColours[] = {0x00, 0x0C, 0x04, 0x02, 0x3F, 0x2A, 0x15, 0x35,
-                                           0x38, 0x08, 0x09, 0x26, 0x30, 0x3E, 0x03};
+// The Midnight base colours (MC_*, STYLE_GUIDE 3.1): every screen draws with these only (Phase
+// 5), so a colour drawn with that is not one of them is counted.
 static constexpr uint16_t kMidnightColours[] = {
     MC_K,     MC_D,      MC_G,   MC_W,    MC_NAVY,  MC_BLUE,   MC_INK,    MC_BBLUE,  MC_SKY,     MC_CYAN,
     MC_DTEAL, MC_TEAL,   MC_SLATE, MC_LSLATE, MC_RED, MC_MRED, MC_DRED, MC_DBROWN, MC_BROWN, MC_ORANGE,
@@ -66,13 +62,10 @@ static bool isMidnight(uint8_t rrggbb)
         if (rgb565to222(k) == rrggbb) return true;
     return false;
 }
-static int g_offPalette, g_nonMidnight;
+static int g_nonMidnight;
 static uint16_t onPalette(uint16_t c)
 {
-    bool known = isMidnight(rgb565to222(c));
-    if (!known) g_nonMidnight++;        // the restyled screens draw with the Midnight colours only
-    for (uint8_t k : kMenuColours) known = known || k == rgb565to222(c);
-    if (!known) g_offPalette++;
+    if (!isMidnight(rgb565to222(c))) g_nonMidnight++;
     return c;
 }
 // The bg noted for text drawn without its cell (drawText): no colour a test compares with.
@@ -188,6 +181,22 @@ static bool drawnAt(const char* text, int y)
     return false;
 }
 static bool shown(const char* text) { return find(text) != nullptr; }
+// The text drawn at y from x on, its pieces (a Debug line's colour runs) joined left to right
+// where each starts at the last one's end; "" if none starts at x.
+static std::string lineAt(int x, int y)
+{
+    std::string out;
+    for (bool more = true; more;) {
+        more = false;
+        for (const Text& t : g_canvas.texts)
+            if (t.y == y && t.x == x + int(out.size()) * 8) {
+                out += t.s;
+                more = true;
+                break;
+            }
+    }
+    return out;
+}
 // Shown, perhaps wrapped over a dialog's message lines: in all the text drawn, joined by
 // spaces in the order it was drawn.
 static bool said(const char* text)
@@ -196,8 +205,7 @@ static bool said(const char* text)
     for (const Text& t : g_canvas.texts) all += t.s + " ";
     return all.find(text) != std::string::npos;
 }
-// Drawn on the accent bar: the cursor's row (SVW_DKBLUE), or a Midnight selected tile or
-// option row (sel).
+// Drawn on the accent bar: a selected tile or option row (sel).
 // Text with its cells (drawTextOn: a drive card, a file row) is noted without its bg: there the
 // pixel 2 px left of it, which is its row's or card's face, says.
 static bool highlighted(const char* text)
@@ -205,7 +213,7 @@ static bool highlighted(const char* text)
     const Text* t = nullptr;
     for (auto it = g_canvas.texts.rbegin(); it != g_canvas.texts.rend() && !t; ++it)
         if (it->s.find(text) != std::string::npos && it->bg != kNoBg) t = &*it;
-    if (t) return t->bg == SVW_DKBLUE || t->bg == theme().sel;
+    if (t) return t->bg == theme().sel;
     t = find(text);
     TEST_ASSERT_NOT_NULL_MESSAGE(t, text);
     return colourOf(g_fb, t->x - 2, t->y + 3) == rgb565to222(theme().sel);
@@ -1899,24 +1907,10 @@ void test_empty_hard_disk_list_says_no_vhd()
 
 // --- painting ---------------------------------------------------------------
 
-// Nothing outside the 560x192 box: the rest of the buffer stays as it was (black on the
-// board, from vgaBegin).
-static void assertOnlyInsideTheBox(const char* what)
-{
-    for (int y = 0; y < H; y++)
-        for (int x = 0; x < W; x++) {
-            const bool inside = x >= SVW_BOX_X && x < SVW_BOX_X + SVW_BOX_W && y >= SVW_BOX_Y && y < SVW_BOX_Y + SVW_BOX_H;
-            if (!inside && px(x, y) != kUntouched) {
-                char msg[96];
-                snprintf(msg, sizeof msg, "%s: pixel (%d, %d) outside the box", what, x, y);
-                TEST_FAIL_MESSAGE(msg);
-            }
-        }
-}
 // The Midnight window (STYLE_GUIDE 2) inside, without its rim.
 static bool inWindow(int x, int y) { return x > UI_WX && x < UI_WX + UI_WW - 1 && y > UI_WY && y < UI_WY + UI_WH - 1; }
-// A Midnight screen (the main menu, the list screens, WiFi, DriveWire): every pixel painted;
-// black outside the window and its shadow; only the Midnight base colours anywhere.
+// A screen (every one is Midnight since Phase 5): every pixel painted; black outside the window
+// and its shadow; only the Midnight base colours anywhere.
 static void assertMidnightFrame(const char* what)
 {
     char msg[96];
@@ -1932,18 +1926,8 @@ static void assertMidnightFrame(const char* what)
     TEST_ASSERT_EQUAL_HEX8(raw(theme().line), px(UI_WX + 10, UI_WY));             // the rim
     TEST_ASSERT_EQUAL_HEX8(raw(theme().win), px(UI_WX + 4, UI_WY + UI_WH - 40));     // the fill, left of the rows
 }
-// The screen on show painted only where it should: an old screen inside its box (and the box
-// whole), a Midnight one its whole frame.
-static void assertPaintedInside(const MenuModel& m, const char* what)
-{
-    const MenuScreen s = m.screen();
-    if (s == MenuScreen::About || s == MenuScreen::KeyMapper || s == MenuScreen::Debug) {
-        assertOnlyInsideTheBox(what);
-        TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + 1, SVW_BOX_Y));
-    } else {
-        assertMidnightFrame(what);
-    }
-}
+// The screen on show painted its whole frame and nothing else.
+static void assertPaintedInside(const MenuModel&, const char* what) { assertMidnightFrame(what); }
 // The last dialog painted: inside the window, and its box (less the r3 corners) in the
 // Midnight base colours only.
 static void assertDialogClean(const MenuModel& m, const char* what)
@@ -1963,7 +1947,7 @@ static void assertDialogClean(const MenuModel& m, const char* what)
 }
 void test_every_screen_and_popup_paints_inside_the_box()
 {
-    g_offPalette = 0;
+    g_nonMidnight = 0;
     for (int s = 0; s < 10; s++) {
         memset(g_fb, kUntouched, sizeof g_fb);
         MenuModel m;
@@ -1997,16 +1981,10 @@ void test_every_screen_and_popup_paints_inside_the_box()
         m.key(MenuKey::Down, true);
         renderChanges(m);
         if (s >= 6) assertDialogClean(m, std::to_string(s).c_str());
-        if (s != 5) {         // Midnight: the main menu, the lists, Disks, the Browser, under their popups
-            assertMidnightFrame(std::to_string(s).c_str());
-            continue;
-        }
-        assertOnlyInsideTheBox(std::to_string(s).c_str());
-        // The box itself is painted whole: its corners are its border.
-        TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + 1, SVW_BOX_Y));
-        TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + SVW_BOX_W - 1, SVW_BOX_Y + SVW_BOX_H - 2));
+        // Midnight: the main menu, the lists, Disks, the Browser, About, under their popups.
+        assertMidnightFrame(std::to_string(s).c_str());
     }
-    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_nonMidnight, "a colour that is not a Midnight base colour");
 }
 
 // Every pixel that differs from g_before lies in one of the rectangles {x, y, w, h}.
@@ -2166,9 +2144,9 @@ void test_dialogs_fit_and_titles_are_cut()
     TEST_ASSERT_EQUAL_STRING("wwwwwwwww", lines[3]);
 }
 
-// The screens not yet restyled paint their old box only: from the main menu, which paints
-// the whole buffer, the rest goes black, as it was before.
-void test_an_old_screen_after_the_main_menu_has_black_around_its_box()
+// About from the main menu (Phase 5): the window only, as a whole paint of it would leave it,
+// and back the main menu whole.
+void test_about_after_the_main_menu_paints_its_window()
 {
     memset(g_fb, kUntouched, sizeof g_fb);
     MenuModel m;
@@ -2179,11 +2157,10 @@ void test_an_old_screen_after_the_main_menu_has_black_around_its_box()
     m.key(MenuKey::Enter, true);                // About
     TEST_ASSERT_TRUE(m.screen() == MenuScreen::About);
     renderChanges(m);
-    for (int y = 0; y < H; y++)
-        for (int x = 0; x < W; x++) {
-            const bool inside = x >= SVW_BOX_X && x < SVW_BOX_X + SVW_BOX_W && y >= SVW_BOX_Y && y < SVW_BOX_Y + SVW_BOX_H;
-            if (!inside) TEST_ASSERT_EQUAL_HEX8(raw(MC_K), px(x, y));
-        }
+    assertMidnightFrame("about");
+    memcpy(g_before, g_fb, sizeof g_fb);
+    render(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
     // Back on the main menu: painted whole again.
     m.key(MenuKey::Esc, true);
     renderChanges(m);
@@ -2309,38 +2286,64 @@ void test_a_popup_paints_over_and_closing_repaints_underneath()
 }
 void test_about_shows_the_credits_and_the_version_badge()
 {
+    g_nonMidnight = 0;
+    memset(g_fb, kUntouched, sizeof g_fb);
     MenuModel m;
     m.setAboutStats(123 * 1024 + 5, 3000 * 1024);
     m.setBuildDate("Nov  4 2026");
     openTile(m, MenuTile::About);
     render(m);
+    assertMidnightFrame("about");
+    TEST_ASSERT_EQUAL_INT(0, g_nonMidnight);
+    TEST_ASSERT_TRUE(shown("About"));                                     // the header's title
+    TEST_ASSERT_EQUAL_INT(UI_WX + 50, find("About")->x);
     TEST_ASSERT_TRUE(shown("Tandy Color Computer 3 Emulator"));
     TEST_ASSERT_TRUE(shown("ESP32 TTGO VGA"));
     TEST_ASSERT_TRUE(shown("(C) 2026 Reinaldo Torres"));
     TEST_ASSERT_TRUE(shown("Based on MAME"));
     TEST_ASSERT_TRUE(shown("Co-developed with Claude Code"));
-    TEST_ASSERT_TRUE(shown("Heap:123K  PSRAM:3000K"));
-    TEST_ASSERT_TRUE(shown("ESC Back   F3 Exit"));
+    TEST_ASSERT_EQUAL_UINT16(theme().text, find("(C) 2026 Reinaldo Torres")->fg);
+    TEST_ASSERT_EQUAL_UINT16(theme().dim, find("Based on MAME")->fg);
+    const Text* stats = find("Heap:123K  PSRAM:3000K");
+    TEST_ASSERT_NOT_NULL(stats);
+    TEST_ASSERT_EQUAL_UINT16(theme().dim, stats->fg);
+    // The key bar: today's keys only.
+    TEST_ASSERT_TRUE(drawnAt("ESC", UI_KEYBAR_Y + 1));
+    TEST_ASSERT_TRUE(drawnAt("Back", UI_KEYBAR_Y + 1));
+    TEST_ASSERT_TRUE(drawnAt("F3", UI_KEYBAR_Y + 1));
+    TEST_ASSERT_TRUE(drawnAt("Exit", UI_KEYBAR_Y + 1));
+    // The version: a chip (chip_fg on chip_bg), its text's width and 16, centred.
     char date[11], want[48];
     firmwareBuildDate(date, "Nov  4 2026");
     snprintf(want, sizeof want, "v0.1.0  Build %s", date);
     const Text* ver = find(want);
     TEST_ASSERT_NOT_NULL(ver);
     TEST_ASSERT_EQUAL_size_t(strlen(want), ver->s.size());
-    TEST_ASSERT_EQUAL_UINT16(SVW_WHITE, ver->bg);
-    // The badge: white, its text's width and 16, a blue edge, centred in the box.
-    const int w = int(strlen(want)) * 8 + 16, cx = SVW_BOX_X + SVW_BOX_W / 2, x = cx - w / 2;
-    const int y = ver->y - 3;
-    TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(x, y + 6));
-    TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(x + w - 1, y + 6));
-    TEST_ASSERT_EQUAL_HEX8(raw(SVW_GREEN), px(x - 1, y + 6));
-    TEST_ASSERT_EQUAL_HEX8(raw(SVW_GREEN), px(x + w, y + 6));
-    TEST_ASSERT_EQUAL_HEX8(raw(SVW_WHITE), px(x + 2, y + 1));
-    // The logo, in blue under the top strip.
+    TEST_ASSERT_EQUAL_UINT16(theme().chip_fg, ver->fg);
+    const UiRect b = ui_about_version_rect(want);
+    TEST_ASSERT_EQUAL_INT(int(strlen(want)) * 8 + 16, b.w);
+    TEST_ASSERT_EQUAL_INT(UI_WX + UI_WW / 2, b.x + b.w / 2);
+    TEST_ASSERT_EQUAL_INT(b.x + 8, ver->x);
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().chip_bg), px(b.x + 2, b.y + 6));
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().chip_bg), px(b.x + b.w - 3, b.y + 6));
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().win), px(b.x - 1, b.y + 6));
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().win), px(b.x + b.w, b.y + 6));
+    // The logo in accent under the header, and the About icon top-left of the body.
+    const int cx = UI_WX + UI_WW / 2;
     int logo = 0;
-    for (int yy = SVW_BOX_Y + 13; yy < SVW_BOX_Y + 13 + 24; yy++)
-        for (int xx = cx - 91; xx < cx + 91; xx++) logo += px(xx, yy) == raw(SVW_DKBLUE);
+    for (int yy = UI_ABOUT_LOGO_Y; yy < UI_ABOUT_LOGO_Y + 24; yy++)
+        for (int xx = cx - 91; xx < cx + 91; xx++) logo += px(xx, yy) == raw(theme().accent);
     TEST_ASSERT_TRUE(logo > 500);
+    const UiRect icon = ui_about_icon_rect();
+    TEST_ASSERT_EQUAL_INT(UI_BODY_X + 6, icon.x);
+    TEST_ASSERT_EQUAL_INT(UI_BODY_Y + 6, icon.y);
+    int lit = 0;
+    for (int yy = icon.y; yy < icon.y + icon.h; yy++)
+        for (int xx = icon.x; xx < icon.x + icon.w; xx++) lit += px(xx, yy) != raw(theme().win);
+    TEST_ASSERT_TRUE(lit > 200);
+    // The separators, card.
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().card), px(cx, 97));
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().card), px(cx, 147));
 }
 void test_build_date_reads_as_dd_mm_yyyy()
 {
@@ -2654,10 +2657,10 @@ void test_the_test_screen_keeps_the_last_two_lines()
     TEST_ASSERT_TRUE(shown("Press any key to test"));
     const Text* newest = find("LSHIFT -> LSHIFT");
     TEST_ASSERT_NOT_NULL(newest);
-    TEST_ASSERT_EQUAL_UINT16(SVW_BLACK, newest->fg);
+    TEST_ASSERT_EQUAL_UINT16(theme().text, newest->fg);
     const Text* older = find("F7 ->");
     TEST_ASSERT_NOT_NULL(older);
-    TEST_ASSERT_EQUAL_UINT16(SVW_DIM, older->fg);
+    TEST_ASSERT_EQUAL_UINT16(theme().dim, older->fg);
     TEST_ASSERT_TRUE(newest->y > older->y);
     // Esc goes back to the list; T again starts with empty lines.
     m.key(MenuKey::Esc, true);
@@ -2685,43 +2688,68 @@ void test_the_info_lines_under_the_keyboard()
     TEST_ASSERT_NOT_NULL(b);
     TEST_ASSERT_EQUAL_INT(KB_INFO_Y + 11, b->y);
     TEST_ASSERT_EQUAL_INT(KB_INFO_Y, a->y);
-    TEST_ASSERT_EQUAL_UINT16(SVW_BLACK, a->fg);
+    TEST_ASSERT_EQUAL_UINT16(theme().text, a->fg);
     goToKey(m, "Q");
     renderChanges(m);
     const Text* c = find("Q  cannot be remapped");
     TEST_ASSERT_NOT_NULL(c);
-    TEST_ASSERT_EQUAL_UINT16(SVW_DIM, c->fg);
+    TEST_ASSERT_EQUAL_UINT16(theme().dim, c->fg);
     TEST_ASSERT_EQUAL_INT(50, int(c->s.size()));             // padded to wipe the old text
 }
 
 void test_the_keyboard_is_painted_with_its_colours()
 {
-    g_offPalette = 0;
+    g_nonMidnight = 0;
     memset(g_fb, kUntouched, sizeof g_fb);
     MenuModel m;
     emu::KeyRemap remap;
     remap.set(13, 0x21, 77);
     openKeyMapper(m, remap);
     render(m);
-    const auto keyPixel = [](const char* label) {
+    assertMidnightFrame("key mapper");
+    const auto keyPixel = [](const char* label, int dx = 1, int dy = 1) {
         const KbKey& k = kKb.keys[keyIndex(label)];
-        return menuPixel(g_fb, W, kbOriginX() + k.x + 1, KB_Y + k.row * KB_PITCH_Y + 1);
+        return menuPixel(g_fb, W, kbOriginX() + k.x + dx, KB_Y + k.row * KB_PITCH_Y + dy);
     };
-    TEST_ASSERT_EQUAL_HEX8(0x30, keyPixel("BRK"));          // pure red
-    TEST_ASSERT_EQUAL_HEX8(0x3E, keyPixel("ENTER"));        // a fixed cap is cream
-    TEST_ASSERT_EQUAL_HEX8(0x3E, keyPixel("Q"));
-    TEST_ASSERT_EQUAL_HEX8(raw(SVW_ORANGE), keyPixel("@"));      // has a binding
-    TEST_ASSERT_EQUAL_HEX8(raw(SVW_WHITE), keyPixel(";"));       // remappable
-    TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), keyPixel("1"));      // selected
+    const MenuTheme& t = theme();
+    TEST_ASSERT_EQUAL_HEX8(raw(MC_MRED), keyPixel("BRK"));
+    TEST_ASSERT_EQUAL_HEX8(raw(t.card), keyPixel("ENTER"));        // nothing to remap: dim legends
+    TEST_ASSERT_EQUAL_HEX8(raw(t.card), keyPixel("Q"));
+    TEST_ASSERT_EQUAL_HEX8(raw(t.warn), keyPixel("@"));            // has a binding
+    TEST_ASSERT_EQUAL_HEX8(raw(t.card), keyPixel(";"));            // remappable
+    TEST_ASSERT_EQUAL_HEX8(raw(t.sel), keyPixel("1"));             // selected
+    TEST_ASSERT_EQUAL_HEX8(raw(t.sel_ring), keyPixel("1", 0, 5));  // and its ring
+    // The cap's edge, bottom and right, K; the case a panel with a card outline.
+    const KbKey& q = kKb.keys[keyIndex("Q")];
+    TEST_ASSERT_EQUAL_HEX8(raw(MC_K), keyPixel("Q", q.w - 1, 5));
+    TEST_ASSERT_EQUAL_HEX8(raw(MC_K), keyPixel("Q", 5, KB_KEY_H - 1));
+    const UiRect cr = kb_case_rect();
+    TEST_ASSERT_EQUAL_HEX8(raw(t.card), px(cr.x + 10, cr.y));
+    TEST_ASSERT_EQUAL_HEX8(raw(t.panel), px(cr.x + 3, cr.y + 2));
+    // The legends: text where a character can be remapped, dim where not, K on the warn cap.
+    const auto legend = [](const char* s) {
+        for (const Text& x : g_canvas.texts)
+            if (x.s == s && x.y >= KB_Y && x.y < KB_Y + KB_ROWS * KB_PITCH_Y) return x.fg;
+        TEST_FAIL_MESSAGE(s);
+        return uint16_t(0);
+    };
+    TEST_ASSERT_EQUAL_UINT16(t.dim, legend("Q"));
+    TEST_ASSERT_EQUAL_UINT16(t.text, legend("+"));
+    TEST_ASSERT_EQUAL_UINT16(t.text, legend(";"));
+    TEST_ASSERT_EQUAL_UINT16(MC_K, legend("@"));
+    TEST_ASSERT_EQUAL_UINT16(t.label_sel, legend("1"));
+    TEST_ASSERT_EQUAL_UINT16(t.label_sel, legend("BRK"));
     // The case, its badge and the dots.
     TEST_ASSERT_TRUE(shown("CoCo 3"));
     const int by = KB_Y + 4 * KB_PITCH_Y + 5;
-    TEST_ASSERT_EQUAL_HEX8(0x30, menuPixel(g_fb, W, kbOriginX() + 6 + 2, by + 2));
-    TEST_ASSERT_EQUAL_HEX8(raw(0x07E0), menuPixel(g_fb, W, kbOriginX() + 6 + 12, by + 2));
-    TEST_ASSERT_EQUAL_HEX8(0x03, menuPixel(g_fb, W, kbOriginX() + 6 + 22, by + 2));
+    TEST_ASSERT_EQUAL_HEX8(raw(MC_MRED), menuPixel(g_fb, W, kbOriginX() + 6 + 2, by + 2));
+    TEST_ASSERT_EQUAL_HEX8(raw(MC_GREEN), menuPixel(g_fb, W, kbOriginX() + 6 + 12, by + 2));
+    TEST_ASSERT_EQUAL_HEX8(raw(MC_SKY), menuPixel(g_fb, W, kbOriginX() + 6 + 22, by + 2));
     TEST_ASSERT_TRUE(shown("Key Mapper"));
-    TEST_ASSERT_TRUE(shown("Arrows Select key   ENTER Remap   T Test   C Clear all   ESC Back"));
-    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
+    // Today's hint keys as keycaps.
+    for (const char* k : {"\x18\x19\x1b\x1a", "Select key", "ENTER", "Remap", "T", "Test", "C", "Clear all", "ESC", "Back"})
+        TEST_ASSERT_TRUE_MESSAGE(drawnAt(k, UI_KEYBAR_Y + 1), k);
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_nonMidnight, "a colour that is not a Midnight base colour");
 }
 
 void test_a_key_mapper_move_repaints_two_keys_and_the_info()
@@ -2754,7 +2782,7 @@ void test_a_key_mapper_move_repaints_two_keys_and_the_info()
 
 void test_every_key_mapper_screen_paints_inside_the_box()
 {
-    g_offPalette = 0;
+    g_nonMidnight = 0;
     for (int s = 0; s < 6; s++) {
         memset(g_fb, kUntouched, sizeof g_fb);
         MenuModel m;
@@ -2779,11 +2807,10 @@ void test_every_key_mapper_screen_paints_inside_the_box()
         render(m);
         m.key(MenuKey::Down, true);
         renderChanges(m);
-        assertOnlyInsideTheBox(std::to_string(s).c_str());
-        TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + 1, SVW_BOX_Y));
+        assertMidnightFrame(std::to_string(s).c_str());
         if (s >= 1 && s <= 4) assertDialogClean(m, ("km " + std::to_string(s)).c_str());
     }
-    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_nonMidnight, "a colour that is not a Midnight base colour");
 }
 
 void test_the_capture_window_names_the_key_and_what_it_has()
@@ -2987,13 +3014,16 @@ void test_a_failed_save_shows_on_the_key_mapper_until_the_next_key()
     render(m);
     const Text* t = find("Cannot save keyboard settings");
     TEST_ASSERT_NOT_NULL(t);
-    TEST_ASSERT_EQUAL_INT(SVW_HINT_Y, t->y);
-    // Repainting with nothing new draws nothing more; the next key brings the hint back.
+    TEST_ASSERT_EQUAL_INT(UI_STATUS_Y, t->y);
+    // Repainting with nothing new draws nothing more; the next key clears the status line.
+    memcpy(g_before, g_fb, sizeof g_fb);
     renderChanges(m);
     TEST_ASSERT_FALSE(shown("Cannot save"));
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::Right, true);
     renderChanges(m);
-    TEST_ASSERT_TRUE(shown("Arrows Select key"));
+    TEST_ASSERT_FALSE(shown("Cannot save"));
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().win), px(t->x + 2, t->y + 3));
     // The same on the Test screen, and a status set while a change is painted.
     m.key(MenuKey::KeyT, true);
     render(m);
@@ -4752,7 +4782,7 @@ void test_wifi_panel_shows_the_drivewire_line()
 
 void test_every_wifi_view_paints_inside_the_box()
 {
-    g_offPalette = 0;
+    g_nonMidnight = 0;
     for (int s = 0; s < 8; s++) {
         memset(g_fb, kUntouched, sizeof g_fb);
         MenuModel m;
@@ -4778,7 +4808,7 @@ void test_every_wifi_view_paints_inside_the_box()
         assertPaintedInside(m, ("wifi " + std::to_string(s)).c_str());
         if (s == 1 || s == 4 || s == 5) assertDialogClean(m, ("wifi " + std::to_string(s)).c_str());
     }
-    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_nonMidnight, "a colour that is not a Midnight base colour");
 }
 
 void test_wifi_scan_list_merges_sorts_and_limits()
@@ -5640,7 +5670,7 @@ void test_dw_restart_now_asks_first()
 
 void test_every_dw_view_paints_inside_the_box()
 {
-    g_offPalette = 0;
+    g_nonMidnight = 0;
     for (int s = 0; s < 4; s++) {
         memset(g_fb, kUntouched, sizeof g_fb);
         MenuModel m;
@@ -5667,7 +5697,7 @@ void test_every_dw_view_paints_inside_the_box()
             TEST_ASSERT_TRUE(link->x + g_canvas.textWidth(link->s.c_str()) <= UI_ROW_X + UI_ROW_W - 1);
         }
     }
-    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_nonMidnight, "a colour that is not a Midnight base colour");
 }
 
 // --- the Debug screen (Task 54, sv_debug.cpp) ------------------------------------
@@ -6012,6 +6042,22 @@ void test_debug_keys_while_dumping()
     TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
     TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
 }
+// The Debug pages' lines (Phase 5): where Status line i and Memory row r are.
+static int dbgStatusY(int i)
+{
+    int y = DebugScreen::kY + (i >= kDbgStatusHeadGime ? 4 : 0);
+    for (int j = 0; j < i; j++) y += (j == kDbgStatusHeadCpu || j == kDbgStatusHeadGime) ? 12 : 10;
+    return y;
+}
+static int dbgRowY(int r) { return DebugScreen::kY + 24 + r * 10; }
+static std::string padded(const char* s, int cols = kDbgCols) { return s + std::string(cols - strlen(s), ' '); }
+// The fg of the piece of a line drawn at column col of the line at (x, y).
+static uint16_t fgAt(int x, int y, int col)
+{
+    for (const Text& t : g_canvas.texts)
+        if (t.y == y && col * 8 + x >= t.x && col * 8 + x < t.x + int(t.s.size()) * 8) return t.fg;
+    return kNoBg;
+}
 void test_debug_status_page_shows_the_snapshot()
 {
     MenuModel m;
@@ -6019,24 +6065,77 @@ void test_debug_status_page_shows_the_snapshot()
     m.debug().setState(sampleState(true));
     render(m);
     TEST_ASSERT_TRUE(shown("CPU / GIME Status"));
-    TEST_ASSERT_TRUE(shown("Left/Right Page   ENTER To serial   ESC Back   F3 Exit"));
-    TEST_ASSERT_TRUE(shown("CPU Registers (HD6309)"));
-    TEST_ASSERT_TRUE(shown("PC=A1B2  S=3FF0  U=1234  W=BEEF"));
-    TEST_ASSERT_TRUE(shown("FF90: 4C 01"));
-    TEST_ASSERT_TRUE(shown("Task 1 FFA8:"));
-    // A new snapshot rewrites the text only, the frame stays; a shorter line erases a longer.
+    for (const char* k : {"\x1b\x1a", "Page", "ENTER", "To serial", "ESC", "Back", "F3", "Exit"})
+        TEST_ASSERT_TRUE_MESSAGE(drawnAt(k, UI_KEYBAR_Y + 1), k);
+    const int x = DebugScreen::kX;
+    TEST_ASSERT_EQUAL_STRING(padded("CPU Registers (HD6309)").c_str(), lineAt(x, dbgStatusY(kDbgStatusHeadCpu)).c_str());
+    TEST_ASSERT_EQUAL_UINT16(theme().faint, fgAt(x, dbgStatusY(kDbgStatusHeadCpu), 0));
+    const int pcY = dbgStatusY(kDbgStatusPc);
+    TEST_ASSERT_EQUAL_STRING(padded("PC=A1B2  S=3FF0  U=1234  W=BEEF").c_str(), lineAt(x, pcY).c_str());
+    TEST_ASSERT_EQUAL_STRING(padded("FF90: 4C 01 92 93 94 95 96 97  98 99 9A 9B 9C D8 01 9F").c_str(),
+                             lineAt(x, dbgStatusY(kDbgStatusFf90)).c_str());
+    TEST_ASSERT_EQUAL_INT(0, lineAt(x, dbgStatusY(kDbgStatusTask1)).find("Task 1 FFA8:"));
+    // Labels dim, values text, nothing accent on a first paint.
+    TEST_ASSERT_EQUAL_UINT16(theme().dim, fgAt(x, pcY, 0));       // P
+    TEST_ASSERT_EQUAL_UINT16(theme().dim, fgAt(x, pcY, 2));       // =
+    TEST_ASSERT_EQUAL_UINT16(theme().text, fgAt(x, pcY, 3));      // A1B2
+    TEST_ASSERT_EQUAL_UINT16(theme().dim, fgAt(x, pcY, 9));       // S=
+    const int modeY = dbgStatusY(kDbgStatusMode);
+    TEST_ASSERT_EQUAL_UINT16(theme().dim, fgAt(x, modeY, 0));     // MMU
+    TEST_ASSERT_EQUAL_UINT16(theme().text, fgAt(x, modeY, 4));    // On
+    const int ffY = dbgStatusY(kDbgStatusFf90);
+    TEST_ASSERT_EQUAL_UINT16(theme().text, fgAt(x, ffY, 31));     // 98, after the gap: a value
+    // A new snapshot rewrites the lines that changed only, the frame stays; a shorter line erases
+    // a longer, and the changed values are accent.
     m.debug().setState(sampleState(false));
     renderChanges(m);
     TEST_ASSERT_FALSE(shown("CPU / GIME Status"));
-    const Text* t = find("PC=A1B2");
-    TEST_ASSERT_NOT_NULL(t);
-    TEST_ASSERT_EQUAL_INT(kDbgCols, int(t->s.size()));
+    TEST_ASSERT_EQUAL_STRING(padded("PC=A1B2  S=3FF0  U=1234").c_str(), lineAt(x, pcY).c_str());
     TEST_ASSERT_FALSE(shown("W="));
+    TEST_ASSERT_EQUAL_STRING("", lineAt(x, ffY).c_str());          // the same: not painted
+    TEST_ASSERT_EQUAL_STRING(padded("CPU Registers (MC6809)").c_str(), lineAt(x, dbgStatusY(kDbgStatusHeadCpu)).c_str());
+    TEST_ASSERT_EQUAL_UINT16(theme().text, fgAt(x, pcY, 3));      // A1B2 is as it was
+    // The next snapshot, with the PC moved: that value accent, and the lines that had accent
+    // (none now) painted back.
+    DebugState s = sampleState(false);
+    s.r.pc = 0xA1B4;
+    m.debug().setState(s);
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_UINT16(theme().accent, fgAt(x, pcY, 6));    // the 4
+    TEST_ASSERT_EQUAL_UINT16(theme().text, fgAt(x, pcY, 3));      // the A1B: as it was
+    TEST_ASSERT_EQUAL_UINT16(theme().dim, fgAt(x, pcY, 0));
+    m.debug().setState(s);
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_UINT16(theme().text, fgAt(x, pcY, 6));      // no change any more: text
+    TEST_ASSERT_EQUAL_STRING("", lineAt(x, ffY).c_str());
     m.debug().setNote("Sent to Serial");
     renderChanges(m);
-    TEST_ASSERT_TRUE(shown("Sent to Serial"));
+    TEST_ASSERT_TRUE(drawnAt("Sent to Serial", UI_STATUS_Y));
+    TEST_ASSERT_EQUAL_UINT16(theme().warn, find("Sent to Serial")->fg);
     renderChanges(m);
     TEST_ASSERT_FALSE(shown("Sent to Serial"));         // drawn once
+    m.debug().setNote("The machine did not answer", true);
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_UINT16(MC_ERROR, find("The machine did not answer")->fg);
+}
+// The colours of a line, character by character.
+void test_debug_line_classes()
+{
+    const auto classes = [](const char* s) {
+        std::string out;
+        uint8_t c[kDbgCols];
+        const int n = int(strlen(s));
+        dbgClassify(s, c, n);
+        for (int i = 0; i < n; i++) out += s[i] == ' ' ? ' ' : c[i] == kDbgLabel ? 'L' : c[i] == kDbgMissing ? 'M' : 'V';
+        return out;
+    };
+    TEST_ASSERT_EQUAL_STRING("LLLVVVV  LLVVVV", classes("PC=A1B2  S=3FF0").c_str());
+    TEST_ASSERT_EQUAL_STRING(" LLVVVV", classes(" X=0400").c_str());
+    TEST_ASSERT_EQUAL_STRING("LLLVV  LLLVV VVVVVVVVVV", classes("DP=20  CC=94 [E--I-Z--]").c_str());
+    TEST_ASSERT_EQUAL_STRING("LLLLL VV VV  VV VV", classes("FF90: 4C 01  C8 01").c_str());
+    TEST_ASSERT_EQUAL_STRING("LLL VV  LLLL V  LLLLLLVV", classes("MMU On  Task 1  VMODE=98").c_str());
+    TEST_ASSERT_EQUAL_STRING("LLLL L LLLLL VV  V", classes("Task 1 FFA8: 38  <").c_str());
+    TEST_ASSERT_EQUAL_STRING("LLLLL MM MM VV  MM", classes("FF00: -- -- 4C  --").c_str());
 }
 // Typing an address repaints the field and the rows, not the frame (sv_debug_invalidate).
 void test_debug_memory_page_repaints_only_the_text()
@@ -6050,10 +6149,18 @@ void test_debug_memory_page_repaints_only_the_text()
     for (int r = 0; r < kDbgDumpRows; r++) w.unread[r] = r < 6 ? 0xFFFF : 0;   // $FF00-$FF5F
     m.debug().setWindow(w);
     render(m);
+    const int x = DebugScreen::kDumpX;
     TEST_ASSERT_TRUE(shown("Memory Hex Dump"));
+    for (const char* k : {"\x1b\x1a", "Page", "\x18\x19", "Scroll", "0-F", "Address", "ENTER", "To serial", "ESC", "Back"})
+        TEST_ASSERT_TRUE_MESSAGE(drawnAt(k, UI_KEYBAR_Y + 1), k);
     TEST_ASSERT_TRUE(shown("ADDR  +0 +1 +2 +3 +4 +5 +6 +7  +8 +9 +A +B +C +D +E +F"));
-    TEST_ASSERT_TRUE(shown("FF00: -- --"));
-    TEST_ASSERT_TRUE(shown("FF70: 70 71 72 73 74 75 76 77  78 79 7A 7B 7C 7D 7E 7F"));
+    TEST_ASSERT_EQUAL_UINT16(theme().faint, find("ADDR  +0")->fg);
+    TEST_ASSERT_EQUAL_INT(0, lineAt(x, dbgRowY(0)).find("FF00: -- --"));
+    TEST_ASSERT_EQUAL_UINT16(theme().faint, fgAt(x, dbgRowY(0), 6));     // not read
+    TEST_ASSERT_EQUAL_STRING(padded("FF70: 70 71 72 73 74 75 76 77  78 79 7A 7B 7C 7D 7E 7F", kDbgRowChars).c_str(),
+                             lineAt(x, dbgRowY(7)).c_str());
+    TEST_ASSERT_EQUAL_UINT16(theme().dim, fgAt(x, dbgRowY(7), 0));
+    TEST_ASSERT_EQUAL_UINT16(theme().text, fgAt(x, dbgRowY(7), 6));
     TEST_ASSERT_TRUE(shown(" $0000 "));
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::KeyC, true);
@@ -6061,11 +6168,24 @@ void test_debug_memory_page_repaints_only_the_text()
     m.debug().setWindow(w);
     renderChanges(m);
     TEST_ASSERT_FALSE(shown("Memory Hex Dump"));
-    TEST_ASSERT_TRUE(shown(" $000C "));
-    TEST_ASSERT_TRUE(highlighted(" $000C "));
-    TEST_ASSERT_TRUE(shown("000C: -- --"));
-    const int x = DebugScreen::kDumpX;
-    assertChangesOnlyIn({{x, DebugScreen::kY, kDbgRowChars * 8, SVW_HINT_Y - DebugScreen::kY - 4}}, "a digit");
+    const Text* f = find(" $000C ");
+    TEST_ASSERT_NOT_NULL(f);
+    TEST_ASSERT_EQUAL_UINT16(theme().chip_fg, f->fg);
+    int field = 0;                                  // the field: on chip_bg
+    for (int yy = f->y; yy < f->y + 8; yy++)
+        for (int xx = f->x; xx < f->x + 56; xx++) field += px(xx, yy) == raw(theme().chip_bg);
+    TEST_ASSERT_TRUE(field > 50);
+    TEST_ASSERT_EQUAL_INT(0, lineAt(x, dbgRowY(0)).find("000C: -- --"));
+    TEST_ASSERT_EQUAL_UINT16(theme().dim, fgAt(x, dbgRowY(0), 0));          // the row's address
+    assertChangesOnlyIn({{x, DebugScreen::kY, kDbgRowChars * 8, UI_STATUS_Y - 1 - DebugScreen::kY}}, "a digit");
+    // The same address read again with a byte changed: that row only, the byte accent.
+    w.bytes[0x70] = 0xEE;
+    m.debug().setWindow(w);
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_STRING("", lineAt(x, dbgRowY(6)).c_str());
+    TEST_ASSERT_EQUAL_INT(0, lineAt(x, dbgRowY(7)).find("007C: EE 71"));
+    TEST_ASSERT_EQUAL_UINT16(theme().accent, fgAt(x, dbgRowY(7), 6));
+    TEST_ASSERT_EQUAL_UINT16(theme().text, fgAt(x, dbgRowY(7), 9));
 }
 void test_debug_dump_page_phases()
 {
@@ -6081,14 +6201,15 @@ void test_debug_dump_page_phases()
     TEST_ASSERT_TRUE(shown("Writes two hex-text files to /coco/dumps/:"));
     TEST_ASSERT_TRUE(shown("  DUMP004-CPU.txt  64KB CPU address space"));
     TEST_ASSERT_TRUE(shown("  DUMP004-RAM.txt  2048KB physical RAM"));
-    TEST_ASSERT_TRUE(shown("ENTER Save"));
-    // Running: a new frame (its hint is ESC Cancel), then only the bar as it moves.
+    TEST_ASSERT_TRUE(drawnAt("Save", UI_KEYBAR_Y + 1));
+    TEST_ASSERT_EQUAL_UINT16(theme().accent, find("[ENTER] Save")->fg);
+    // Running: a new frame (its key is ESC Cancel), then only the bar as it moves.
     v.phase = DumpPhase::Running;
     v.total = 0x10000 + 2048 * 1024;
     v.done = 0x2000;
     m.debug().setDump(v);
     renderChanges(m);
-    TEST_ASSERT_TRUE(shown("ESC Cancel"));
+    TEST_ASSERT_TRUE(drawnAt("Cancel", UI_KEYBAR_Y + 1));
     TEST_ASSERT_TRUE(shown("Writing /coco/dumps/DUMP004-CPU.txt"));
     TEST_ASSERT_TRUE(shown("  0%"));
     memcpy(g_before, g_fb, sizeof g_fb);
@@ -6098,7 +6219,12 @@ void test_debug_dump_page_phases()
     renderChanges(m);
     TEST_ASSERT_TRUE(shown("Writing /coco/dumps/DUMP004-RAM.txt"));
     TEST_ASSERT_TRUE(shown(" 50%"));
-    TEST_ASSERT_FALSE(shown("ESC Cancel"));
+    TEST_ASSERT_FALSE(shown("Cancel"));
+    // The bar: a card outline, card_lo inside, accent to the half.
+    const int barY = DebugScreen::kBarY, bx = DebugScreen::kX;
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().card), px(bx + 100, barY));
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().accent), px(bx + 100, barY + 5));
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().card_lo), px(bx + 300, barY + 5));
     memcpy(g_before, g_fb, sizeof g_fb);
     v.done += 0x2000;           // still 50%: nothing to paint
     m.debug().setDump(v);
@@ -6107,8 +6233,10 @@ void test_debug_dump_page_phases()
     v.done = v.total * 3 / 4;
     m.debug().setDump(v);
     renderChanges(m);
-    const int barY = DebugScreen::kY + 4 + 46;
     assertChangesOnlyIn({{DebugScreen::kX, barY, DebugScreen::kBarW + 8 + 4 * 8, DebugScreen::kBarH}}, "the bar");
+    memcpy(g_before, g_fb, sizeof g_fb);
+    render(m);
+    TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);      // as a whole paint
     // The ends.
     v.phase = DumpPhase::Done;
     v.kb[0] = 300;
@@ -6124,7 +6252,7 @@ void test_debug_dump_page_phases()
     renderChanges(m);
     const Text* t = find("ERROR: Cannot write the card: card full?");
     TEST_ASSERT_NOT_NULL(t);
-    TEST_ASSERT_EQUAL_HEX16(SVW_RED, t->fg);
+    TEST_ASSERT_EQUAL_HEX16(MC_ERROR, t->fg);
     TEST_ASSERT_TRUE(shown("  DUMP004-CPU.txt (300 KB)"));
     TEST_ASSERT_TRUE(shown("The file above is whole"));
 }
@@ -6424,7 +6552,7 @@ void test_cartridge_unload()
 
 void test_cartridge_screen_and_popup_paint_inside_the_box()
 {
-    g_offPalette = 0;
+    g_nonMidnight = 0;
     for (int s = 0; s < 3; s++) {
         memset(g_fb, kUntouched, sizeof g_fb);
         MenuModel m;
@@ -6452,7 +6580,7 @@ void test_cartridge_screen_and_popup_paint_inside_the_box()
         assertPaintedInside(m, std::to_string(s).c_str());
         if (s == 2) assertDialogClean(m, ("cart " + std::to_string(s)).c_str());   // Restart now?
     }
-    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_nonMidnight, "a colour that is not a Midnight base colour");
 }
 
 void test_cart_icons_stay_in_their_slot()
@@ -6472,7 +6600,7 @@ void test_cart_icons_stay_in_their_slot()
 }
 void test_debug_and_cartridge_paint_inside_the_box()
 {
-    g_offPalette = 0;
+    g_nonMidnight = 0;
     for (int s = 0; s < 6; s++) {
         memset(g_fb, kUntouched, sizeof g_fb);
         MenuModel m;
@@ -6495,7 +6623,7 @@ void test_debug_and_cartridge_paint_inside_the_box()
         render(m);
         assertPaintedInside(m, std::to_string(s).c_str());
     }
-    TEST_ASSERT_EQUAL_MESSAGE(0, g_offPalette, "a colour the menu did not use before");
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_nonMidnight, "a colour that is not a Midnight base colour");
 }
 // --- Phase 3: the list screens in the Midnight style ------------------------------------
 
@@ -6819,23 +6947,8 @@ void test_every_row_has_its_help()
     }
 }
 
-// A list screen, then an old one (the Browser, the Key Mapper), then back: the old screen has
-// black around its box (no Midnight left), and back the frame is whole again.
-static void assertOldScreenClean(const char* what)
-{
-    for (int y = 0; y < H; y++)
-        for (int x = 0; x < W; x++) {
-            const bool inside = x >= SVW_BOX_X && x < SVW_BOX_X + SVW_BOX_W && y >= SVW_BOX_Y && y < SVW_BOX_Y + SVW_BOX_H;
-            if (inside) continue;
-            if (px(x, y) != raw(MC_K)) {
-                char msg[96];
-                snprintf(msg, sizeof msg, "%s: pixel (%d, %d) is %02X", what, x, y, px(x, y));
-                TEST_FAIL_MESSAGE(msg);
-            }
-        }
-    TEST_ASSERT_EQUAL_HEX8(raw(SVW_DKBLUE), px(SVW_BOX_X + 1, SVW_BOX_Y));          // the box, whole
-    TEST_ASSERT_EQUAL_HEX8(raw(SVW_GREEN), px(SVW_BOX_X + 2, SVW_BOX_Y + SVW_BOX_H - 2));
-}
+// A list screen, then About and the Key Mapper, then back: each paints its window over the last
+// one's, as a whole paint of it would leave the buffer.
 void test_a_list_screen_to_an_old_screen_and_back_paints_cleanly()
 {
     touch(g_root, "A.DSK");
@@ -6862,7 +6975,8 @@ void test_a_list_screen_to_an_old_screen_and_back_paints_cleanly()
     m.key(MenuKey::Esc, true);
     openTile(m, MenuTile::About);
     renderChanges(m);
-    assertOldScreenClean("about");
+    assertMidnightFrame("about");
+    fresh("about");
     m.key(MenuKey::Esc, true);
     openTile(m, MenuTile::Disks);
     renderChanges(m);
@@ -6882,7 +6996,8 @@ void test_a_list_screen_to_an_old_screen_and_back_paints_cleanly()
     m.key(MenuKey::Enter, true);
     TEST_ASSERT_TRUE(m.screen() == MenuScreen::KeyMapper);
     renderChanges(m);
-    assertOldScreenClean("key mapper");
+    assertMidnightFrame("key mapper");
+    fresh("key mapper");
     m.key(MenuKey::Esc, true);
     TEST_ASSERT_TRUE(m.screen() == MenuScreen::Keyboard);
     renderChanges(m);
@@ -7356,6 +7471,247 @@ void test_disks_and_browser_stay_in_their_write_budget()
     assertCost(paintCost(m), 594L * 20 + 1500 + UI_FL_ROWS * frow + sb + pos, 1500, "browser folder");
 }
 
+// --- Phase 5: About, the Key Mapper and Debug in the Midnight style ------------------------
+
+// Every screen, as a place to go from the main menu.
+enum class Scr { Main, Disks, Browser, Cartridge, Setup, Machine, Keyboard, Network, Wifi, DriveWire, About,
+                 KmList, KmTest, KmCapture, DbgStatus, DbgMemory, DbgDump, Count };
+static void debugPage(MenuModel& m, DebugPage p)
+{
+    for (int i = 0; i < 3 && m.debug().page() != p; i++) m.key(MenuKey::Right, true);
+    TEST_ASSERT_TRUE(m.debug().page() == p);
+}
+// From wherever m is to the main menu, as Esc (and menu.cpp's CloseList) takes it.
+static void toMain(MenuModel& m)
+{
+    for (int i = 0; i < 10 && m.screen() != MenuScreen::Main; i++)
+        if (m.key(MenuKey::Esc, true) == MenuAct::CloseList) m.hideList();
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
+}
+// From the main menu to s, with something on show; nothing painted on the way.
+static void openScr(MenuModel& m, emu::KeyRemap& remap, Scr s)
+{
+    switch (s) {
+    case Scr::Main:      break;
+    case Scr::Disks:     openTile(m, MenuTile::Disks); break;
+    case Scr::Browser:
+        openTile(m, MenuTile::Disks);
+        TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::ListDisks);
+        browse(m, "/");
+        break;
+    case Scr::Cartridge: openTile(m, MenuTile::Cartridge); break;
+    case Scr::Setup:     openTile(m, MenuTile::Setup); break;
+    case Scr::Machine:   openTile(m, MenuTile::Machine); break;
+    case Scr::Keyboard:  openKeyboardRow(m, KeyboardRow::Mode); break;
+    case Scr::Network:   openNetworkRow(m, NetworkRow::Network); break;
+    case Scr::Wifi:      openWifiScreen(m); break;
+    case Scr::DriveWire: openDwScreen(m); break;
+    case Scr::About:     openTile(m, MenuTile::About); break;
+    case Scr::KmList:
+    case Scr::KmTest:
+    case Scr::KmCapture:
+        openKeyMapper(m, remap);
+        if (s == Scr::KmTest) {
+            m.key(MenuKey::KeyT, true);
+            m.rawKey(0x1C, 20, true, "A", "A");
+            m.rawKey(0x21, 77, true, "F7", "x");
+        } else if (s == Scr::KmCapture) {
+            goToKey(m, "@");
+            m.key(MenuKey::Enter, true);
+        } else {
+            goToKey(m, ";");
+        }
+        break;
+    default: {
+        openTile(m, MenuTile::Debug);
+        const DebugPage p = s == Scr::DbgStatus ? DebugPage::Status : s == Scr::DbgMemory ? DebugPage::Memory : DebugPage::DumpRam;
+        debugPage(m, p);
+        m.debug().setState(sampleState(true));
+        DebugWindow w;
+        w.addr = m.debug().addr();
+        for (int i = 0; i < kDbgDumpBytes; i++) w.bytes[i] = uint8_t(i * 7);
+        m.debug().setWindow(w);
+        DumpView v;
+        snprintf(v.name, sizeof v.name, "DUMP001");
+        m.debug().setDump(v);
+        break;
+    }
+    }
+}
+
+// Every screen to every other: the second paints over the first exactly what a whole paint of
+// it leaves (nothing of the first shows through), in the Midnight colours only, black outside.
+void test_every_screen_to_every_other_paints_cleanly()
+{
+    touch(g_root, "A.DSK");
+    memset(g_fb, kUntouched, sizeof g_fb);
+    g_nonMidnight = 0;
+    MenuModel m;
+    emu::KeyRemap remap;
+    remap.set(15, 0x21, 77);
+    fillValues(m);
+    render(m);
+    for (int a = 0; a < int(Scr::Count); a++)
+        for (int b = 0; b < int(Scr::Count); b++) {
+            const std::string what = std::to_string(a) + " -> " + std::to_string(b);
+            toMain(m);
+            openScr(m, remap, Scr(a));
+            renderChanges(m);
+            toMain(m);
+            openScr(m, remap, Scr(b));
+            renderChanges(m);
+            assertMidnightFrame(what.c_str());
+            memcpy(g_before, g_fb, sizeof g_fb);
+            render(m);
+            TEST_ASSERT_EQUAL_MEMORY_MESSAGE(g_before, g_fb, sizeof g_fb, what.c_str());
+        }
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_nonMidnight, "a colour that is not a Midnight base colour");
+}
+
+// The Key Mapper's views and the Debug pages after a change paint as a whole paint would: a
+// move, a popup closing, the capture cancelled, the test view's lines, a page change, a dump.
+void test_key_mapper_and_debug_changes_paint_cleanly()
+{
+    memset(g_fb, kUntouched, sizeof g_fb);
+    MenuModel m;
+    emu::KeyRemap remap;
+    remap.set(13, 0x21, 77);
+    openKeyMapper(m, remap);
+    render(m);
+    auto fresh = [&m](const char* what) {
+        assertMidnightFrame(what);
+        memcpy(g_before, g_fb, sizeof g_fb);
+        render(m);
+        TEST_ASSERT_EQUAL_MEMORY_MESSAGE(g_before, g_fb, sizeof g_fb, what);
+    };
+    for (MenuKey k : {MenuKey::Right, MenuKey::Down, MenuKey::Down, MenuKey::Left, MenuKey::Up}) {
+        m.key(k, true);
+        renderChanges(m);
+        fresh("km move");
+    }
+    goToKey(m, ";");
+    m.key(MenuKey::Enter, true);                // Choose
+    renderChanges(m);
+    m.key(MenuKey::Down, true);
+    renderChanges(m);
+    m.key(MenuKey::Esc, true);                  // closed: the keyboard back
+    renderChanges(m);
+    fresh("km popup closed");
+    goToKey(m, "@");
+    m.key(MenuKey::Enter, true);                // Capture
+    renderChanges(m);
+    fresh("km capture");
+    m.key(MenuKey::Esc, true);
+    renderChanges(m);
+    fresh("km capture cancelled");
+    m.key(MenuKey::KeyT, true);                 // Test
+    renderChanges(m);
+    fresh("km test");
+    m.rawKey(0x1C, 20, true, "A", "A");
+    renderChanges(m);
+    fresh("km test, a key");
+    m.rawKey(0x32, 21, true, std::string(30, 'B').c_str(), "SHIFT+B");
+    renderChanges(m);
+    fresh("km test, a longer one");
+    m.rawKey(0x12, 30, false, "X", "X");
+    renderChanges(m);
+    fresh("km test, a shorter one");
+    m.key(MenuKey::Esc, true);
+    renderChanges(m);
+    fresh("km back to the list");
+    // Debug: each page, and back round.
+    toMain(m);
+    openTile(m, MenuTile::Debug);
+    m.debug().setState(sampleState(true));
+    renderChanges(m);
+    fresh("debug");
+    for (int i = 0; i < 4; i++) {
+        m.key(MenuKey::Right, true);
+        DebugWindow w;
+        w.addr = m.debug().addr();
+        m.debug().setWindow(w);
+        renderChanges(m);
+        fresh(("debug page " + std::to_string(i)).c_str());
+    }
+    m.debug().setState(sampleState(false));
+    renderChanges(m);
+    fresh("debug new state");
+}
+
+// What the Phase 5 screens write (Task 63's counter): an entry about the window's area once
+// (the header's faux bold twice), a Key Mapper move its two keys and the info lines, a test-view
+// key its two lines, a Debug update the lines that changed.
+void test_phase5_screens_stay_in_their_write_budget()
+{
+    const long win = 143000;
+    MenuModel m;
+    fillValues(m);
+    m.reopen();
+    paintCost(m);
+    openTile(m, MenuTile::About);
+    assertCost(paintCost(m), win, 2500, "about from main");
+    m.key(MenuKey::Esc, true);
+    paintCost(m);
+    openTile(m, MenuTile::Debug);
+    m.debug().setState(sampleState(true));
+    // Twice: the header's faux bold, a long title here ("CPU / GIME Status").
+    assertCost(paintCost(m), win, 2500, "debug from main");
+    // A new snapshot with one value changed: that line (60 cells of 8x8).
+    DebugState s = sampleState(true);
+    s.r.a = 0x99;
+    m.debug().setState(s);
+    assertCost(paintCost(m), 60 * 64, 0, "debug status update");
+    // And the next: that line again (its accent goes), nothing else.
+    m.debug().setState(s);
+    assertCost(paintCost(m), 60 * 64, 0, "debug status, accent cleared");
+    m.debug().setState(s);
+    assertCost(paintCost(m), 0, 0, "debug status, the same");
+    m.key(MenuKey::Right, true);                // Memory
+    DebugWindow w;
+    m.debug().setWindow(w);
+    assertCost(paintCost(m), win, 2500, "debug page change");
+    // A digit: the field (7 cells) and the 8 rows (55 cells each).
+    m.key(MenuKey::Key1, true);
+    w.addr = m.debug().addr();
+    m.debug().setWindow(w);
+    assertCost(paintCost(m), 7 * 64 + 8 * 55 * 64, 0, "debug address digit");
+    m.key(MenuKey::Right, true);                // the dump
+    DumpView v;
+    snprintf(v.name, sizeof v.name, "DUMP001");
+    m.debug().setDump(v);
+    paintCost(m);
+    v.phase = DumpPhase::Running;
+    v.total = 1000;
+    v.done = 100;
+    m.debug().setDump(v);
+    paintCost(m);
+    v.done = 200;
+    m.debug().setDump(v);
+    // The bar's new part (10% of 396, 8 high) and the percentage (4 cells).
+    assertCost(paintCost(m), 40 * 8 + 4 * 64, 0, "dump step");
+    // The Key Mapper.
+    MenuModel k;
+    emu::KeyRemap remap;
+    openKeyMapper(k, remap);
+    paintCost(k);
+    k.key(MenuKey::Esc, true);
+    paintCost(k);
+    k.key(MenuKey::Enter, true);
+    assertCost(paintCost(k), win, 2500, "key mapper from keyboard");
+    long keys = 0;
+    for (int i = 0; i < kKb.count; i++) keys = std::max(keys, long(kKb.keys[i].w) * KB_KEY_H);
+    for (MenuKey key : {MenuKey::Right, MenuKey::Down, MenuKey::Down, MenuKey::Right, MenuKey::Up}) {
+        k.key(key, true);
+        assertCost(paintCost(k), 2 * keys + 2 * KB_INFO_COLS * 64, 0, "key mapper move");
+    }
+    k.key(MenuKey::KeyT, true);
+    assertCost(paintCost(k), win, 2500, "key mapper test");
+    k.rawKey(0x1C, 20, true, "A", "A");
+    const long band = long(km_test_line_rect(0).w) * km_test_line_rect(0).h;
+    assertCost(paintCost(k), 2 * band, 0, "test key");
+    assertCost(paintCost(k), 0, 0, "test, nothing new");
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -7452,7 +7808,7 @@ int main(int, char**)
     RUN_TEST(test_main_menu_frame_badges_and_strip);
     RUN_TEST(test_main_menu_repaints_a_badge_or_a_drive_alone);
     RUN_TEST(test_dialogs_fit_and_titles_are_cut);
-    RUN_TEST(test_an_old_screen_after_the_main_menu_has_black_around_its_box);
+    RUN_TEST(test_about_after_the_main_menu_paints_its_window);
     RUN_TEST(test_a_row_move_repaints_only_the_two_rows);
     RUN_TEST(test_a_value_change_repaints_only_its_row);
     RUN_TEST(test_perf_row_has_the_speedometer_icon);
@@ -7564,6 +7920,7 @@ int main(int, char**)
     RUN_TEST(test_debug_memory_page_address_keys);
     RUN_TEST(test_debug_keys_while_dumping);
     RUN_TEST(test_debug_status_page_shows_the_snapshot);
+    RUN_TEST(test_debug_line_classes);
     RUN_TEST(test_debug_memory_page_repaints_only_the_text);
     RUN_TEST(test_debug_dump_page_phases);
     RUN_TEST(test_cart_config_parse);
@@ -7597,5 +7954,8 @@ int main(int, char**)
     RUN_TEST(test_a_long_file_name_is_cut_before_its_badges);
     RUN_TEST(test_browser_scrollbar_follows_the_page);
     RUN_TEST(test_disks_and_browser_stay_in_their_write_budget);
+    RUN_TEST(test_every_screen_to_every_other_paints_cleanly);
+    RUN_TEST(test_key_mapper_and_debug_changes_paint_cleanly);
+    RUN_TEST(test_phase5_screens_stay_in_their_write_budget);
     return UNITY_END();
 }

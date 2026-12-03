@@ -508,6 +508,7 @@ public:
         else snprintf(desc, sizeof desc, "%s", describe ? describe : "");
         memcpy(kmTest_[0], kmTest_[1], sizeof kmTest_[0]);
         snprintf(kmTest_[1], sizeof kmTest_[1], "%s -> %s", name ? name : "", desc);
+        kmTestDirty_ = true;
         return MenuAct::None;
     }
     // Where the user is in the Key Mapper, for the tests.
@@ -867,13 +868,6 @@ public:
     template<class C>
     void render(C& c)
     {
-        // The screens not yet restyled paint only their 560x192 box: after a Midnight screen,
-        // which has its window and header around it, the rest goes black again first.
-        if (full_ && midnightShown_ && !midnightScreen()) {
-            c.fillScreen(menudraw::MC_K);
-            midnightShown_ = false;
-            blackOutside_ = true;
-        }
         if (screen_ == MenuScreen::KeyMapper) {
             renderKeymap(c);
             return;
@@ -891,6 +885,15 @@ public:
                 full_ = false;
                 debug_.invalidate();
             }
+            // A new page (or a dump's new phase): the window, the header with the page's name and
+            // its keys, around the page that render() paints whole next.
+            if (debug_.frameStale()) {
+                menudraw::UiKey keys[DebugScreen::kKeysMax];
+                const int n = debug_.keys(keys);
+                const menudraw::UiRect holes[2] = {menudraw::ui_body_rect(), menudraw::ui_status_line_rect()};
+                paintFrame(c, keys, n, holes, 2);
+            }
+            paintHeaderChanges(c);
             debug_.render(c);
             return;
         }
@@ -1332,19 +1335,7 @@ private:
     void markMain(uint16_t bits)
     {
         if (screen_ == MenuScreen::Main) mainDirty_ |= bits;
-        else if (midnightScreen()) hdrDirty_ |= bits & (kMainHeader | kMainWifi);
-    }
-    // The screens in the Midnight style (the main menu, the list screens, Disks, the Browser,
-    // WiFi and DriveWire): they paint the whole window. The rest (About, Key Mapper, Debug)
-    // their old box.
-    bool midnightScreen() const
-    {
-        switch (screen_) {
-        case MenuScreen::About:
-        case MenuScreen::KeyMapper:
-        case MenuScreen::Debug: return false;
-        default:                return true;
-        }
+        else hdrDirty_ |= bits & (kMainHeader | kMainWifi);
     }
     bool wifiConnected() const { return wifiState_ == WifiState::Connected; }
     // The rows that show the Network setting: its own, DriveWire's (On (Network Off)) and
@@ -1595,13 +1586,20 @@ private:
         menudraw::kb_draw_key(c, i, selected, kmCustom(menudraw::kKb.keys[i]));
     }
 
-    // sv_keymap_render: the whole screen, or only the two keys that changed and the info.
+    // The Key Mapper's keys (STYLE_GUIDE 5.5: today's hint keys as keycaps), and the test view's.
+    static constexpr menudraw::UiKey kKmKeys[5] = {
+        {"\x18\x19\x1b\x1a", "Select key"}, {"ENTER", "Remap"}, {"T", "Test"}, {"C", "Clear all"}, {"ESC", "Back"}};
+    static constexpr menudraw::UiKey kKmTestKeys[1] = {{"ESC", "Back"}};
+
+    // sv_keymap_render: the whole screen (the frame around the case, the info lines and the
+    // status line, then those), or only the two keys that changed and the info.
     template<class C>
     void paintKmList(C& c)
     {
         using namespace menudraw;
         if (kmDrawn_ < 0) {
-            sv_render_wide_frame(c, "Key Mapper", kKeymapHint);
+            const UiRect holes[4] = {kb_case_rect(), kb_info_rect(0), kb_info_rect(1), ui_status_line_rect()};
+            paintFrame(c, kKmKeys, 5, holes, 4);
             kmHintDirty_ = true;
             kb_draw_case(c);
             for (int i = 0; i < kKb.count; i++) paintKmKey(c, i, i == kmSel_);
@@ -1653,10 +1651,19 @@ private:
             kmInvalidate();
         }
         if (kmState_ == KmState::Test) {
-            const char* const lines[2] = {kmTest_[0], kmTest_[1]};
-            if (!kmTestFrame_) kmHintDirty_ = true;
-            km_draw_test(c, !kmTestFrame_, lines);
+            // The frame and the title once, then the two lines when a key changed them.
+            if (!kmTestFrame_) {
+                const UiRect holes[4] = {km_test_title_rect(), km_test_line_rect(0), km_test_line_rect(1),
+                                         ui_status_line_rect()};
+                paintFrame(c, kKmTestKeys, 1, holes, 4);
+                ui_text_band(c, 2, "Press any key to test", km_test_title_rect(), theme().faint, theme().win);
+                kmHintDirty_ = true;
+                kmTestDirty_ = true;
+            }
+            if (kmTestDirty_)
+                for (int i = 0; i < 2; i++) km_draw_test_line(c, i, kmTest_[i]);
             kmTestFrame_ = true;
+            kmTestDirty_ = false;
         } else if (kmState_ == KmState::Capture) {
             // The keyboard first: this window is smaller than the "which character" popup.
             if (!kmCapDrawn_) {
@@ -1676,30 +1683,18 @@ private:
             if (kmPop_ != KmPopup::None) paintKmPopup(c);
         }
         paintKmStatus(c);
+        paintHeaderChanges(c);
     }
 
-    // The status (a failed save, say) takes the place of the hint line until the next key,
-    // which clears it; the hint comes back then. Repainted only when it changes.
+    // The status (a failed save, say) shows on the status line until the next key, which clears
+    // it. Painted with each frame, then only when it changes.
     template<class C>
     void paintKmStatus(C& c)
     {
-        using namespace menudraw;
-        const char* want = status_;
-        if (!kmHintDirty_ && strcmp(kmHint_, want) == 0) return;
-        if (!want[0] && kmHintDirty_) {          // the frame's own hint is on show
-            kmHint_[0] = 0;
-            kmHintDirty_ = false;
-            return;
-        }
+        if (!kmHintDirty_ && strcmp(kmHint_, status_) == 0) return;
         kmHintDirty_ = false;
-        strcpy(kmHint_, want);
-        c.fillRect(SVW_BOX_X + 4, SVW_HINT_Y - 1, SVW_BOX_W - 8, 10, SVW_GREEN);
-        c.setTextFont(0);
-        c.setTextDatum(TC_DATUM);
-        c.setTextColor(SVW_BLACK, SVW_GREEN);
-        c.drawString(want[0] ? want : (kmState_ == KmState::Test ? "Press keys   ESC Back" : kKeymapHint),
-                     SVW_BOX_X + SVW_BOX_W / 2, SVW_HINT_Y);
-        c.setTextDatum(TL_DATUM);
+        strcpy(kmHint_, status_);
+        menudraw::ui_status_line(c, kmHint_);
     }
 
     // --- the WiFi screen: sv_wifi.cpp -------------------------------------------------
@@ -2545,7 +2540,10 @@ private:
             firmwareBuildDate(date, buildDate_);
             snprintf(ver, sizeof ver, "v" FIRMWARE_VERSION "  Build %s", date);
             snprintf(stats, sizeof stats, "Heap:%uK  PSRAM:%uK", heapK_, psramK_);
-            about_render(c, ver, stats);
+            static constexpr UiKey kKeys[2] = {{"ESC", "Back"}, {"F3", "Exit"}};
+            const UiRect body = ui_body_rect();
+            paintFrame(c, kKeys, 2, &body, 1);
+            ui_about(c, ver, stats);
             return;
         }
         case MenuScreen::Browser:
@@ -2599,6 +2597,7 @@ private:
             break;
         }
         case MenuScreen::About:
+            paintHeaderChanges(c);
             break;
         case MenuScreen::Browser: {
             // Another folder: the path chip, the rows, the scrollbar, the position. A page: the
@@ -2642,7 +2641,7 @@ private:
         }
     }
 
-    // --- the Midnight frame and header (STYLE_GUIDE 2, 2.1), on every restyled screen ----------
+    // --- the Midnight frame and header (STYLE_GUIDE 2, 2.1), on every screen ----------------------
 
     // The header's title: today's screen titles; MENU on the main menu.
     const char* screenTitle() const
@@ -2656,6 +2655,9 @@ private:
         case MenuScreen::Network:   return "Network";
         case MenuScreen::Wifi:      return !netRunning_ || wfView_ == WifiView::Main ? "WiFi" : "Config WiFi";
         case MenuScreen::DriveWire: return "DriveWire setup";
+        case MenuScreen::About:     return "About";
+        case MenuScreen::KeyMapper: return kmState_ == KmState::Test ? "Key Mapper Test" : "Key Mapper";
+        case MenuScreen::Debug:     return debug_.title();
         default:                    return "Settings";
         }
     }
@@ -2678,7 +2680,7 @@ private:
         hdrDirty_ = 0;
     }
 
-    // A restyled screen's frame: the window (black around it the first time, or after the
+    // A screen's frame: the window (black around it the first time, or after the
     // buffer was unknown), the header, the footer's separator and these keys.
     // holes: what the caller paints whole right after, left out of the window's fill.
     template<class C>
@@ -2686,7 +2688,7 @@ private:
     {
         const char* const chips[3] = {"CoCo 3", cpu6309Applied_ ? "6309" : "6809", ram2MApplied_ ? "2048K" : "512K"};
         menudraw::ui_frame(c, !blackOutside_, screenTitle(), chips, 3, sd_, wifiConnected(), keys, nkeys, holes, nholes);
-        blackOutside_ = midnightShown_ = true;
+        blackOutside_ = true;
         hdrDirty_ = 0;
     }
 
@@ -2717,7 +2719,7 @@ private:
         holes[n++] = ui_keybar_rect();
         for (int d = 0; d < kMenuDrives; d++) holes[n++] = ui_strip_rect(d);
         ui_window(c, !blackOutside_, holes, n, UI_FOOT_SEP_Y_MAIN, theme().foot);
-        blackOutside_ = midnightShown_ = true;
+        blackOutside_ = true;
         hdrDirty_ = 0;
         paintHeader(c);
         for (int i = 0; i < kTiles; i++) paintTile(c, i, i == tile_);
@@ -3105,7 +3107,7 @@ private:
         h[UI_HEADER_HOLES + 1] = ui_fl_rect();
         h[UI_HEADER_HOLES + 2] = ui_status_line_rect();
         ui_window(c, !blackOutside_, h, UI_HEADER_HOLES + 3, UI_FOOT_SEP_Y);
-        blackOutside_ = midnightShown_ = true;
+        blackOutside_ = true;
         hdrDirty_ = 0;
         paintBrowserHeader(c);
         ui_keybar(c, drive_ == kMenuCartSlot ? kCartKeys : kKeys, 5);
@@ -3292,14 +3294,15 @@ private:
     KmPopup kmPop_ = KmPopup::None;
     int kmSel_ = 0, kmCapture_ = 0, kmPopSel_ = 0;
     uint16_t kmPendingId_ = 0, kmPendingVk_ = 0;
-    char kmHint_[kMenuCols + 1] = {};      // what the hint line shows: the hint, or the status
-    bool kmHintDirty_ = false;             // a frame was painted: its hint is the default
+    char kmHint_[kMenuCols + 1] = {};      // what the status line shows
+    bool kmHintDirty_ = false;             // a frame was painted: its status line is not yet
     char kmMsg_[menudraw::SVP_MSG_COLS + 1] = {};
     char kmTest_[2][36] = {};
     // What is on the screen: the key drawn as selected (-1 = all of it), the popup row,
     // the Test screen's frame, the Capture window.
     int kmDrawn_ = -1, kmPopDrawn_ = -1;
     bool kmTestFrame_ = false, kmCapDrawn_ = false;
+    bool kmTestDirty_ = false;             // a key was pressed on the test view: its lines changed
     MenuScreen screen_ = MenuScreen::Main;
     MenuPopup popup_ = MenuPopup::None;
     int tile_ = 0, row_ = 0, popSel_ = 0;
@@ -3363,7 +3366,6 @@ private:
     int popDrawnH_ = 0;                    // the height of the popup box on show, 0 for none
     menudraw::UiRect dlgDrawn_ = {0, 0, 0, 0};
     bool sd_ = false;                      // the card is mounted (the header's SD glyph)
-    bool midnightShown_ = false;           // a Midnight screen is on the buffer: an old one clears it first
     bool blackOutside_ = false;            // outside the window is black (the buffer is not unknown)
     uint16_t hdrDirty_ = 0;                // kMainHeader / kMainWifi on the other Midnight screens
     char drawnStatus_[kMenuCols + 1] = {};
