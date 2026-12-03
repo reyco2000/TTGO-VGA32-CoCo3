@@ -7,7 +7,8 @@
 // machine has no ACIA. As the source, each page's frame is painted once and only its text
 // is written again after that (sv_debug_invalidate), so typing an address does not flicker;
 // now only the lines that changed, on the Midnight window (STYLE_GUIDE 7.5): the page's name
-// in the header, its keys in the key bar, labels dim, values text, changed values accent.
+// in the header, its keys in the key bar, labels dim, values text, changed values accent; the
+// Memory page as a table of outlined cells, of which a new read repaints only those that change.
 //
 // What it knows nothing of: the machine and the card. menu.cpp reads the machine on core 1
 // (the same request slot as /api/registers and /api/mem) into DebugState and DebugWindow,
@@ -54,7 +55,8 @@ struct DebugWindow {
 inline uint16_t dbgRollAddr(uint16_t addr, int nibble) { return uint16_t(addr << 4 | (nibble & 15)); }
 
 // dump_render's row: "AAAA: " then 8 bytes, a gap, 8 bytes; "--" for a byte not read.
-// out holds 56 characters and the NUL.
+// out holds 56 characters and the NUL. (The screen draws the bytes in a table since Task 65c;
+// this stays the source's row as text.)
 constexpr int kDbgRowChars = 55;
 inline int dbgScreenRow(char* out, size_t cap, uint16_t addr, const uint8_t* b, uint16_t unread)
 {
@@ -478,8 +480,29 @@ public:
 
     // The screen's layout, for the tests: sv_debug.cpp's, under the Midnight header.
     static constexpr int kX = 80, kY = menudraw::UI_BODY_Y + 12, kLh = 10;
-    // The Memory page's 55 columns, centred in the window.
-    static constexpr int kDumpX = menudraw::UI_WX + (menudraw::UI_WW - kDbgRowChars * 8) / 2;
+    // The Memory page (Task 65c): the address line at kY, then a table centred in the window: a
+    // header row (+0 .. +F) and the 8 rows, an address column ($XXXX) and 16 byte cells. Every
+    // cell has a 1-px rule on its top and left (the table's right and bottom edges close it):
+    // the outer box, the address column's rule, the header's and every 4th byte's are card, the
+    // rest a light grid in panel. A cell's 8x8 text sits 4 px in from its rules.
+    static constexpr int kTabAddrW = 49, kTabCellW = 23, kTabRowH = 15;
+    static constexpr int kTabW = kTabAddrW + kDbgDumpCols * kTabCellW + 1;
+    static constexpr int kTabH = (kDbgDumpRows + 1) * kTabRowH + 1;
+    static constexpr int kTabX = menudraw::UI_WX + (menudraw::UI_WW - kTabW) / 2, kTabY = kY + 16;
+    // The address line: "Addr:", the field (7 cells), the reminder.
+    static constexpr int kAddrCols = 6 + 7 + 20;
+    // x of the rule left of byte column i (16: the table's right edge); y of the rule over row r
+    // (-1: the header; kDbgDumpRows: the bottom edge).
+    static constexpr int tabColX(int i) { return kTabX + kTabAddrW + i * kTabCellW; }
+    static constexpr int tabRowY(int r) { return kTabY + (r + 1) * kTabRowH; }
+    // Where a cell's text goes: byte column i (-1: the address, 5 cells; the header's "Addr" 4,
+    // centred) of row r (-1: the header).
+    static constexpr menudraw::UiRect tabText(int r, int i)
+    {
+        return i >= 0 ? menudraw::UiRect{tabColX(i) + 4, tabRowY(r) + 4, 16, 8}
+               : r < 0 ? menudraw::UiRect{kTabX + 9, tabRowY(r) + 4, 32, 8}
+                       : menudraw::UiRect{kTabX + 5, tabRowY(r) + 4, 40, 8};
+    }
     static constexpr int kBarW = 400, kBarH = 12;
     static constexpr int kLinesMax = 12;
     // The dump page's lines start 4 lower; its bar is 46 under them, the percentage after it.
@@ -514,8 +537,8 @@ private:
             for (int i = 0; i < kDbgStatusLines; i++) out[n++] = {kX, statusY(i), kDbgCols * 8, 8};
             break;
         case DebugPage::Memory:
-            out[n++] = {kDumpX, kY, kDbgRowChars * 8, 8};
-            for (int r = 0; r <= kDbgDumpRows; r++) out[n++] = {kDumpX, memRowY(r - 1), kDbgRowChars * 8, 8};
+            out[n++] = {kTabX, kY, kAddrCols * 8, 8};
+            out[n++] = {kTabX, kTabY, kTabW, kTabH};       // paintGrid's, with holes for the text
             break;
         default:
             for (int i = 0; i < dumpLines(); i++) out[n++] = {kX, dumpLineY(i), kDbgCols * 8, 8};
@@ -527,8 +550,6 @@ private:
         }
         return n;
     }
-    // The Memory page: the address line, the column heading (row -1), the 8 rows.
-    static int memRowY(int r) { return kY + kLh + 4 + (r + 1) * kLh; }
 
     // One text line in fg on win, padded with spaces to cols, so it covers a longer one (dbg_text).
     template<class C>
@@ -602,19 +623,73 @@ private:
         stateNew_ = false;
     }
 
+    // The table's rules and the cells' padding, each pixel once, with holes for every cell's text
+    // (painted after it). A rule row is card or panel across, card where a card column crosses it.
+    template<class C>
+    static void paintGrid(C& c)
+    {
+        using namespace menudraw;
+        const MenuTheme& t = theme();
+        const auto heavyCol = [](int i) { return i % 4 == 0; };     // 0, 4, 8, 12, 16 (the edge)
+        for (int y = kTabY; y < kTabY + kTabH; y++) {
+            const int rel = (y - kTabY) % kTabRowH, r = (y - kTabY) / kTabRowH - 1;
+            UiSpan s[kDbgDumpCols + 3];
+            UiRect holes[kDbgDumpCols + 1];
+            int n = 0, nh = 0;
+            if (rel == 0) {
+                const bool heavy = r == -1 || r == 0 || r == kDbgDumpRows;
+                s[n++] = {kTabX, kTabX + kTabW - 1, heavy ? t.card : t.panel};
+                if (!heavy) {
+                    s[n++] = {kTabX, kTabX, t.card};
+                    for (int i = 0; i <= kDbgDumpCols; i += 4) s[n++] = {tabColX(i), tabColX(i), t.card};
+                }
+            } else {
+                s[n++] = {kTabX, kTabX + kTabW - 1, t.win};
+                s[n++] = {kTabX, kTabX, t.card};
+                for (int i = 0; i <= kDbgDumpCols; i++) s[n++] = {tabColX(i), tabColX(i), heavyCol(i) ? t.card : t.panel};
+                if (rel >= 4 && rel < 12)
+                    for (int i = -1; i < kDbgDumpCols; i++) holes[nh++] = tabText(r, i);
+            }
+            ui_spans(c, y, s, n, holes, nh);
+        }
+    }
+    // Byte i of row r of the window on show, in its colour: faint not read, accent changed.
+    template<class C>
+    static void paintByte(C& c, int r, int i, const DebugWindow& w, uint16_t fg)
+    {
+        char b[3] = {'-', '-', 0};
+        if (!(w.unread[r] & (1u << i))) {
+            static const char kHex[] = "0123456789ABCDEF";
+            const uint8_t v = w.bytes[r * kDbgDumpCols + i];
+            b[0] = kHex[v >> 4];
+            b[1] = kHex[v & 15];
+        }
+        const menudraw::UiRect at = tabText(r, i);
+        menudraw::ui_text_on(c, 1, b, at.x, at.y, fg, menudraw::theme().win);
+    }
+
     template<class C>
     void paintMemory(C& c, bool full)
     {
         using namespace menudraw;
         const MenuTheme& t = theme();
-        const int x = kDumpX;
-        char buf[kDbgCols + 8], was[kDbgCols + 8];
+        const int x = kTabX;
+        char buf[16];
         // The address line: "Addr:" dim, the field (it always takes hex digits) a chip, the
-        // reminder dim; the field alone when the address changes.
+        // reminder dim; the field alone when the address changes. The table's rules and header
+        // once, with the frame.
         if (full) {
             text(c, x, kY, "Addr:", t.dim, 6);
-            text(c, x + 13 * 8, kY, " (type 4 hex digits)", t.dim, kDbgRowChars - 13);
-            text(c, x, memRowY(-1), "ADDR  +0 +1 +2 +3 +4 +5 +6 +7  +8 +9 +A +B +C +D +E +F", t.faint, kDbgRowChars);
+            text(c, x + 13 * 8, kY, " (type 4 hex digits)", t.dim, kAddrCols - 13);
+            paintGrid(c);
+            const UiRect a = tabText(-1, -1);
+            ui_text_on(c, 1, "Addr", a.x, a.y, t.dim, t.win);
+            for (int i = 0; i < kDbgDumpCols; i++) {
+                const char h[3] = {'+', "0123456789ABCDEF"[i], 0};
+                const UiRect at = tabText(-1, i);
+                ui_text_on(c, 1, h, at.x, at.y, t.dim, t.win);
+            }
+            memset(memAccent_, 0, sizeof memAccent_);
         }
         if (full || drawnAddr_ != addr_) {
             snprintf(buf, sizeof buf, " $%04X ", unsigned(addr_));
@@ -622,18 +697,25 @@ private:
             drawnAddr_ = addr_;
         }
         if (!full && !windowNew_) return;
-        // A change at the same address is accent; another address is a new page of rows.
-        const bool same = !full && drawnWindow_.addr == window_.addr;
+        // Another address is a new page of cells (the rules stay); at the same address a byte
+        // that changed is accent until the next read, and only the cells that change are painted.
+        const bool moved = full || drawnWindow_.addr != window_.addr;
         for (int r = 0; r < kDbgDumpRows; r++) {
-            const uint16_t bit = uint16_t(1u << r);
-            dbgScreenRow(buf, sizeof buf, uint16_t(window_.addr + r * kDbgDumpCols), window_.bytes + r * kDbgDumpCols,
-                         window_.unread[r]);
-            dbgScreenRow(was, sizeof was, uint16_t(drawnWindow_.addr + r * kDbgDumpCols),
-                         drawnWindow_.bytes + r * kDbgDumpCols, drawnWindow_.unread[r]);
-            const bool diff = full || strcmp(buf, was) != 0;
-            if (!diff && !(memAccented_ & bit)) continue;
-            const bool any = segLine(c, x, memRowY(r), buf, same && diff ? was : nullptr, kDbgRowChars);
-            memAccented_ = any ? uint16_t(memAccented_ | bit) : uint16_t(memAccented_ & ~bit);
+            if (moved) {
+                snprintf(buf, sizeof buf, "$%04X", unsigned(uint16_t(window_.addr + r * kDbgDumpCols)));
+                const UiRect a = tabText(r, -1);
+                ui_text_on(c, 1, buf, a.x, a.y, t.dim, t.win);
+            }
+            for (int i = 0; i < kDbgDumpCols; i++) {
+                const uint16_t bit = uint16_t(1u << i);
+                const bool un = window_.unread[r] & bit, wasUn = drawnWindow_.unread[r] & bit;
+                const int k = r * kDbgDumpCols + i;
+                const bool diff = moved || un != wasUn || (!un && window_.bytes[k] != drawnWindow_.bytes[k]);
+                if (!diff && !(memAccent_[r] & bit)) continue;
+                const bool acc = !moved && diff && !un;
+                paintByte(c, r, i, window_, un ? t.faint : acc ? t.accent : t.text);
+                memAccent_[r] = acc ? uint16_t(memAccent_[r] | bit) : uint16_t(memAccent_[r] & ~bit);
+            }
         }
         drawnWindow_ = window_;
         windowNew_ = false;
@@ -732,12 +814,17 @@ private:
     char note_[kDbgNoteCols + 1] = {};
     bool noteError_ = false;
     // What is painted: the frame (frameKey, -1 none), the snapshot and the window the lines show
-    // (a new one's changes are accent: accented_ and memAccented_ hold the lines that have some),
+    // (a new one's changes are accent: accented_ holds the Status lines that have some,
+    // memAccent_ the Memory cells, a bit a byte as DebugWindow's unread),
     // the address field, the dump's bar and file, the note.
     DebugState drawnState_;
     DebugWindow drawnWindow_;
     bool stateNew_ = false, windowNew_ = false, dumpNew_ = false;
-    uint16_t accented_ = 0, memAccented_ = 0, drawnAddr_ = 0;
+    uint16_t accented_ = 0, drawnAddr_ = 0;
+    uint16_t memAccent_[kDbgDumpRows] = {};
     int frame_ = -1, drawnPct_ = -1, drawnFile_ = -1;
     char drawnNote_[kDbgNoteCols + 1] = {};
 };
+static_assert(DebugScreen::kTabX >= menudraw::UI_BODY_X && DebugScreen::kTabX + DebugScreen::kTabW <= menudraw::UI_BODY_X + menudraw::UI_BODY_W,
+              "the Memory table is inside the body");
+static_assert(DebugScreen::kTabY + DebugScreen::kTabH <= menudraw::ui_status_line_rect().y, "the Memory table is over the status line");

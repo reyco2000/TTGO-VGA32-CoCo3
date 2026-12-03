@@ -305,7 +305,12 @@ snapshot shown before is `accent` until the next one. A new page (or a dump's ne
 the window; after that a new snapshot repaints only the lines that changed (or had accent), an
 address digit the field (`chip_fg` on `chip_bg`) and the rows, a dump step the new part of the bar
 (`card` outline, `card_lo`, `accent` fill) and its percentage. On the dump page the prompt is
-`accent`, `Do not remove the card` `warn`, an error RED (`MC_ERROR`). The note (`Sent to Serial`)
+`accent`, `Do not remove the card` `warn`, an error RED (`MC_ERROR`). The Memory page is a table
+of outlined cells under its address line: a header row (`+0`..`+F`) and an address column (`$XXXX`),
+both `dim`, and 16 byte cells a row, 1-px rules `card` for the box, the header, the address column
+and every 4 bytes, `panel` for the light grid between the rest; the rules are painted with the page,
+after that a digit repaints the field, the addresses and the cells' text, and a new read at the same
+address only the cells that changed (or had accent). The note (`Sent to Serial`)
 is on the status line in `warn`, `The machine did not answer` in RED. To repaint only what changed
 and to colour the changes, `DebugScreen` keeps a copy of the snapshot and the memory window on
 show (`drawnState_`, `drawnWindow_`): about 240 bytes of internal RAM (`.dram0.data`).

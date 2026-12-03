@@ -6050,7 +6050,6 @@ static int dbgStatusY(int i)
     for (int j = 0; j < i; j++) y += (j == kDbgStatusHeadCpu || j == kDbgStatusHeadGime) ? 12 : 10;
     return y;
 }
-static int dbgRowY(int r) { return DebugScreen::kY + 24 + r * 10; }
 static std::string padded(const char* s, int cols = kDbgCols) { return s + std::string(cols - strlen(s), ' '); }
 // The fg of the piece of a line drawn at column col of the line at (x, y).
 static uint16_t fgAt(int x, int y, int col)
@@ -6138,9 +6137,26 @@ void test_debug_line_classes()
     TEST_ASSERT_EQUAL_STRING("LLLL L LLLLL VV  V", classes("Task 1 FFA8: 38  <").c_str());
     TEST_ASSERT_EQUAL_STRING("LLLLL MM MM VV  MM", classes("FF00: -- -- 4C  --").c_str());
 }
-// Typing an address repaints the field and the rows, not the frame (sv_debug_invalidate).
+// The Memory page's table (Task 65c): the cell a byte's text is in, and what each pixel of the
+// table may be.
+static std::string textAt(menudraw::UiRect r)
+{
+    for (const Text& t : g_canvas.texts)
+        if (t.x == r.x && t.y == r.y) return t.s;
+    return "";
+}
+static uint16_t textFgAt(menudraw::UiRect r)
+{
+    for (const Text& t : g_canvas.texts)
+        if (t.x == r.x && t.y == r.y) return t.fg;
+    return kNoBg;
+}
+static bool inRect(int x, int y, const menudraw::UiRect& r) { return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; }
+// Typing an address repaints the field, the addresses and the cells' text, not the rules
+// (sv_debug_invalidate); a new read at the same address the cells that changed.
 void test_debug_memory_page_repaints_only_the_text()
 {
+    using D = DebugScreen;
     MenuModel m;
     openTile(m, MenuTile::Debug);
     m.key(MenuKey::Right, true);
@@ -6150,19 +6166,67 @@ void test_debug_memory_page_repaints_only_the_text()
     for (int r = 0; r < kDbgDumpRows; r++) w.unread[r] = r < 6 ? 0xFFFF : 0;   // $FF00-$FF5F
     m.debug().setWindow(w);
     render(m);
-    const int x = DebugScreen::kDumpX;
     TEST_ASSERT_TRUE(shown("Memory Hex Dump"));
     for (const char* k : {"\x1b\x1a", "Page", "\x18\x19", "Scroll", "0-F", "Address", "ENTER", "To serial", "ESC", "Back"})
         TEST_ASSERT_TRUE_MESSAGE(drawnAt(k, UI_KEYBAR_Y + 1), k);
-    TEST_ASSERT_TRUE(shown("ADDR  +0 +1 +2 +3 +4 +5 +6 +7  +8 +9 +A +B +C +D +E +F"));
-    TEST_ASSERT_EQUAL_UINT16(theme().faint, find("ADDR  +0")->fg);
-    TEST_ASSERT_EQUAL_INT(0, lineAt(x, dbgRowY(0)).find("FF00: -- --"));
-    TEST_ASSERT_EQUAL_UINT16(theme().faint, fgAt(x, dbgRowY(0), 6));     // not read
-    TEST_ASSERT_EQUAL_STRING(padded("FF70: 70 71 72 73 74 75 76 77  78 79 7A 7B 7C 7D 7E 7F", kDbgRowChars).c_str(),
-                             lineAt(x, dbgRowY(7)).c_str());
-    TEST_ASSERT_EQUAL_UINT16(theme().dim, fgAt(x, dbgRowY(7), 0));
-    TEST_ASSERT_EQUAL_UINT16(theme().text, fgAt(x, dbgRowY(7), 6));
+    TEST_ASSERT_EQUAL_INT(0, g_nonMidnight);
+    // The table is inside the body, over the status line.
+    const UiRect body = ui_body_rect();
+    TEST_ASSERT_TRUE(D::kTabX >= body.x && D::kTabX + D::kTabW <= body.x + body.w);
+    TEST_ASSERT_TRUE(D::kTabY > D::kY + 8 && D::kTabY + D::kTabH <= ui_status_line_rect().y);
+    // The header: "Addr" and +0 .. +F, dim; the addresses $XXXX dim; bytes text, not read faint.
+    TEST_ASSERT_EQUAL_STRING("Addr", textAt(D::tabText(-1, -1)).c_str());
+    TEST_ASSERT_EQUAL_UINT16(theme().dim, textFgAt(D::tabText(-1, -1)));
+    TEST_ASSERT_EQUAL_STRING("+0", textAt(D::tabText(-1, 0)).c_str());
+    TEST_ASSERT_EQUAL_STRING("+F", textAt(D::tabText(-1, 15)).c_str());
+    TEST_ASSERT_EQUAL_UINT16(theme().dim, textFgAt(D::tabText(-1, 9)));
+    TEST_ASSERT_EQUAL_STRING("$FF00", textAt(D::tabText(0, -1)).c_str());
+    TEST_ASSERT_EQUAL_STRING("$FF70", textAt(D::tabText(7, -1)).c_str());
+    TEST_ASSERT_EQUAL_UINT16(theme().dim, textFgAt(D::tabText(7, -1)));
+    TEST_ASSERT_EQUAL_STRING("--", textAt(D::tabText(0, 0)).c_str());
+    TEST_ASSERT_EQUAL_UINT16(theme().faint, textFgAt(D::tabText(0, 0)));
+    for (int i = 0; i < kDbgDumpCols; i++) {
+        char hex[3];
+        snprintf(hex, sizeof hex, "%02X", 0x70 + i);
+        TEST_ASSERT_EQUAL_STRING(hex, textAt(D::tabText(7, i)).c_str());
+        TEST_ASSERT_EQUAL_UINT16(theme().text, textFgAt(D::tabText(7, i)));
+    }
+    // Each text sits in its cell, clear of the rules (3 px or more each side), and the rules are
+    // where they should be: card for the box, the address column, the header and every 4th
+    // byte, panel between the rest; win around the text.
+    const uint8_t card = raw(theme().card), panel = raw(theme().panel), win = raw(theme().win);
+    for (int r = -1; r < kDbgDumpRows; r++)
+        for (int i = -1; i < kDbgDumpCols; i++) {
+            const UiRect t = D::tabText(r, i);
+            const int l = i < 0 ? D::kTabX : D::tabColX(i), rr = i < 0 ? D::tabColX(0) : D::tabColX(i + 1);
+            TEST_ASSERT_TRUE(t.x - l >= 4 && rr - (t.x + t.w) >= 3);
+            TEST_ASSERT_TRUE(t.y - D::tabRowY(r) >= 4 && D::tabRowY(r + 1) - (t.y + t.h) >= 3);
+        }
+    for (int y = D::kTabY; y < D::kTabY + D::kTabH; y++)
+        for (int x = D::kTabX; x < D::kTabX + D::kTabW; x++) {
+            const bool hRule = (y - D::kTabY) % D::kTabRowH == 0;
+            int col = -2;                       // the vertical rule at x: -1 the left edge, i byte i's
+            if (x == D::kTabX) col = -1;
+            for (int i = 0; i <= kDbgDumpCols; i++)
+                if (x == D::tabColX(i)) col = i;
+            const int hr = (y - D::kTabY) / D::kTabRowH - 1;
+            const bool heavyH = hRule && (hr == -1 || hr == 0 || hr == kDbgDumpRows);
+            const bool heavyV = col == -1 || (col >= 0 && col % 4 == 0);
+            bool text = false;
+            for (int r = -1; r < kDbgDumpRows && !text; r++)
+                for (int i = -1; i < kDbgDumpCols && !text; i++) text = inRect(x, y, D::tabText(r, i));
+            const uint8_t want = heavyH || heavyV ? card : hRule || col >= 0 ? panel : win;
+            if (text) continue;
+            char msg[64];
+            snprintf(msg, sizeof msg, "table pixel (%d, %d)", x, y);
+            TEST_ASSERT_EQUAL_HEX8_MESSAGE(want, px(x, y), msg);
+        }
+    // Just outside the table: win.
+    TEST_ASSERT_EQUAL_HEX8(win, px(D::kTabX - 1, D::kTabY + 20));
+    TEST_ASSERT_EQUAL_HEX8(win, px(D::kTabX + D::kTabW, D::kTabY + 20));
+    TEST_ASSERT_EQUAL_HEX8(win, px(D::kTabX + 20, D::kTabY + D::kTabH));
     TEST_ASSERT_TRUE(shown(" $0000 "));
+    // A digit: the field, the addresses and the cells' text; the rules are not written.
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::KeyC, true);
     w.addr = m.debug().addr();
@@ -6176,17 +6240,44 @@ void test_debug_memory_page_repaints_only_the_text()
     for (int yy = f->y; yy < f->y + 8; yy++)
         for (int xx = f->x; xx < f->x + 56; xx++) field += px(xx, yy) == raw(theme().chip_bg);
     TEST_ASSERT_TRUE(field > 50);
-    TEST_ASSERT_EQUAL_INT(0, lineAt(x, dbgRowY(0)).find("000C: -- --"));
-    TEST_ASSERT_EQUAL_UINT16(theme().dim, fgAt(x, dbgRowY(0), 0));          // the row's address
-    assertChangesOnlyIn({{x, DebugScreen::kY, kDbgRowChars * 8, UI_STATUS_Y - 1 - DebugScreen::kY}}, "a digit");
-    // The same address read again with a byte changed: that row only, the byte accent.
+    TEST_ASSERT_EQUAL_STRING("$000C", textAt(D::tabText(0, -1)).c_str());
+    TEST_ASSERT_EQUAL_UINT16(theme().dim, textFgAt(D::tabText(0, -1)));
+    TEST_ASSERT_EQUAL_STRING("--", textAt(D::tabText(0, 1)).c_str());
+    TEST_ASSERT_EQUAL_UINT16(theme().faint, textFgAt(D::tabText(0, 1)));     // a new page: no accent
+    TEST_ASSERT_EQUAL_UINT16(theme().text, textFgAt(D::tabText(7, 1)));
+    TEST_ASSERT_TRUE(find("+0") == nullptr);                                 // the header stays
+    TEST_ASSERT_TRUE(find("Addr") == nullptr);
+    for (int yy = 0; yy < H; yy++)
+        for (int xx = 0; xx < W; xx++) {
+            if (px(xx, yy) == colourOf(g_before, xx, yy) || inRect(xx, yy, {f->x, f->y, 56, 8})) continue;
+            bool in = false;
+            for (int r = 0; r < kDbgDumpRows && !in; r++)
+                for (int i = -1; i < kDbgDumpCols && !in; i++) in = inRect(xx, yy, D::tabText(r, i));
+            char msg[64];
+            snprintf(msg, sizeof msg, "a digit: pixel (%d, %d) changed", xx, yy);
+            TEST_ASSERT_TRUE_MESSAGE(in, msg);
+        }
+    // The same address read again with a byte changed: that cell only, accent.
     w.bytes[0x70] = 0xEE;
     m.debug().setWindow(w);
     renderChanges(m);
-    TEST_ASSERT_EQUAL_STRING("", lineAt(x, dbgRowY(6)).c_str());
-    TEST_ASSERT_EQUAL_INT(0, lineAt(x, dbgRowY(7)).find("007C: EE 71"));
-    TEST_ASSERT_EQUAL_UINT16(theme().accent, fgAt(x, dbgRowY(7), 6));
-    TEST_ASSERT_EQUAL_UINT16(theme().text, fgAt(x, dbgRowY(7), 9));
+    TEST_ASSERT_EQUAL_INT(1, int(g_canvas.texts.size()));
+    TEST_ASSERT_EQUAL_STRING("EE", textAt(D::tabText(7, 0)).c_str());
+    TEST_ASSERT_EQUAL_UINT16(theme().accent, textFgAt(D::tabText(7, 0)));
+    // A byte that is read now (was "--") is accent too; the last accent goes back to text.
+    w.unread[5] = 0xFFFE;
+    m.debug().setWindow(w);
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_INT(2, int(g_canvas.texts.size()));
+    TEST_ASSERT_EQUAL_STRING("50", textAt(D::tabText(5, 0)).c_str());
+    TEST_ASSERT_EQUAL_UINT16(theme().accent, textFgAt(D::tabText(5, 0)));
+    TEST_ASSERT_EQUAL_UINT16(theme().text, textFgAt(D::tabText(7, 0)));
+    m.debug().setWindow(w);
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_UINT16(theme().text, textFgAt(D::tabText(5, 0)));
+    m.debug().setWindow(w);
+    renderChanges(m);
+    TEST_ASSERT_EQUAL_INT(0, int(g_canvas.texts.size()));                     // nothing new
 }
 void test_debug_dump_page_phases()
 {
@@ -7671,11 +7762,21 @@ void test_phase5_screens_stay_in_their_write_budget()
     DebugWindow w;
     m.debug().setWindow(w);
     assertCost(paintCost(m), win, 2500, "debug page change");
-    // A digit: the field (7 cells) and the 8 rows (55 cells each).
+    // A digit: the field (7 cells), the 8 addresses (5 cells each) and the 128 bytes (2 cells
+    // each); the table's rules are not written.
     m.key(MenuKey::Key1, true);
     w.addr = m.debug().addr();
     m.debug().setWindow(w);
-    assertCost(paintCost(m), 7 * 64 + 8 * 55 * 64, 0, "debug address digit");
+    assertCost(paintCost(m), 7 * 64 + 8 * 5 * 64 + kDbgDumpBytes * 2 * 64, 0, "debug address digit");
+    // A new read at the same address with one byte changed: that cell (2 cells of 8x8), accent;
+    // the next read that cell again (its accent goes); then nothing.
+    w.bytes[42] ^= 0x5A;
+    m.debug().setWindow(w);
+    assertCost(paintCost(m), 2 * 64, 0, "debug memory update");
+    m.debug().setWindow(w);
+    assertCost(paintCost(m), 2 * 64, 0, "debug memory, accent cleared");
+    m.debug().setWindow(w);
+    assertCost(paintCost(m), 0, 0, "debug memory, the same");
     m.key(MenuKey::Right, true);                // the dump
     DumpView v;
     snprintf(v.name, sizeof v.name, "DUMP001");
