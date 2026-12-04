@@ -1,7 +1,8 @@
 # F3 menu redesign: Midnight
 
 A design package for a new look of the F3 menu, with detailed colour icons, rounded
-cards, inline controls and a modal dialog style. **Nothing in `src/` has changed yet.**
+cards, inline controls and a modal dialog style. **Implemented** on branch `feat/menu-8bpp`
+(Phases 0 to 5; see the Progress section of [REDESIGN_PLAN.md](REDESIGN_PLAN.md)).
 
 It is adapted from the supervisor redesign of
 [TTGO-VGA32-COCO](https://github.com/reyco2000/TTGO-VGA32-COCO/tree/main/docs/gui-redesign).

@@ -374,6 +374,11 @@ second. A second commit paused the paint 150 us every 2 KB (esp_rom_delay_us on 
 it doubled the rate (22 overruns in 42 s, peak 34958) and was reverted: the busy-wait runs on
 core 0, the VGA interrupt's core, so it only stretches the paint.
 
+Phases 4 and 5 (VGA_STATS 494225d and 39e0356), polled about every 2 s while the owner moved
+around the menu: Phase 4 had 19 overruns in 68 menu-open samples (peak 33344); Phase 5, with
+every screen in the new style, had 13 in 376 samples (peak 33689, p90 22.4k), most of them in
+one minute of moving around. None were visible on the screen.
+
 The figures below were taken before either skip, with the old 40x20 cell menu. The whole-screen overlay adds about 4000 cycles to the callback and 12 points of core 0,
 because every line now also draws 40 cells over the picture it has rendered. 25360 is
 inside the last clean point of 28000. The core 0 load falls back on closing.

@@ -1,13 +1,29 @@
 # F3 menu redesign (Midnight): implementation plan
 
-**Status:** plan only, nothing implemented. The design was approved in the source repo from
-the mockups in [`poc/`](poc/).
+**Status:** implemented, Phases 0 to 5 (branch `feat/menu-8bpp`, 2026-12-03/04). The design was
+approved in the source repo from the mockups in [`poc/`](poc/). See "Progress" below for what
+was built and where it differs from this plan.
 **Visual spec:** [STYLE_GUIDE.md](STYLE_GUIDE.md). Read it first: it holds every colour,
 metric and component.
 **Today's behaviour:** [`../menu.md`](../menu.md).
 
 A fresh session can implement this from the documents alone. Work phase by phase, and keep
 every phase shippable: it builds, the host tests pass, and the menu works on the board.
+
+## Progress
+
+| Phase | Commits | Notes |
+|---|---|---|
+| 0: 8 bpp buffer | 460c0e2 | Board gate failed the strict rule (peak 29774, 4 overruns), invisible; the owner accepted it |
+| 1: groundwork | c0d624b | Theme, round rects, 29 icons (`menu_icons.h`), `ui_*` helpers |
+| 2: main menu, dialogs | 56a9ce3, a301bfc | Dialogs keep today's default selections (owner: Reset stays on Soft reset); title letter pitch 10 |
+| 3: list screens | c83c169, 1111808 | Also gave WiFi and DriveWire the new frame and rows (they share the row code), ahead of Phase 5. Network's Debug Server row is a status control (STYLE_GUIDE §7.3), not a toggle |
+| (cost) write-less painting | a4704b9, f7d5205 | Every pixel written once per paint; a paced-write variant (c6f11e0) doubled the overruns and was reverted (de25c5b). See `docs/perf.md`, Task 63 |
+| 4: Disks, Browser | 9823f26, 494225d, 55914fa | Cards 30 high at pitch 34, Browser page stays 10 rows, no SIZE column (no sizes in the list); mounted LED GREEN (owner) |
+| 5: About, Key Mapper, Debug | 12796a8, 39e0356, a194eab, 5dcef80 | Old frame code deleted. Debug's Memory and Status pages drawn as outlined tables (owner's request). Items 2 (dimmed snapshot) and 3 (Phosphor): **not done**, the owner chose black and Midnight only |
+
+Board (VGA_STATS, menu open, moving around): Phase 3 had 39 overruns in about 2.5 minutes;
+Phase 5 had 13 in 376 one-second samples (peak 33689), none visible on the screen.
 
 ---
 
@@ -255,12 +271,14 @@ Suggested prompt:
 
 After the gate passes: "Phase 1 and 2", then "Phase 3", and so on.
 
-### Open decisions (defaults in bold)
+### Decisions (all taken by the owner, 2026-12-03)
 
-1. Colour: **8 bpp, 64 colours** (owner's choice), subject to the Phase 0 gate.
-2. Theme: **Midnight only**; Phosphor is a Phase 5 option.
+1. Colour: **8 bpp, 64 colours**, VGA cost accepted.
+2. Theme: **Midnight only**; no Phosphor.
 3. Window: **596x232 at (22,4)**, using the 240 rows instead of centring the source's 196.
-4. Header chips and the main-menu drive status bar: **keep**.
-5. Disks: **keep the Disks list + Browser flow**, restyled; no single two-column screen.
-6. Behind the window: **black**; a dimmed snapshot is a Phase 5 option.
-7. A `W` write-protect key: **ask the owner before adding** (it needs disk-layer support).
+4. Header chips and the main-menu drive status bar: **kept**.
+5. Disks: **the Disks list + Browser flow kept**, restyled; no single two-column screen.
+6. Behind the window: **black**; no dimmed snapshot.
+7. A `W` write-protect key: **not added**; ask the owner first (it needs disk-layer support).
+8. Reset dialog default: **Soft reset** (as before). Cartridge tile `ON` badge: **only for a
+   running pak**.
