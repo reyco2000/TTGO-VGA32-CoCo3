@@ -451,17 +451,20 @@ void vgaBegin();
 // rows: kVgaOverlayCols * kVgaOverlayRows bytes in internal RAM, read during the
 // VGA interrupt until overlay is off. Stays yours; changing it can only tear.
 void vgaSetOverlay(const uint8_t* rows, bool on);
-// The pixel overlay: kVgaPixelWidth x kVgaPixelHeight pixels of 4 bits, each an index of
-// the menu palette (kMenuPalette), line y at fb + y * kVgaPixelRowBytes; the order of
-// the pixels in a line is menu_canvas.h's. While on it is the whole picture: no render,
+// The pixel overlay: kVgaPixelWidth x kVgaPixelHeight pixels of one byte, each the device
+// pixel of its colour (vgaRawMap()[rrggbb]), line y at fb + y * kVgaPixelRowBytes, pixel x
+// at byte x ^ 2 (the I2S FIFO's half-word order, as menu_canvas.h lays it out): a line is
+// copied to the output as it is. While on it is the whole picture: no render,
 // and the cell overlay is not drawn. fb is read during the VGA interrupt until it is
 // off, so it must stay allocated; drawing into it while on can only tear.
 // src/platform/menu_canvas.h draws into it.
-constexpr int kVgaPixelWidth = 640, kVgaPixelHeight = 240, kVgaPixelRowBytes = kVgaPixelWidth / 2;
+constexpr int kVgaPixelWidth = 640, kVgaPixelHeight = 240, kVgaPixelRowBytes = kVgaPixelWidth;
 void vgaSetPixelOverlay(const uint8_t* fb, bool on);
-// From vgaBegin: a buffer of that size in PSRAM, black (zero), never freed; nullptr if
-// the allocation failed.
+// From vgaBegin: a buffer of that size in PSRAM, black (vgaRawMap()[0], not zero: the
+// sync bits are in the byte), never freed; nullptr if the allocation failed.
 uint8_t* vgaPixelBuffer();
+// The device pixel of each RRGGBB colour, 64 entries; valid after vgaBegin.
+const uint8_t* vgaRawMap();
 // The debug API's screenshot, from a core 0 task with the machine paused (renderLine reads
 // live memory). vgaRenderFrame renders the front frame's 240 lines into out (640*240 bytes,
 // raw device pixels) with a line buffer and render scratch of its own, never the

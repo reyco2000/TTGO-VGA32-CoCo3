@@ -46,7 +46,7 @@ constexpr int kBlankTracks = 35, kBlankSides = 1;
 // The pixel overlay's buffer (PSRAM, vgaPixelBuffer) and the canvas on it, set up at the
 // first open. Painted while it is on screen: a change can only tear for a frame.
 uint8_t* s_pixels;
-MenuCanvas s_canvas{nullptr};
+MenuCanvas s_canvas{nullptr, nullptr};
 MenuModel s_model;
 bool s_active;
 uint32_t s_openedAt;
@@ -485,7 +485,7 @@ void blockOnCore1(void* p)
 bool readState(DebugState* s)
 {
     if (onCore1(menuStateOnCore1, s)) return true;
-    s_model.debug().setNote("The machine did not answer");
+    s_model.debug().setNote("The machine did not answer", true);
     return false;
 }
 
@@ -495,7 +495,7 @@ bool readWindow(DebugWindow* w)
     w->addr = s_model.debug().addr();
     PeekCtx c{w->addr, kDbgDumpBytes, w->bytes, w->unread};
     if (onCore1(peekOnCore1, &c)) return true;
-    s_model.debug().setNote("The machine did not answer");
+    s_model.debug().setNote("The machine did not answer", true);
     return false;
 }
 
@@ -783,7 +783,7 @@ void menuOpen()
             Serial.println("menu: no pixel overlay buffer (PSRAM allocation failed), menu not opened");
             return;
         }
-        s_canvas = MenuCanvas(s_pixels);
+        s_canvas = MenuCanvas(s_pixels, vgaRawMap());
         const MenuFont* fonts = menuBoardFonts();
         s_canvas.setFonts(&fonts[0], &fonts[1], &fonts[2]);
     }
@@ -800,6 +800,7 @@ void menuOpen()
     syncDrives(kSyncWaitMs);
     perfOverlaySuspend(true);
     s_model.setPerfOn(perfOverlayOn());
+    s_model.setSd(sdMount());           // the header's SD glyph (the result of the boot's mount)
     s_model.setRam2M(g_ramBlocks.load(std::memory_order_relaxed) == kMaxBlockCount);
     s_model.setCpu6309(g_cpuModel.load(std::memory_order_relaxed) == CpuModel::HD6309);
     s_model.setLanguage(uint8_t(inputLanguage()));

@@ -4,18 +4,19 @@
 // TTGO-VGA32-COCO uses (hal/osd_canvas.{h,cpp}), drawing into the pixel overlay of
 // vga_out.cpp instead of a FabGL framebuffer. Colours are RGB565 as there, so its
 // constants port unchanged; each is reduced to 2 bits a channel the way FabGL's
-// RGB888 -> RGB222 does, then to an index of the 16-entry menu palette.
+// RGB888 -> RGB222 does, then through the 64-entry raw map given at construction
+// (vgaRawMap() on the board, the identity in the host tests) to the byte stored.
 //
-// Layout of the buffer (see vgaSetPixelOverlay): 4 bits a pixel, a palette index, line
-// y at fb + y * w / 2. A byte holds a pair of pixels, x even in the low nibble and x + 1
-// in the high one; pair k = x / 2 of a line is at byte k ^ 1. That is the order the VGA
-// side wants: a byte through menuPairLut gives the two device pixels as a half-word in
-// output order, so a 32-bit word of 8 pixels becomes two output words (menuExpandLine).
-// w must be a multiple of 8.
+// Layout of the buffer (see vgaSetPixelOverlay): one byte a pixel, raw[rrggbb], line y
+// at fb + y * w, pixel x at byte x ^ 2. That is the I2S FIFO's half-word order, so the
+// VGA side copies a line as it is. w must be a multiple of 4 and fb 4-byte aligned.
 //
 // No Arduino or ESP headers: the host tests build it.
 #pragma once
 #include <cstdint>
+#ifndef ARDUINO
+#include <cstring>
+#endif
 
 // Text datum, the values of osd_canvas.h.
 constexpr uint8_t TL_DATUM = 0, TC_DATUM = 1, TR_DATUM = 2;
@@ -29,80 +30,8 @@ constexpr uint8_t rgb565to222(uint16_t c)
     return uint8_t((((c >> 14) & 3) << 4) | (((c >> 9) & 3) << 2) | ((c >> 3) & 3));
 }
 
-// The menu palette, RRGGBB: every colour menu_draw.h uses (its SVW_* constants after
-// rgb565to222), and the canvas's default text colours (white on black). Black is 0, so
-// a zeroed buffer is black. Entry 15 is spare, black, and never
-// drawn: a colour not in the palette is drawn as its nearest entry below kMenuColours.
-constexpr int kMenuPaletteSize = 16, kMenuColours = 15;
-constexpr uint8_t kMenuPalette[kMenuPaletteSize] = {
-    0x00,   // 0  SVW_BLACK, OSD_BLACK
-    0x0C,   // 1  SVW_GREEN
-    0x04,   // 2  SVW_DIM
-    0x02,   // 3  SVW_DKBLUE
-    0x3F,   // 4  SVW_WHITE
-    0x2A,   // 5  SVW_GRAY
-    0x15,   // 6  SVW_DKGRAY
-    0x35,   // 7  SVW_RED
-    0x38,   // 8  SVW_ORANGE
-    0x08,   // 9  SVW_LEAF
-    0x09,   // 10 SVW_TEAL
-    0x26,   // 11 SVW_PURPLE
-    0x30,   // 12 KB_BREAK 0xF800, pure red: the Key Mapper's BRK key and its red dot
-    0x3E,   // 13 KB_CAP_FIX 0xFFF5, cream: a key with nothing to remap
-    0x03,   // 14 pure blue 0x001F: the blue dot of the CoCo badge
-    0x00,
-};
-
-// RRGGBB -> palette index: the entry itself, or the nearest by the sum of the squared
-// differences of the three 2-bit channels (the lower index on a tie).
-constexpr uint8_t menuColourIndex(uint8_t rgb)
-{
-    int best = 0, bestD = 1 << 30;
-    for (int i = 0; i < kMenuColours; i++) {
-        const int p = kMenuPalette[i];
-        const int dr = ((p >> 4) & 3) - ((rgb >> 4) & 3);
-        const int dg = ((p >> 2) & 3) - ((rgb >> 2) & 3);
-        const int db = (p & 3) - (rgb & 3);
-        const int d = dr * dr + dg * dg + db * db;
-        if (d < bestD) {
-            best = i;
-            bestD = d;
-        }
-    }
-    return uint8_t(best);
-}
-
-// Bytes of one line of the buffer.
-constexpr int menuRowBytes(int w) { return w / 2; }
-
-// The palette index of pixel (x, y) of a buffer w wide.
-inline uint8_t menuPixel(const uint8_t* fb, int w, int x, int y)
-{
-    const uint8_t b = fb[y * menuRowBytes(w) + ((x >> 1) ^ 1)];
-    return (x & 1) ? uint8_t(b >> 4) : uint8_t(b & 0x0F);
-}
-
-// For the VGA side: from the device pixel of each RRGGBB colour (vga_out.cpp's s_raw), the
-// half-word of each byte of the buffer, its even pixel in the low byte. Built once, in
-// internal RAM: the VGA interrupt reads it.
-inline void menuBuildPairLut(uint16_t lut[256], const uint8_t raw[64])
-{
-    for (int b = 0; b < 256; b++)
-        lut[b] = uint16_t(raw[kMenuPalette[b & 15] & 0x3F] | (raw[kMenuPalette[b >> 4] & 0x3F] << 8));
-}
-
-// words 32-bit words of the buffer (8 pixels each) to 2 * words output words, each
-// pixel x at byte x ^ 2 (the I2S FIFO's half-word order). Inlined into the VGA
-// interrupt's drawLine (IRAM): no calls, no tables but lut.
-__attribute__((always_inline)) inline void menuExpandLine(const uint32_t* src, uint32_t* dst, const uint16_t* lut,
-                                                          int words)
-{
-    for (int i = 0; i < words; i++, dst += 2) {
-        const uint32_t w = src[i];
-        dst[0] = lut[w & 0xFF] | (uint32_t(lut[(w >> 8) & 0xFF]) << 16);
-        dst[1] = lut[(w >> 16) & 0xFF] | (uint32_t(lut[w >> 24]) << 16);
-    }
-}
+// The raw byte of pixel (x, y) of a buffer w wide (RRGGBB with an identity map).
+inline uint8_t menuPixel(const uint8_t* fb, int w, int x, int y) { return fb[y * w + (x ^ 2)]; }
 
 // A fixed-width font in FabGL's layout: 256 glyphs, each h rows of (w + 7) / 8 bytes,
 // leftmost pixel in the top bit.
@@ -111,13 +40,22 @@ struct MenuFont {
     const uint8_t* data;
 };
 
+// A 4-bit indexed icon (menu_icons.h, generated by tools/gen_icons.py): w x h logical
+// pixels, 4 bits each, high nibble first, rows top to bottom; index 0 transparent;
+// pal565[i] the RGB565 colour of index i (pal565[0] unused), ncolors entries.
+struct MenuIcon {
+    uint8_t w, h, ncolors;
+    const uint16_t* pal565;
+    const uint8_t* px;
+};
+
 // Board only (menu_fonts.cpp): fonts 0, 1, 2 = FabGL's FONT_6x8, FONT_8x8, FONT_8x14,
 // as osd_canvas.cpp's current_font().
 const MenuFont* menuBoardFonts();
 
 class MenuCanvas {
 public:
-    MenuCanvas(uint8_t* fb, int w = 640, int h = 240) : m_fb(fb), m_w(w), m_h(h), m_row(menuRowBytes(w)) {}
+    MenuCanvas(uint8_t* fb, const uint8_t* raw, int w = 640, int h = 240) : m_fb(fb), m_raw(raw), m_w(w), m_h(h) {}
 
     void setFonts(const MenuFont* f0, const MenuFont* f1, const MenuFont* f2)
     {
@@ -135,9 +73,26 @@ public:
 
     void fillScreen(uint16_t color)
     {
-        const uint8_t pair = uint8_t(index(color) * 0x11);
-        for (int i = 0, n = m_row * m_h; i < n; i++) m_fb[i] = pair;
+        const uint32_t word = index(color) * 0x01010101u;
+        uint32_t* p = reinterpret_cast<uint32_t*>(m_fb);
+        for (int i = 0, n = m_w * m_h / 4; i < n; i++) {
+            p[i] = word;
+            noteWord(i * 4);
+        }
     }
+
+#ifndef ARDUINO
+    // Host only (Task 63): counts the bytes a paint writes, and those of them written more
+    // than once (overdraw). seen: a w * h scratch the canvas clears; null stops counting.
+    void countWrites(uint8_t* seen)
+    {
+        m_seen = seen;
+        m_written = m_over = 0;
+        if (seen) memset(seen, 0, size_t(m_w) * size_t(m_h));
+    }
+    long written() const { return m_written; }
+    long overdrawn() const { return m_over; }
+#endif
 
     void drawPixel(int32_t x, int32_t y, uint16_t color)
     {
@@ -271,9 +226,163 @@ public:
         }
     }
 
+    // The text alone, at (x, y) top left, without the cell background: pixels that are
+    // off in the glyph keep what is under them. Draw it twice, at x and x + 1, for faux
+    // bold. Clipped to the buffer. Returns the width drawn (length * font width).
+    int32_t drawText(const char* str, int32_t x, int32_t y, uint16_t fg)
+    {
+        const MenuFont* f = font();
+        if (!str || !f || !f->data) return 0;
+        const uint8_t pen = index(fg);
+        const int rowBytes = (f->w + 7) / 8;
+        int32_t dx = x;
+        for (const char* s = str; *s; s++, dx += f->w) {
+            if (dx >= m_w || dx + f->w <= 0) continue;
+            const uint8_t* glyph = f->data + unsigned(uint8_t(*s)) * f->h * rowBytes;
+            for (int r = 0; r < f->h; r++) {
+                const int32_t py = y + r;
+                if (py < 0 || py >= m_h) continue;
+                const uint8_t* bits = glyph + r * rowBytes;
+                for (int c = 0; c < f->w; c++) {
+                    const int32_t px = dx + c;
+                    if (px >= 0 && px < m_w && (bits[c >> 3] & (0x80 >> (c & 7)))) put(int(px), int(py), pen);
+                }
+            }
+        }
+        return dx - x;
+    }
+
+    // The text with its cells, at (x, y) top left, fg on bg: every pixel of the cells written
+    // once, as drawString paints them but without the datum and the colour state. Clipped.
+    // Returns the width drawn (length * font width).
+    int32_t drawTextOn(const char* str, int32_t x, int32_t y, uint16_t fg, uint16_t bg)
+    {
+        const MenuFont* f = font();
+        if (!str || !f || !f->data) return 0;
+        const uint8_t pen = index(fg), brush = index(bg);
+        const int rowBytes = (f->w + 7) / 8;
+        int32_t dx = x;
+        for (const char* s = str; *s; s++, dx += f->w) {
+            if (dx >= m_w || dx + f->w <= 0) continue;
+            const uint8_t* glyph = f->data + unsigned(uint8_t(*s)) * f->h * rowBytes;
+            for (int r = 0; r < f->h; r++) {
+                const int32_t py = y + r;
+                if (py < 0 || py >= m_h) continue;
+                const uint8_t* bits = glyph + r * rowBytes;
+                for (int c = 0; c < f->w; c++) {
+                    const int32_t px = dx + c;
+                    if (px >= 0 && px < m_w) put(int(px), int(py), (bits[c >> 3] & (0x80 >> (c & 7))) ? pen : brush);
+                }
+            }
+        }
+        return dx - x;
+    }
+
+    // Rounded rectangles for tall pixels (STYLE_GUIDE section 5.1): each corner is a few
+    // rows cut in by a horizontal inset, r 0..3 (more is taken as 3). The insets of the
+    // top rows are mirrored at the bottom; a row in both takes the top's. As
+    // tools/gui_poc/lib.py's rrect and rframe. Clipped like fillRect.
+    static int roundInset(int r, int row, int h)
+    {
+        static const int8_t kInsets[4][3] = {{0, 0, 0}, {2, 0, 0}, {4, 1, 0}, {6, 2, 1}};
+        r = r < 0 ? 0 : r > 3 ? 3 : r;
+        if (row < r) return kInsets[r][row];
+        if (h - 1 - row < r) return kInsets[r][h - 1 - row];
+        return 0;
+    }
+
+    void fillRoundRect(int32_t x, int32_t y, int32_t w, int32_t h, int r, uint16_t color)
+    {
+        if (w <= 0 || h <= 0) return;
+        const uint8_t px = index(color);
+        for (int32_t i = 0; i < h; i++) {
+            const int32_t k = roundInset(r, int(i), int(h));
+            if (w - 2 * k > 0) fill(x + k, y + i, x + w - 1 - k, y + i, px);
+        }
+    }
+
+    // The outline: the top and bottom rows whole, then on each side of every other row a
+    // span long enough to join it to the next inset step (one pixel where there is none).
+    void drawRoundRect(int32_t x, int32_t y, int32_t w, int32_t h, int r, uint16_t color)
+    {
+        if (w <= 0 || h <= 0) return;
+        const uint8_t px = index(color);
+        for (int32_t i = 0; i < h; i++) {
+            const int32_t k = roundInset(r, int(i), int(h));
+            if (i == 0 || i == h - 1) {
+                if (w - 2 * k > 0) fill(x + k, y + i, x + w - 1 - k, y + i, px);
+                continue;
+            }
+            const int32_t span = roundOutlineSpan(r, int(i), int(h));
+            fill(x + k, y + i, x + k + span - 1, y + i, px);
+            fill(x + w - k - span, y + i, x + w - k - 1, y + i, px);
+        }
+    }
+
+    // The length of drawRoundRect's span on each side of row i (0 < i < h - 1), from its inset.
+    static int roundOutlineSpan(int r, int i, int h)
+    {
+        const int k = roundInset(r, i, h), kp = roundInset(r, i - 1, h), kn = roundInset(r, i + 1, h);
+        if (kp == k && kn == k) return 1;
+        const int d = (kp > kn ? kp : kn) - k;
+        return d > 1 ? d : 1;
+    }
+
+    // A MenuIcon with its top left at (x, y): each logical pixel 2x1 physical, the
+    // same-colour runs of a row one fill each, index 0 left as it is, the colour NAVY
+    // (0x000A, the icons' drop shadow) drawn as shadow565. dim draws every colour a step
+    // darker a channel (3 -> 1, 2 -> 1, 1 -> 0), for an icon that is off. Clipped.
+    void drawIcon(const MenuIcon* icon, int32_t x, int32_t y, uint16_t shadow565, bool dim = false)
+    {
+        icon_(icon, x, y, shadow565, dim, -1);
+    }
+    // drawIcon with index 0 painted bg565: the icon's whole box written once, opaque.
+    void drawIconOn(const MenuIcon* icon, int32_t x, int32_t y, uint16_t shadow565, uint16_t bg565, bool dim = false)
+    {
+        icon_(icon, x, y, shadow565, dim, index(bg565));
+    }
+
+    // The colour of the icons' drop shadow in their palettes (NAVY).
+    static constexpr uint16_t kIconShadow565 = 0x000A;
+
 private:
+    // bg: the raw byte of index 0, or -1 to leave it as it is.
+    void icon_(const MenuIcon* icon, int32_t x, int32_t y, uint16_t shadow565, bool dim, int bg)
+    {
+        if (!icon || !icon->px || !icon->pal565) return;
+        uint8_t raw[16];
+        const int n = icon->ncolors < 16 ? icon->ncolors : 16;
+        for (int i = 0; i < 16; i++) {
+            uint16_t c = i < n ? icon->pal565[i] : 0;
+            if (c == kIconShadow565) c = shadow565;
+            uint8_t v = rgb565to222(c);
+            if (dim) {
+                static const uint8_t kDim[4] = {0, 0, 1, 1};
+                v = uint8_t((kDim[v >> 4] << 4) | (kDim[(v >> 2) & 3] << 2) | kDim[v & 3]);
+            }
+            raw[i] = m_raw[v];
+        }
+        const int w = icon->w, h = icon->h;
+        const uint8_t* p = icon->px;
+        for (int j = 0; j < h; j++) {
+            const int32_t py = y + j;
+            const uint8_t* rowp = p + j * (w / 2);
+            if (py < 0 || py >= m_h) continue;
+            int i = 0;
+            while (i < w) {
+                const uint8_t v = (rowp[i >> 1] >> ((i & 1) ? 0 : 4)) & 15;
+                int e = i + 1;
+                while (e < w && ((rowp[e >> 1] >> ((e & 1) ? 0 : 4)) & 15) == v) e++;
+                if (v && v < n) fill(x + 2 * i, py, x + 2 * e - 1, py, raw[v]);
+                else if (!v && bg >= 0) fill(x + 2 * i, py, x + 2 * e - 1, py, uint8_t(bg));
+                i = e;
+            }
+        }
+    }
+
     uint8_t* m_fb;
-    int m_w, m_h, m_row;
+    const uint8_t* m_raw;
+    int m_w, m_h;
     const MenuFont* m_fonts[3] = {nullptr, nullptr, nullptr};
     uint8_t m_textDatum = TL_DATUM;
     uint8_t m_textFont = 2;
@@ -288,13 +397,33 @@ private:
         return n;
     }
 
-    static uint8_t index(uint16_t c) { return menuColourIndex(rgb565to222(c)); }
+    // The byte stored for an RGB565 colour.
+    uint8_t index(uint16_t c) const { return m_raw[rgb565to222(c)]; }
 
-    // i: a palette index.
-    void put(int x, int y, uint8_t i)
+#ifndef ARDUINO
+    uint8_t* m_seen = nullptr;
+    long m_written = 0, m_over = 0;
+    void note(int i)
     {
-        uint8_t& b = m_fb[y * m_row + ((x >> 1) ^ 1)];
-        b = (x & 1) ? uint8_t((b & 0x0F) | (i << 4)) : uint8_t((b & 0xF0) | i);
+        if (!m_seen) return;
+        m_written++;
+        if (m_seen[i]) m_over++;
+        else m_seen[i] = 1;
+    }
+    void noteWord(int i)
+    {
+        for (int k = 0; k < 4; k++) note(i + k);
+    }
+#else
+    void note(int) {}
+    void noteWord(int) {}
+#endif
+
+    // px: a raw byte.
+    void put(int x, int y, uint8_t px)
+    {
+        m_fb[y * m_w + (x ^ 2)] = px;
+        note(y * m_w + (x ^ 2));
     }
 
     static int32_t clamp(int32_t v, int32_t lo, int32_t hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -309,13 +438,18 @@ private:
         x2 = clamp(x2, 0, m_w - 1);
         y1 = clamp(y1, 0, m_h - 1);
         y2 = clamp(y2, 0, m_h - 1);
-        const uint8_t pair = uint8_t(px * 0x11);
+        // Whole aligned words in the middle of a run: 4 equal bytes, so the x ^ 2 order
+        // does not matter there. Single bytes at the ends.
+        const uint32_t word = px * 0x01010101u;
         for (int32_t y = y1; y <= y2; y++) {
             int32_t x = x1;
-            if (x & 1) put(int(x++), int(y), px);
-            uint8_t* row = m_fb + y * m_row;
-            for (; x + 1 <= x2; x += 2) row[(x >> 1) ^ 1] = pair;     // a whole pair at once
-            if (x == x2) put(int(x), int(y), px);
+            for (; x <= x2 && (x & 3); x++) put(int(x), int(y), px);
+            uint32_t* row = reinterpret_cast<uint32_t*>(m_fb + y * m_w);
+            for (; x + 3 <= x2; x += 4) {
+                row[x >> 2] = word;
+                noteWord(y * m_w + x);
+            }
+            for (; x <= x2; x++) put(int(x), int(y), px);
         }
     }
 

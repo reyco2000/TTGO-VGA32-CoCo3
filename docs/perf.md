@@ -351,6 +351,34 @@ On the board (VGA_STATS 07c823d, 23 one-second windows with the menu open) a lin
 6.2-8.0k cycles and maxCallback was 10-16k, peak 15970 against the old 30408, with no late
 lines, no overruns and no audio underruns. The input task's stack low point was 3052 bytes free.
 
+Task 59: back to 8 bits a pixel for the GUI redesign, which uses all 64 colours. Each byte is
+the device pixel, already in the FIFO's order, and `drawLine` copies a line's 640 bytes with
+`memcpy` (IRAM); the buffer is 153.6 KB. This is the read volume of Task 31's copy again.
+On the board (VGA_STATS 460c0e2, 39 one-second windows with the menu open, read from
+`/api/video`) maxCallback was mostly 20-21k, avgCycles 6.0k and core 0 about 40% (27% with the
+menu closed). While the owner moved around the menu, 4 windows went over 28000, peak 29774,
+with 1 overrun each: the repaints write PSRAM while the interrupt reads it. Late lines were
+0-2 a second, as with the menu closed. Nothing was visible: no flicker, and the menu looks as
+before. The owner accepted this cost for the 64 colours.
+
+Task 63: the menu writes less. With Phase 3 (VGA_STATS 1111808) moving around the menu gave
+p90 30.4k, peak 34325 and 39 overruns in about 2.5 minutes, from the paints' writes to the
+PSRAM buffer. The Midnight helpers now write each pixel once (docs/menu.md, Painting); the
+host counts, in bytes written (of them written twice): a main-menu move 58.6k (34.3k) -> 24.8k
+(0.5k); a list move 39-43k (6-10k) -> 25.5-27k (0); a live row value 11-12k (0.9-2.3k) -> 9.9k
+(0); a list screen's entry 239-261k (99-121k) -> 141k (1.3-1.8k); the first paint after open
+583k -> 155k; a popup 143k -> 42k; closing it 431k -> 141k. On the board (VGA_STATS a4704b9,
+short runs only: the debug server misses polls while the menu repaints) two runs gave 4 overruns
+in 17 s (peak 32276) and 0 in about 30 s (peak 25374), against Phase 3's 0.28 overruns a
+second. A second commit paused the paint 150 us every 2 KB (esp_rom_delay_us on inputTask);
+it doubled the rate (22 overruns in 42 s, peak 34958) and was reverted: the busy-wait runs on
+core 0, the VGA interrupt's core, so it only stretches the paint.
+
+Phases 4 and 5 (VGA_STATS 494225d and 39e0356), polled about every 2 s while the owner moved
+around the menu: Phase 4 had 19 overruns in 68 menu-open samples (peak 33344); Phase 5, with
+every screen in the new style, had 13 in 376 samples (peak 33689, p90 22.4k), most of them in
+one minute of moving around. None were visible on the screen.
+
 The figures below were taken before either skip, with the old 40x20 cell menu. The whole-screen overlay adds about 4000 cycles to the callback and 12 points of core 0,
 because every line now also draws 40 cells over the picture it has rendered. 25360 is
 inside the last clean point of 28000. The core 0 load falls back on closing.
