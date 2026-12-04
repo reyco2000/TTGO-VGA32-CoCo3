@@ -1,44 +1,105 @@
+<div align="center">
+
 # CoCo 3 on the TTGO-VGA32
 
-An emulator of the Tandy Color Computer 3 for the LilyGO TTGO-VGA32 board (ESP32-PICO-D4,
-4 MB PSRAM). It drives a VGA monitor, a PS/2 keyboard and mouse, the board's audio jack and
-an SD card. [MAME](https://www.mamedev.org/) is the reference: the CPU, GIME, PIAs, floppy
-controller and hard disk are ported from MAME's sources and checked against it, then
-rewritten in plain C++ small and fast enough for the ESP32.
+**A Tandy Color Computer 3 emulator for the LilyGO TTGO-VGA32, ported from MAME**
 
-## What it does
+![ESP32](https://img.shields.io/badge/ESP32-PICO--D4-E7352C?logo=espressif&logoColor=white)
+![PlatformIO](https://img.shields.io/badge/build-PlatformIO-F5822A?logo=platformio&logoColor=white)
+![CPU](https://img.shields.io/badge/CPU-MC6809%20%7C%20HD6309-6E40C9)
+![Host tests](https://img.shields.io/badge/host%20tests-874%20passing-2EA44F)
+![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)
 
-- **CoCo 3** with 512K or 2 MB of RAM, chosen in the F3 menu.
-- **CPU:** MC6809, or HD6309 with native mode, chosen in the F3 menu.
-- **Speed:** full speed at 60 frames a second, at both the normal 0.89 MHz and the fast
-  1.79 MHz clock.
-- **Video:** every GIME text and graphics mode and the CoCo 1/2 modes, 64 colours, an RGB
-  or composite monitor with artifact colours, all on 640×480 VGA.
-- **Floppy disks:** four drives of `.dsk` (JVC) images, read and write, through an emulated
-  WD1793 (FD-502).
-- **Hard disks:** two virtual hard disks of `.vhd` images (MAME's `coco_vhd`), as used by
-  NitrOS-9.
-- **DriveWire:** the Becker port at `$FF41/$FF42` (as MAME, XRoar and VCC have it) and a
-  DriveWire TCP client over WiFi, with HDB-DOS in the cartridge slot.
-- **ROM paks:** a `.ccc` or `.rom` cartridge of up to 128 KB in the slot, bank-switched past
-  32 KB (MAME's `coco_pak` and `banked_16k`), started by BASIC as on a real CoCo.
-- **Sound:** the 6-bit DAC and the 1-bit sound output, on GPIO25.
-- **Input:**
-  - a PS/2 keyboard mapped to the CoCo matrix, in English (US), Spanish (Latin America),
-    Portuguese (Brazil ABNT2), French or Italian layout, with a Key Mapper to bind any PC key
-    to a CoCo symbol, arrow or ALT/CTRL/CLEAR/F1/F2 key;
-  - a PS/2 mouse as the right or left joystick;
-  - the keyboard as a joystick (arrows, Right Ctrl and Right Alt fire), on the right or left
-    stick, turned on in F3 > Setup > Key stick.
+![CoCo 3 on the TTGO-VGA32](docs/images/TTGOVGACOCO.png)
 
-Software checked on the board: Disk Extended Color BASIC, OS-9 Level 2, NitrOS-9 6309
-Level 2 from a hard disk, and games. See [docs/acceptance.md](docs/acceptance.md).
+[Features](#features) · [Screenshots](#screenshots) · [Hardware](#hardware) ·
+[Quick start](#quick-start) · [DriveWire & FujiNet](#drivewire-fujinet) ·
+[Keys & menu](#keys) · [Building](#building) ·
+[How it is built](#how-it-is-built) · [Documentation](#documentation)
+
+</div>
+
+---
+
+Plug a **VGA monitor**, a **PS/2 keyboard and mouse** and a **microSD card** into a
+LilyGO TTGO-VGA32 board, and it boots straight into Color BASIC 3. The board becomes a
+CoCo 3: 512K or 2 MB of RAM, an MC6809 or HD6309 CPU, every GIME video mode at full speed,
+floppy and hard disks, ROM paks, sound, joysticks, and DriveWire over WiFi.
+
+[MAME](https://www.mamedev.org/) is the reference. The CPU, GIME, PIAs, floppy controller and
+hard disk are ported from MAME's sources and checked against it, then rewritten in plain C++
+small and fast enough for an ESP32. One core runs the CoCo and nothing else; the other runs
+the VGA output, sound, keyboard, SD card and the F3 menu.
+
+<a id="features"></a>
+
+## ✨ Features
+
+### The machine
+- **CoCo 3, 512K or 2 MB of RAM**, chosen in the F3 menu.
+- **MC6809 or HD6309.** The Hitachi CPU has its native mode, extra registers and traps, and
+  is checked against traces from MAME's `coco3h`.
+- **Full speed** at 60 frames a second, at both the normal 0.89 MHz and the fast 1.79 MHz
+  clock.
+- **Runs the real software:** Disk Extended Color BASIC, OS-9 Level 2, NitrOS-9 6309 Level 2
+  from a hard disk, and games ([acceptance results](docs/acceptance.md)).
+
+### Video and sound
+- **Every GIME text and graphics mode**, plus the CoCo 1/2 modes, in 64 colours on 640×480
+  VGA.
+- **RGB or composite monitor**, with artifact colours (Off, A, B).
+- **Sound** from the 6-bit DAC and the 1-bit sound output, on the board's audio jack.
+
+### Storage
+- **Four floppy drives** of `.dsk` (JVC) images, read and write, through an emulated WD1793
+  (FD-502).
+- **Two virtual hard disks** of `.vhd` images (MAME's `coco_vhd`), as NitrOS-9 uses them.
+- **ROM paks:** `.ccc` or `.rom` cartridges of up to 128 KB, bank-switched past 32 KB, started
+  by BASIC as on a real CoCo.
+- **DriveWire and FujiNet over WiFi:** a Becker port at `$FF41/$FF42` and a DriveWire TCP client,
+  with HDB-DOS in the slot. It works with pyDriveWire, DW4, lwwire and FujiNet-PC. See
+  [DriveWire & FujiNet](docs/drivewire.md).
+
+### Input
+- **PS/2 keyboard** in English (US), Spanish (Latin America), Portuguese (Brazil ABNT2), French
+  or Italian, with Symbol or Positional mapping.
+- **Key Mapper:** bind any PC key to a CoCo key on a picture of the CoCo 3 keyboard.
+- **Mouse joystick:** the PS/2 mouse as the right or left stick.
+- **Keyboard joystick:** the arrows plus Right Ctrl and Right Alt as fire, on the right or
+  left stick. Turn it on in Setup > Key stick.
+
+### The F3 menu and tools
+- **A full on-screen menu** in the Midnight style: icon tiles, drive cards, a file browser, and
+  settings for the machine, keyboard, joysticks and network. Debug pages show the CPU and GIME
+  registers, a memory dump, and a RAM dump to the card.
+- **Performance overlay** (F11): live performance counters over the CoCo's picture.
+- **HTTP debug API over WiFi:** registers, memory, key presses, disk mounts, screenshots and a
+  DriveWire trace, from curl or an MCP bridge ([docs/debug-api.md](docs/debug-api.md)).
 
 **Not emulated:** the cassette and serial ports, save states, real joysticks, the hi-res
-joystick interface, and cartridges other than ROM paks (no Multi-Pak, so a pak and the disk
-controller are never in at the same time).
+joystick interface, and cartridges other than ROM paks. There is no Multi-Pak, so a pak and
+the disk controller are never in the slot at the same time.
 
-## Hardware
+<a id="screenshots"></a>
+
+## 📸 Screenshots
+
+<!--
+  Space for photos taken from the F3 menu. Put the pictures in docs/images/ with the names
+  below (or change the names here), then replace each placeholder line with:
+    ![Main menu](docs/images/menu-main.png)
+-->
+
+| | |
+|:---:|:---:|
+| *Main menu: picture coming soon*<br>`docs/images/menu-main.png` | *Disks and the file browser: picture coming soon*<br>`docs/images/menu-disks.png` |
+| *Setup: picture coming soon*<br>`docs/images/menu-setup.png` | *Machine: picture coming soon*<br>`docs/images/menu-machine.png` |
+| *Key Mapper: picture coming soon*<br>`docs/images/menu-keymapper.png` | *Debug pages: picture coming soon*<br>`docs/images/menu-debug.png` |
+| *WiFi and DriveWire: picture coming soon*<br>`docs/images/menu-network.png` | *A game or NitrOS-9 running: picture coming soon*<br>`docs/images/running.png` |
+
+<a id="hardware"></a>
+
+## 🔌 Hardware
 
 | | |
 |---|---|
@@ -48,7 +109,23 @@ controller are never in at the same time).
 | Sound | The board's audio jack (GPIO25) |
 | Storage | microSD card, FAT |
 
-## SD card
+No wiring is needed: everything plugs into the board.
+
+<a id="quick-start"></a>
+
+## 🚀 Quick start
+
+1. **Flash the board** with PlatformIO: `pio run -e ttgo -t upload` (see [Building](#building)).
+2. **Format a microSD card** as FAT32 and copy your ROMs into `/coco/roms/`:
+   `coco3.rom` (32 KB, required) and `disk11.rom` (8 KB, for floppy disks).
+3. **Put your disk images** in `/coco/disks/` and ROM paks in `/coco/carts/`.
+4. **Connect** the VGA monitor, PS/2 keyboard (and mouse), and power the board. It boots into
+   BASIC. Press **F3** for the menu.
+5. **Optional:** for WiFi, DriveWire or the debug API, add `/coco/network.cfg` (below).
+
+<a id="sd-card"></a>
+
+## 💾 SD card
 
 ```
 /coco/roms/coco3.rom    Color BASIC 3 / Extended BASIC, 32 KB  (required)
@@ -96,13 +173,18 @@ itself cannot be read back), the palette, the monitor and artifact setting, the 
 the VGA uses, and the mode and border of a few lines. A `VGA_STATS` build adds the VGA timing
 counters: overruns, the worst lines, and core 0 load.
 
-### DriveWire
+You supply the ROMs. The GIME character font is built in. The F3 menu can browse the
+whole card, so images can sit in any folder.
 
-The Becker port is the emulator-only DriveWire link: HDB-DOS (or NitrOS-9 built for the
-Becker port) talks through `$FF41`/`$FF42`, and the board passes the bytes over WiFi to a
-**DriveWire server on your LAN**: [pyDriveWire](https://github.com/n6il/pyDriveWire), DW4,
-lwwire or FujiNet-PC, listening on TCP port 65504. The disks are then the server's. Add to
-`network.cfg`:
+<a id="drivewire-fujinet"></a>
+
+## 🌐 DriveWire & FujiNet
+
+The board can be a DriveWire client over WiFi. HDB-DOS (or NitrOS-9 built for the Becker port)
+talks through the emulated Becker port at `$FF41/$FF42`, and the board carries the bytes over
+TCP to a DriveWire server on your network: [pyDriveWire](https://github.com/n6il/pyDriveWire),
+DW4, lwwire or [FujiNet-PC](https://github.com/FujiNetWIFI/fujinet-firmware). The disks are
+then the server's.
 
 ```
 network=on
@@ -114,103 +196,16 @@ dw_port=65504
 dw_rom=standard
 ```
 
-- `drivewire=on|off` (default off). The port is on only when this boot has `network=on`,
-  `drivewire=on` and a `dw_host=`. It does not need a WiFi network yet: with no `ssid=`,
-  HDB-DOS is still loaded and the port waits (`Waiting for WiFi`) until you join one from
-  the WiFi screen.
-- `dw_host=` the server's IPv4 address or name, up to 63 bytes (letters, digits, `.`, `-`).
-- `dw_port=` 1 to 65535, default 65504.
-- `dw_rom=standard|timeout` (default standard): which HDB-DOS goes in the cartridge slot.
-  `standard` is `/coco/roms/hdbdw3bc3.rom`; `timeout` is `hdbdw3bc3t.rom`, the same HDB-DOS
-  with a 2 s timeout in DWRead. **Standard waits for the server:** with the server down (at
-  boot or mid-command) the CoCo sits in DWRead with interrupts masked and looks frozen, as
-  on real hardware, and carries on by itself when the server answers. **Timeout** gives up
-  after 2 s and reports an I/O error instead.
+Add those lines to `network.cfg`, or set them in **F3 > Setup > Network > DriveWire**, then
+restart. While DriveWire is on, HDB-DOS takes Disk BASIC's place in the slot.
 
-**DriveWire on swaps Disk BASIC for HDB-DOS**: `disk11.rom` is not loaded, so the floppy
-drives (`.dsk` through the WD1793) are not usable from BASIC; set `drivewire=off` to get them
-back. If the HDB-DOS file is missing or not 8 KB, the boot says so on the serial port and
-loads `disk11.rom` as usual. The boot's `ROMs loaded:` line names the cartridge ROM used.
-The port is always there, the server may not be: with no server connected `$FF41` says
-nothing is waiting and what the CoCo writes is kept and sent when the server connects (as
-real Becker hardware and TTGO-VGA32-COCO, not MAME, whose port with no socket reads `$5A`
-and lets HDB-DOS run on with junk).
+➡️ **[Full DriveWire & FujiNet guide](docs/drivewire.md)** covers the HDB-DOS ROMs, every
+`network.cfg` key, FujiNet-PC (with its read-timeout patch), recovery from dropped connections,
+single-connection servers, the link status line and the DriveWire screen.
 
-**When the board recovers by itself from a drop** (the server restarted, or was lost, below):
-only with `dw_rom=standard`, only when the request in flight is one whole HDB-DOS disk read or
-write (`OP_READEX`, `OP_WRITE`, or their re-tries; NitrOS-9's disk reads and writes are these
-too), and only when the connection dropped before the server's first reply byte. The request
-is then sent again on the next connection, and HDB-DOS carries on with no CoCo reset
-(`replays=` on the serial counters line, `replays` in the debug API). It is kept until the
-reply starts, so it goes again if that connection drops too, on up to 3 connections and while
-it last went out less than 120 s ago. A write may so reach the server twice, which does no
-harm (the same sector). In every other case (the timeout ROM, a drop after the reply started,
-NitrOS-9 virtual-channel traffic, more bytes queued behind the request than its own, the
-request older than 120 s, more than 512 bytes unanswered) nothing is sent again
-(`replaySkipped=`, `replay_skipped`) and the standard HDB-DOS still needs a CoCo reset. A
-CoCo reset keeps the connection: what the server still sends for the old request is thrown
-away, and HDB-DOS's next command carries on. The connection is opened
-again only if it fails or the server closes it.
+<a id="rom-paks"></a>
 
-**Single-connection servers** (pyDriveWire, FujiNet-PC) serve one connection at a time and
-ignore a new one while they think the old one is still open. A power cycle, a flash or a
-crash of the board sends no FIN, so the server keeps waiting on the dead connection. The
-board therefore always connects from the same local port, 48504: its first SYN after the
-power cycle names the dead connection, the server's TCP answers it with an ACK, the board
-(which has no such connection) answers that with a RST, the server drops the dead connection
-and goes back to accepting, and the board's SYN, sent again at once, connects. So a power
-cycle of the board should need no pyDriveWire restart when the board gets the same IP and
-reconnects from port 48504. The exceptions, which need one restart of the server:
-- the first boot after flashing this over older firmware, which connected from a random port;
-- a different DHCP address for the board (a new IP is a new connection to the server);
-- the minutes after a WiFi drop, until the board is back on 48504 (below).
-
-After the board closes a connection itself (WiFi lost), it keeps that connection's port for
-at least 2 minutes (TCP's TIME_WAIT, longer while a FIN it could not send is retried), so the
-reconnect goes from another port (serial: `dw: local port 48504 not usable`,
-`portFallbacks=`, `port_fallbacks` in the debug API), and the server may still hold the old
-connection. The board then goes back to 48504 by itself: once the port is free on the board,
-at a moment when no request is waiting for a reply and the CoCo has been quiet for 2 s, with the
-machine not paused (it looks at most every 10 s), it closes the connection properly and
-reconnects from 48504 (`dw: local port 48504 free again`, `portReturns=`, `port_returns` in
-the debug API). It needs a quiet CoCo: NitrOS-9 polling DriveWire all the time can keep it off
-the fixed port. Before a power cycle, check that `port_returns` has gone up (or that
-`port_fallbacks` is 0); on an ephemeral port a power cycle can hang the DriveWire boot as before. A restart from the menu closes the
-connection properly first. On the server's PC, `net.ipv4.tcp_rfc1337 = 1` makes a reconnect
-after a pyDriveWire restart take up to about 60 s (the PC's TIME_WAIT on the same port pair);
-the default, 0, does not.
-
-The WiFi screen's panel has a `DriveWire` line: `Off`, `No host`, `Bad network.cfg`, `Waiting for WiFi`,
-`Connecting host:port`, `Connected host:port`, `Server lost`, or `Failed (errno)` (`Failed
-(DNS)` when the name does not resolve), with retries after 1, 2, 4, 8, 16, then every 30 s.
-**A server that vanishes** (powered off, off the network) is noticed by TCP keepalive: about
-11 s after its last packet the line shows `Server lost` once (serial: `dw: Server lost, retry
-in 1 s`), then the usual `Failed (errno)` while the board retries as above (`lost=` on the
-serial counters line, `server_lost` in the debug API). So an outage of the server or its
-network longer than about 11 s drops the session even if the server comes back; a
-one-connection server (pyDriveWire) that still holds the old connection then drops it when the
-board reconnects from its fixed port, as after a power cycle. A disk request in flight is
-sent again when the board reconnects, as above: the server must be back within 120 s of the
-request, or of its last replay.
-
-**Setup > Network > DriveWire** (F3 menu) edits these keys: a panel with the link, the bytes to and
-from the server and `Restart to apply` when the file differs from what this boot runs, then
-the rows **DriveWire** (On / Off), **Server** (the host, or `none`), **Port** and **Restart
-now** (asks Yes / No, then restarts the board). Each change is saved to `network.cfg` at once
-(the toggle at once, host and port on Enter): only the key changed is written, every other
-line kept as it is, the other DriveWire keys too; a bad host or port typed gives the reason
-on the status line and saves nothing. A bad `dw_host=` or `dw_port=` typed into the file by
-hand shows on its row as `bad: ` and its first 12 characters, until it is replaced there.
-The new values apply after the restart. `dw_rom=` stays file-only. The DriveWire row shows
-`On`, `Off`, `On (no host)`, `On (bad host)`, `On (bad port)` or `On (Network Off)`.
-
-**pyDriveWire over WiFi needs `dw server timeout 5`**: with a shorter timeout it drops the
-status byte after a TCP retransmission (`cmdReadEx timeout getting crc` in its log).
-
-You supply the ROMs. The GIME character font is built in. The F3 menu can browse the
-whole card, so images can sit in any folder.
-
-### ROM paks
+## 🕹️ ROM paks
 
 Menu > Cartridge picks a ROM pak for the slot. The pak is read at boot, so it is saved in
 `/coco/machine.cfg` as `cart=/coco/carts/game.ccc` (a path from the card's root; the file's
@@ -238,7 +233,9 @@ other lines are kept) and takes the slot from the next boot:
   bytes, plain)`), and the debug API's `/api/bus` `cart_rom` too. The pak lives in PSRAM: 32 KB
   for a plain one, the file's size for a banked one of whole 16 KB banks, 128 KB otherwise.
 
-## Keys
+<a id="keys"></a>
+
+## ⌨️ Keys and the F3 menu
 
 | Key | |
 |---|---|
@@ -292,7 +289,7 @@ menus of their own (Esc comes back to their row); Setup's row shows a summary of
   and Forget Credentials (asks first). A picked network is saved to `network.cfg`; if that
   fails it is joined anyway for this boot and the panel says `Not saved: <reason>`. With
   Network Off the screen only says `Set Network On and restart`. Typing uses the keyboard
-  language. DriveWire opens the DriveWire screen (above), and Debug Server turns the debug
+  language. DriveWire opens the DriveWire screen ([docs/drivewire.md](docs/drivewire.md)), and Debug Server turns the debug
   API on or off.
 
 Cartridge has three rows. Cartridge shows the pak saved for the next boot (`None` for none),
@@ -328,7 +325,9 @@ paused as everywhere in the menu:
   The page then says "Cancelled." or "Cancelled: machine reset". If the card has no `/coco`
   or `/coco/dumps` folder, the first save creates it.
 
-## Building
+<a id="building"></a>
+
+## 🛠 Building
 
 The project is built with [PlatformIO](https://platformio.org/). It uses the Arduino
 framework, `espressif32@6.4.0` and FabGL 1.0.9.
@@ -336,14 +335,16 @@ framework, `espressif32@6.4.0` and FabGL 1.0.9.
 ```sh
 pio run -e ttgo -t upload                          # build and flash the board
 PLATFORMIO_BUILD_FLAGS="-DVGA_STATS" pio run -e ttgo -t upload   # with timing counters on serial
-COCO_ROMS=/path/to/roms pio test -e native         # host tests (about 800)
+COCO_ROMS=/path/to/roms pio test -e native         # host tests (about 870)
 ```
 
 Host tests that need real ROMs read them from `COCO_ROMS`; without it they are skipped.
 The serial console runs at 115200 baud. With `VGA_STATS` it prints frame, video, audio,
 disk and stack counters every second.
 
-## How it is built
+<a id="how-it-is-built"></a>
+
+## 🧩 How it is built
 
 The short version is below; [docs/architecture.md](docs/architecture.md) has the full one.
 
@@ -369,13 +370,17 @@ The short version is below; [docs/architecture.md](docs/architecture.md) has the
 | `test/` | Unity host tests, one folder per unit |
 | `tools/mame6309/` | Scripts that record HD6309 reference traces from MAME's `coco3h` |
 
-## Documentation
+<a id="documentation"></a>
+
+## 📚 Documentation
 
 | | |
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | How the project is built: the two halves of the code, tasks and cores, a frame, memory, boot, build |
 | [docs/gime.md](docs/gime.md) | The GIME: registers, MMU, video modes, timing, renderer optimisations, and how it maps onto the board |
 | [docs/video.md](docs/video.md) | The video path from core 1 to the VGA pins, overlays, screenshots, and every FabGL call |
+| [docs/drivewire.md](docs/drivewire.md) | DriveWire and FujiNet: the HDB-DOS ROMs, network.cfg keys, FujiNet-PC and its patch, reconnects, the DriveWire screen |
+| [docs/debug-api.md](docs/debug-api.md) | The HTTP debug API: registers, memory, keys, disks, screenshots, video registers, the DriveWire trace |
 | [docs/menu.md](docs/menu.md) | How the F3 menu works: where it runs, keys, model and actions, painting, saved settings |
 | [docs/coco3-audio.md](docs/coco3-audio.md) | The sound path from the PIAs to the DAC, and the fixes that made it clean |
 | [docs/hard-disk.md](docs/hard-disk.md) | The virtual hard disk: registers, and how it differs from MAME |
@@ -393,7 +398,7 @@ This is where you come in. If you see something that makes you cringe, please co
 
 Think of it as a chance to mentor an AI-assisted developer through code review. We all benefit when experienced developers share their knowledge.
 
-## Credits
+## 🙏 Credits
 
 - **Reinaldo Torres / CoCo Byte Club** — ESP32 port and hardware design — [reyco2000@cocobyte.club](mailto:reyco2000@cocobyte.club)
 - **The [MAME](https://www.mamedev.org/) team** — the reference this emulator is ported from: the CoCo 3, GIME, 6809/6309, PIA, floppy and hard disk sources (Nathan Woods, Aaron Giles, Olivier Galibert, Dirk Best and others)
@@ -401,7 +406,7 @@ Think of it as a chance to mentor an AI-assisted developer through code review. 
 - **Claude Code (Anthropic)** — co-development of the ESP32 port
 - **Fabrizio Di Vittorio** — [FabGL](http://www.fabgl.com/) VGA / PS/2 library
 
-## License
+## 📄 License
 
 The firmware as a whole is distributed under **GPL-3.0-or-later**: see [COPYING.GPL](COPYING.GPL).
 
