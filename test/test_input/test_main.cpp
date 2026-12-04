@@ -12,7 +12,12 @@ static KeyMatrix km;
 static KeyMapper* mapper;
 static KeyFeed* feed;
 static JoystickState js;
+static JoyButtons buttons;
 static MouseJoystick* mouse;
+static KeyJoystick* keys;
+// Made-up key codes: the class only compares them.
+enum : uint16_t { kL = 10, kR = 11, kU = 12, kD = 13, kF1 = 14, kF2 = 15, kOther = 16 };
+static const KeyStickKeys kKeys = {kL, kR, kU, kD, kF1, kF2};
 
 void setUp()
 {
@@ -20,10 +25,12 @@ void setUp()
     mapper = new KeyMapper(km);
     feed = new KeyFeed(*mapper);
     js = JoystickState{};
-    mouse = new MouseJoystick(js);
+    buttons = JoyButtons{};
+    mouse = new MouseJoystick(js, buttons);
     mouse->begin();
+    keys = new KeyJoystick(js, buttons, kKeys);
 }
-void tearDown() { delete feed; delete mapper; delete mouse; }
+void tearDown() { delete feed; delete mapper; delete mouse; delete keys; }
 
 static bool down(CocoKey k)
 {
@@ -389,9 +396,9 @@ void test_remap_serialize_too_small()
 {
     KeyRemap a;
     a.set(0, 0x1C, 65);
-    char buf[40];
+    char buf[64];
     TEST_ASSERT_FALSE(a.serialize(buf, 10, "us"));
-    TEST_ASSERT_FALSE(a.serialize(buf, 26, "us"));    // header fits, the map line doesn't
+    TEST_ASSERT_FALSE(a.serialize(buf, 34, "us"));    // header and kjoy fit, the map line doesn't
     TEST_ASSERT_FALSE(a.serialize(buf, 0, "us"));
     TEST_ASSERT_TRUE(a.serialize(buf, sizeof buf, "us"));
 }
@@ -512,6 +519,216 @@ void test_drop_unbindable_clears_only_refused_keys()
     TEST_ASSERT_EQUAL_UINT16(0, r.id(2));
 }
 
+// --- keyboard stick ---------------------------------------------------------
+
+void test_keystick_off_takes_no_key()
+{
+    TEST_ASSERT_EQUAL(kKeyJoyOff, keys->mode());
+    TEST_ASSERT_FALSE(keys->owns(kL));
+    TEST_ASSERT_FALSE(keys->down(kL));
+    TEST_ASSERT_FALSE(keys->down(kF1));
+    TEST_ASSERT_FALSE(keys->up(kL));
+    for (int i = 0; i < 4; i++) TEST_ASSERT_EQUAL(31, js.axis[i]);
+    TEST_ASSERT_EQUAL_HEX8(0, js.buttons);
+}
+void test_keystick_press_and_release_each_axis()
+{
+    keys->select(kKeyJoyRight);
+    TEST_ASSERT_TRUE(keys->owns(kL));
+    TEST_ASSERT_FALSE(keys->owns(kOther));
+    TEST_ASSERT_FALSE(keys->down(kOther));
+    TEST_ASSERT_TRUE(keys->down(kL));
+    TEST_ASSERT_EQUAL(0, js.axis[0]);
+    TEST_ASSERT_TRUE(keys->up(kL));
+    TEST_ASSERT_EQUAL(31, js.axis[0]);
+    keys->down(kR);
+    TEST_ASSERT_EQUAL(63, js.axis[0]);
+    keys->up(kR);
+    TEST_ASSERT_EQUAL(31, js.axis[0]);
+    keys->down(kU);
+    TEST_ASSERT_EQUAL(0, js.axis[1]);           // up is 0, as the mouse has it
+    keys->up(kU);
+    TEST_ASSERT_EQUAL(31, js.axis[1]);
+    keys->down(kD);
+    TEST_ASSERT_EQUAL(63, js.axis[1]);
+    TEST_ASSERT_EQUAL(31, js.axis[0]);          // one axis a key
+    keys->up(kD);
+    TEST_ASSERT_EQUAL(31, js.axis[1]);
+    TEST_ASSERT_EQUAL(31, js.axis[2]);          // the left stick untouched
+    TEST_ASSERT_EQUAL(31, js.axis[3]);
+}
+void test_keystick_release_with_the_opposite_held_goes_to_it()
+{
+    keys->select(kKeyJoyRight);
+    keys->down(kL);
+    keys->down(kR);                             // the last pressed wins
+    TEST_ASSERT_EQUAL(63, js.axis[0]);
+    keys->up(kR);
+    TEST_ASSERT_EQUAL(0, js.axis[0]);           // left is still held
+    keys->up(kL);
+    TEST_ASSERT_EQUAL(31, js.axis[0]);
+}
+void test_keystick_last_pressed_wins_and_first_release_keeps_it()
+{
+    keys->select(kKeyJoyRight);
+    keys->down(kU);
+    keys->down(kD);
+    TEST_ASSERT_EQUAL(63, js.axis[1]);
+    keys->up(kU);                               // not its side: down stays
+    TEST_ASSERT_EQUAL(63, js.axis[1]);
+    keys->up(kD);
+    TEST_ASSERT_EQUAL(31, js.axis[1]);
+}
+void test_keystick_release_leaves_an_axis_the_mouse_moved()
+{
+    keys->select(kKeyJoyRight);
+    keys->down(kL);
+    mouse->move(40, 0, false, false);           // the mouse moved it last
+    TEST_ASSERT_EQUAL(41, js.axis[0]);
+    keys->up(kL);
+    TEST_ASSERT_EQUAL(41, js.axis[0]);
+}
+void test_keystick_fire_buttons_per_side()
+{
+    keys->select(kKeyJoyRight);
+    keys->down(kF1);
+    TEST_ASSERT_EQUAL_HEX8(0x01, js.buttons);
+    keys->down(kF2);
+    TEST_ASSERT_EQUAL_HEX8(0x05, js.buttons);
+    keys->up(kF1);
+    TEST_ASSERT_EQUAL_HEX8(0x04, js.buttons);
+    keys->up(kF2);
+    TEST_ASSERT_EQUAL_HEX8(0x00, js.buttons);
+    keys->select(kKeyJoyLeft);
+    keys->down(kF1);
+    TEST_ASSERT_EQUAL_HEX8(0x02, js.buttons);
+    keys->down(kF2);
+    TEST_ASSERT_EQUAL_HEX8(0x0A, js.buttons);
+    keys->down(kL);
+    TEST_ASSERT_EQUAL(0, js.axis[2]);
+    TEST_ASSERT_EQUAL(31, js.axis[0]);
+}
+void test_keystick_and_mouse_buttons_are_ored_on_one_stick()
+{
+    keys->select(kKeyJoyRight);
+    keys->down(kF1);
+    mouse->buttons(false, true);
+    TEST_ASSERT_EQUAL_HEX8(0x05, js.buttons);
+    mouse->buttons(false, false);               // a mouse report doesn't drop the held key
+    TEST_ASSERT_EQUAL_HEX8(0x01, js.buttons);
+    mouse->buttons(true, false);
+    keys->up(kF1);                              // nor a key the held mouse button
+    TEST_ASSERT_EQUAL_HEX8(0x01, js.buttons);
+    // The two sides: the mouse on the left, the keys on the right.
+    mouse->select(true);
+    mouse->buttons(true, false);
+    keys->down(kF2);
+    TEST_ASSERT_EQUAL_HEX8(0x06, js.buttons);
+}
+void test_keystick_select_centres_the_old_stick_and_keeps_the_mouse_buttons()
+{
+    keys->select(kKeyJoyRight);
+    mouse->select(true);
+    mouse->buttons(true, false);                // 0x02
+    keys->down(kR);
+    keys->down(kD);
+    keys->down(kF1);
+    TEST_ASSERT_EQUAL_HEX8(0x03, js.buttons);
+    keys->select(kKeyJoyLeft);
+    TEST_ASSERT_EQUAL(31, js.axis[0]);
+    TEST_ASSERT_EQUAL(31, js.axis[1]);
+    TEST_ASSERT_EQUAL_HEX8(0x02, js.buttons);   // its own bits only
+    keys->up(kR);                               // held before the change: nothing moves
+    TEST_ASSERT_EQUAL(31, js.axis[2]);
+    keys->select(kKeyJoyLeft);                  // the same: no change
+    keys->down(kL);
+    keys->select(kKeyJoyOff);
+    TEST_ASSERT_EQUAL(31, js.axis[2]);
+    TEST_ASSERT_FALSE(keys->owns(kL));
+    keys->select(7);                            // out of range is off
+    TEST_ASSERT_EQUAL(kKeyJoyOff, keys->mode());
+}
+void test_keystick_release_all_lets_go_of_held_keys()
+{
+    keys->select(kKeyJoyRight);
+    keys->down(kL);
+    keys->down(kF2);
+    mouse->select(true);
+    mouse->move(40, 0, false, false);
+    mouse->buttons(true, false);
+    keys->releaseAll();
+    TEST_ASSERT_EQUAL(31, js.axis[0]);
+    TEST_ASSERT_EQUAL(31, js.axis[1]);
+    TEST_ASSERT_EQUAL(41, js.axis[2]);          // the mouse's stick as it was
+    TEST_ASSERT_EQUAL_HEX8(0x02, js.buttons);
+    keys->up(kL);                               // its release later changes nothing
+    TEST_ASSERT_EQUAL(31, js.axis[0]);
+    TEST_ASSERT_TRUE(keys->owns(kL));           // still on
+}
+// With the stick on, a key of it goes nowhere near the matrix (input_ps2.cpp: tracked as None).
+void test_keystick_key_tracked_as_none_leaves_the_matrix_clear()
+{
+    keys->select(kKeyJoyRight);
+    TEST_ASSERT_TRUE(keys->owns(kL));
+    TEST_ASSERT_TRUE(feed->down(0x16B, PcKey::None, false));
+    keys->down(kL);
+    TEST_ASSERT_FALSE(feed->down(0x16B, PcKey::None, false));   // a repeat
+    TEST_ASSERT_EQUAL(0, count());
+    feed->up(0x16B);
+    keys->up(kL);
+    TEST_ASSERT_EQUAL(31, js.axis[0]);
+}
+void test_keyjoy_codes()
+{
+    for (uint8_t i = 0; i < kKeyJoyCount; i++) TEST_ASSERT_EQUAL(i, keyJoyFromCode(keyJoyCode(i)));
+    TEST_ASSERT_EQUAL_STRING("right", keyJoyCode(kKeyJoyRight));
+    TEST_ASSERT_EQUAL_STRING("off", keyJoyCode(9));
+    TEST_ASSERT_EQUAL(kKeyJoyOff, keyJoyFromCode("Right"));
+    TEST_ASSERT_EQUAL(kKeyJoyOff, keyJoyFromCode(""));
+    TEST_ASSERT_EQUAL(kKeyJoyOff, keyJoyFromCode(nullptr));
+}
+void test_remap_kjoy_round_trip()
+{
+    KeyRemap r;
+    r.set(3, 0x1C, 70);
+    char buf[256], code[16];
+    for (uint8_t m = 0; m < kKeyJoyCount; m++) {
+        TEST_ASSERT_TRUE(r.serialize(buf, sizeof buf, "fr", m));
+        KeyRemap back;
+        uint8_t kj = 99;
+        TEST_ASSERT_TRUE(back.parse(buf, code, sizeof code, &kj));
+        TEST_ASSERT_EQUAL(m, kj);
+        TEST_ASSERT_EQUAL_STRING("fr", code);
+        TEST_ASSERT_EQUAL_INT(1, back.count());
+    }
+    TEST_ASSERT_TRUE(r.serialize(buf, sizeof buf, "us", kKeyJoyLeft));
+    TEST_ASSERT_EQUAL_STRING_LEN("keyboard v1\nlang=us\nkjoy=left\nmap 3 1c 70\n", buf, 41);
+    TEST_ASSERT_TRUE(r.serialize(buf, sizeof buf, "us"));           // no mode given: off
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\nkjoy=off\n"));
+}
+void test_remap_kjoy_missing_or_bad_is_off()
+{
+    KeyRemap r;
+    char code[16];
+    uint8_t kj = 99;
+    // An old v1 file, before kjoy: still parses, the stick off.
+    TEST_ASSERT_TRUE(r.parse("keyboard v1\nlang=it\nmap 2 1c 65\n", code, sizeof code, &kj));
+    TEST_ASSERT_EQUAL(kKeyJoyOff, kj);
+    TEST_ASSERT_EQUAL_STRING("it", code);
+    TEST_ASSERT_EQUAL_INT(1, r.count());
+    kj = 99;
+    TEST_ASSERT_TRUE(r.parse("keyboard v1\nkjoy=sideways\n", code, sizeof code, &kj));
+    TEST_ASSERT_EQUAL(kKeyJoyOff, kj);
+    TEST_ASSERT_TRUE(r.parse("keyboard v1\nkjoy=\n", code, sizeof code, &kj));
+    TEST_ASSERT_EQUAL(kKeyJoyOff, kj);
+    TEST_ASSERT_TRUE(r.parse("keyboard v1\nkjoy=right\r\n", code, sizeof code, &kj));   // CRLF
+    TEST_ASSERT_EQUAL(kKeyJoyRight, kj);
+    kj = 99;
+    TEST_ASSERT_FALSE(r.parse("kjoy=left\n", code, sizeof code, &kj));     // no header
+    TEST_ASSERT_EQUAL(kKeyJoyOff, kj);
+    TEST_ASSERT_TRUE(r.parse("keyboard v1\nkjoy=left\n", code, sizeof code));   // no out: fine
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -566,5 +783,18 @@ int main()
     RUN_TEST(test_lang_survives_a_serialize_parse_cycle);
     RUN_TEST(test_remap_count);
     RUN_TEST(test_drop_unbindable_clears_only_refused_keys);
+    RUN_TEST(test_keystick_off_takes_no_key);
+    RUN_TEST(test_keystick_press_and_release_each_axis);
+    RUN_TEST(test_keystick_release_with_the_opposite_held_goes_to_it);
+    RUN_TEST(test_keystick_last_pressed_wins_and_first_release_keeps_it);
+    RUN_TEST(test_keystick_release_leaves_an_axis_the_mouse_moved);
+    RUN_TEST(test_keystick_fire_buttons_per_side);
+    RUN_TEST(test_keystick_and_mouse_buttons_are_ored_on_one_stick);
+    RUN_TEST(test_keystick_select_centres_the_old_stick_and_keeps_the_mouse_buttons);
+    RUN_TEST(test_keystick_release_all_lets_go_of_held_keys);
+    RUN_TEST(test_keystick_key_tracked_as_none_leaves_the_matrix_clear);
+    RUN_TEST(test_keyjoy_codes);
+    RUN_TEST(test_remap_kjoy_round_trip);
+    RUN_TEST(test_remap_kjoy_missing_or_bad_is_off);
     return UNITY_END();
 }

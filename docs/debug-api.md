@@ -58,7 +58,10 @@ Fields: `machine_type` (4), `machine` ("CoCo 3"), `cpu` ("6809"/"6309"), `coco3_
 `paused`, `firmware`, `api`, TTGO's bus summary (`bus_mode` "Off"/"External", `bus_link`,
 `cart_rom`, `bus_to_coco`, `bus_from_coco`: the same values as `/api/bus`'s `mode_name`,
 `link`, `cart_rom`, `to_coco` and `from_coco`), `int_free`, `int_min`, `int_largest`, `int8_free`, `int8_min`,
-`int8_largest`, `fps`, `srv_stack_free`, `osd_state` (1 while the menu is open).
+`int8_largest`, `fps`, `srv_stack_free`, `osd_state` (1 while the menu is open), `key_joy`
+(Setup > Key stick: "off", "right" or "left"), `joy` (both sticks as the CoCo reads them:
+`axis` RX, RY, LX, LY, 0..63 with 31 centre, and `buttons`, bit 0 right fire 1, bit 1 left fire
+1, bit 2 right fire 2, bit 3 left fire 2).
 
 ### POST /api/pause, POST /api/resume
 

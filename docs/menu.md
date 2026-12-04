@@ -88,8 +88,10 @@ See [video.md](video.md), "Overlays".
 `inputTask` gets each key from FabGL (`getNextVirtualKey`) and calls `handleKey`:
 
 - **Menu closed:** keys go to the CoCo. F3 opens the menu (and releases every CoCo key held,
-  so none stays down), F11 toggles the perf overlay, F12 is a soft reset and Ctrl+F12 a hard
-  reset.
+  so none stays down, and every key of the keyboard stick), F11 toggles the perf overlay, F12
+  is a soft reset and Ctrl+F12 a hard reset. With Setup > Key stick on, the arrows, Right Ctrl
+  and Right Alt go to the stick only (`KeyJoystick`, `input_logic.h`), before the Key Mapper's
+  bindings: see Setup below.
 - **Menu open:** every press goes to the menu. `menuRoute()` (`input_logic.h`) picks one of:
   - **Menu**: `toMenuKey` turns the FabGL key into a `MenuKey` (arrows, PgUp/PgDn, Home/End,
     Enter, Esc, Delete, F3, F11, F12, Ctrl+F12, the hex digits, T, C, R; the keypad too) and
@@ -118,7 +120,7 @@ then repaints:
 | `ListDisks`, `ListCarts`, `ReadFolder`, `CloseList` | Reads a folder of the card into the file list (PSRAM block of 10 KB, internal RAM as a fallback above a 20 KB floor), or frees it |
 | `Mount`, `Eject`, `NewBlank` | Mounts, ejects or creates a disk image through the disk service (`diskMount`, `vhdMount`, ...) |
 | `CartPick`, `CartSave`, `CartRestart` | Checks the pak's size, saves `cart=` to `machine.cfg`, restarts the board |
-| `Joystick`, `Keyboard`, `Language`, `KeymapChanged` | Mouse side, Symbol/Positional, layout, bindings; saved to `keyboard.cfg` |
+| `Joystick`, `KeyJoystick`, `Keyboard`, `Language`, `KeymapChanged` | Mouse side, keyboard stick (Off/Right/Left), Symbol/Positional, layout, bindings; the stick, the layout and the bindings saved to `keyboard.cfg` |
 | `Monitor`, `Artifact` | `vgaSetMonitor` and `setArtifactMode`: live, no reset |
 | `Memory`, `Cpu` | Stores the new RAM size and CPU in `g_ramBlocks` and `g_cpuModel`, then asks for a hard reset; core 1 applies them |
 | `Network`, `DebugToggle`, `DwToggle`, `DwSave`, `DwRestart` | Writes the key changed to `network.cfg`, every other line kept; restarts on request |
@@ -157,6 +159,31 @@ Main
 
 Esc goes back one level (on the tiles it closes); F3 closes from anywhere. Every list fits
 its window, so no list but the file list scrolls.
+
+### Setup
+
+Five rows: Mouse stick, Key stick, Keyboard, Perf overlay and Network (`SetupRow`).
+
+- **Mouse stick** (Right / Left): which CoCo joystick the PS/2 mouse moves. Not saved.
+- **Key stick** (Off / Right / Left, Task 66): the keyboard as a joystick, as XRoar's keyboard
+  joystick has it. The arrows move the stick to its end and back to centre on release (a
+  release with the opposite arrow still held goes to that one); Right Ctrl is fire 1 and Right
+  Alt fire 2. Left Alt stays the CoCo's ALT. While it is on, those keys go to the stick only:
+  not to the CoCo matrix, and not to a Key Mapper binding on them. ENTER and RIGHT step
+  forward, LEFT back. Saved as `kjoy=off|right|left` in `keyboard.cfg` (missing or unknown:
+  Off); the menu takes the value the input task has each time it opens. The side is
+  independent of the mouse's. On the same side the two share the stick: an axis follows
+  whichever moved it last, and the fire buttons of both count (`JoyButtons`, an OR, so a mouse
+  report does not release a fire key still held).
+  - **AltGr:** FabGL 1.0.9 gives Right Alt (`E0 11`) its own vkey, `VK_RALT`, on every layout
+    (the other layouts inherit it from US), and Right Ctrl `VK_RCTRL`. On a non-US layout
+    Right Alt is AltGr: while it is held as fire 2, FabGL still applies it to the other keys,
+    so a letter typed with it held may come out as its AltGr symbol. Right Ctrl held likewise
+    sets FabGL's Ctrl flag, so F12 with it held is a hard reset.
+  - **Keypad arrows** (`VK_KP_*`, keypad with Num Lock off) are not stick keys: they still
+    reach the CoCo while the stick is on.
+- **Keyboard** and **Network** open their screens and show a summary of them.
+- **Perf overlay**: on or off, as F11.
 
 ## Painting
 
@@ -209,7 +236,7 @@ at pitch 17 from y 30, 15 high, 8 px in from the window: the row icon at (+6,+2)
 8 px from the end. The selected row is `sel` with a `sel_ring` ring 1 px outside it; even rows
 have a `card_lo` zebra band (which in Midnight is the window's own NAVY). `ui_row_bg` paints a
 row's footprint, the ring's pixels included, writing each pixel once. The controls (`rowView`
-holds each row's): segmented for Joystick, Memory, CPU, Monitor and Artifact (the current
+holds each row's): segmented for Mouse stick, Key stick, Memory, CPU, Monitor and Artifact (the current
 option filled, YELLOW on the row with the focus; Memory and CPU still open their popups on
 Enter); toggles for Perf overlay and Network (with `(restart)` in `warn` left of it while the
 saved setting is not what runs); pills (`value ►`) for Setup's Keyboard summary, the Keyboard
@@ -383,10 +410,10 @@ A password typed on the WiFi screen is wiped from the model when the menu closes
 
 | File on the card | Keys the menu writes |
 |---|---|
-| `/coco/keyboard.cfg` | Keyboard language, Key Mapper bindings |
+| `/coco/keyboard.cfg` | `lang=` keyboard language, `kjoy=` keyboard stick, Key Mapper bindings (`map`) |
 | `/coco/network.cfg` | `network=`, `ssid=`, `password=`, `debug=`, `drivewire=`, `dw_host=`, `dw_port=` |
 | `/coco/machine.cfg` | `cart=` |
 | `/coco/dumps/` | `DUMPnnn-CPU.txt`, `DUMPnnn-RAM.txt` |
 
 Each save writes only the key changed and keeps every other line. RAM size, CPU, monitor,
-artifacts, joystick side and mounts are not saved across power cycles.
+artifacts, the mouse's joystick side and mounts are not saved across power cycles.
