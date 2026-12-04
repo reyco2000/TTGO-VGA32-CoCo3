@@ -180,6 +180,8 @@ Five rows: Mouse stick, Key stick, Keyboard, Perf overlay and Network (`SetupRow
     Right Alt is AltGr: while it is held as fire 2, FabGL still applies it to the other keys,
     so a letter typed with it held may come out as its AltGr symbol. Right Ctrl held likewise
     sets FabGL's Ctrl flag, so F12 with it held is a hard reset.
+  - **Keypad arrows** (`VK_KP_*`, keypad with Num Lock off) are not stick keys: they still
+    reach the CoCo while the stick is on.
 - **Keyboard** and **Network** open their screens and show a summary of them.
 - **Perf overlay**: on or off, as F11.
 
