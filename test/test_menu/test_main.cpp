@@ -1321,6 +1321,25 @@ void test_setup_rows_toggle_live()
     TEST_ASSERT_TRUE(m.settings().joyLeft);
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Joystick);
     TEST_ASSERT_FALSE(m.settings().joyLeft);
+    // Key stick (Task 66): Off, Right, Left; ENTER and RIGHT go forward, LEFT back, wrapping.
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::KeyJoystick), m.row());
+    TEST_ASSERT_EQUAL_STRING("Off", segmentAt(m.rowY(int(SetupRow::KeyJoystick))).c_str());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::KeyJoystick);
+    TEST_ASSERT_EQUAL_INT(1, m.settings().keyJoy);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::KeyJoystick);
+    TEST_ASSERT_EQUAL_INT(2, m.settings().keyJoy);
+    render(m);
+    TEST_ASSERT_EQUAL_STRING("Left", segmentAt(m.rowY(int(SetupRow::KeyJoystick))).c_str());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::KeyJoystick);
+    TEST_ASSERT_EQUAL_INT(0, m.settings().keyJoy);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::KeyJoystick);
+    TEST_ASSERT_EQUAL_INT(2, m.settings().keyJoy);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::KeyJoystick);
+    TEST_ASSERT_EQUAL_INT(1, m.settings().keyJoy);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::KeyJoystick);
+    TEST_ASSERT_EQUAL_INT(0, m.settings().keyJoy);
+    TEST_ASSERT_FALSE(m.settings().joyLeft);        // the mouse's side is its own
     // Keyboard: Left and Right do nothing, only Enter opens it.
     m.key(MenuKey::Down, true);
     const MenuSettings before = m.settings();
@@ -1342,30 +1361,32 @@ void test_setup_rows_toggle_live()
 }
 
 // Task 47: Joystick, Keyboard, Perf overlay, Network, all shown, centred as the other lists.
-void test_setup_has_four_rows_in_order()
+// Task 66: Joystick is now Mouse stick, and Key stick comes after it.
+void test_setup_has_five_rows_in_order()
 {
     MenuModel m;
     openTile(m, MenuTile::Setup);
-    TEST_ASSERT_EQUAL_INT(4, int(SetupRow::Count));
+    TEST_ASSERT_EQUAL_INT(5, int(SetupRow::Count));
     render(m);
-    const char* const labels[] = {"Joystick", "Keyboard", "Perf overlay", "Network"};
-    for (int i = 0; i < 4; i++) TEST_ASSERT_TRUE_MESSAGE(onRow(labels[i], m.rowY(i)), labels[i]);
+    const char* const labels[] = {"Mouse stick", "Key stick", "Keyboard", "Perf overlay", "Network"};
+    for (int i = 0; i < 5; i++) TEST_ASSERT_TRUE_MESSAGE(onRow(labels[i], m.rowY(i)), labels[i]);
+    TEST_ASSERT_FALSE(shown("Joystick"));
     // The moved rows are not on Setup any more.
     for (const char* t : {"Keyboard Mode", "Keyboard Language", "Key Mapper", "WiFi", "DriveWire", "Debug Server"})
         TEST_ASSERT_FALSE_MESSAGE(shown(t), t);
     // STYLE_GUIDE 5.3: from the top of the body at pitch 17, the help panel under them.
     TEST_ASSERT_EQUAL_INT(UI_BODY_Y, m.rowY(0));
-    TEST_ASSERT_EQUAL_INT(UI_BODY_Y + 3 * UI_ROW_PITCH, m.rowY(3));
-    TEST_ASSERT_TRUE(ui_help_rect(4).y + UI_HELP_H < ui_status_line_rect().y);
-    // Four rows fit (no list scrolls): the cursor stops on the last, and a move repaints two
+    TEST_ASSERT_EQUAL_INT(UI_BODY_Y + 4 * UI_ROW_PITCH, m.rowY(4));
+    TEST_ASSERT_TRUE(ui_help_rect(5).y + UI_HELP_H < ui_status_line_rect().y);
+    // Five rows fit (no list scrolls): the cursor stops on the last, and a move repaints two
     // rows (with their rings) and the help panel only.
-    for (int i = 0; i < 6; i++) m.key(MenuKey::Down, true);
+    for (int i = 0; i < 7; i++) m.key(MenuKey::Down, true);
     TEST_ASSERT_EQUAL_INT(int(SetupRow::Network), m.row());
     render(m);
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::Up, true);
     renderChanges(m);
-    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(2))), r4(ui_row_rect(m.rowY(3))), r4(ui_help_rect(4))}, "move");
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(3))), r4(ui_row_rect(m.rowY(4))), r4(ui_help_rect(5))}, "move");
 }
 
 void test_keyboard_and_network_screens_open_and_esc_back()
@@ -1410,6 +1431,34 @@ void test_keyboard_and_network_screens_open_and_esc_back()
     TEST_ASSERT_EQUAL_INT(int(MenuTile::Setup), n.tile());
 }
 
+// Task 66: the menu takes the keyboard stick the input task has (menuOpen), as it takes the
+// language; the row repaints alone, and the rows after it still open their screens.
+void test_setup_key_stick_seeded_from_outside()
+{
+    MenuModel m;
+    m.setKeyJoy(2);
+    openTile(m, MenuTile::Setup);
+    render(m);
+    TEST_ASSERT_EQUAL_STRING("Left", segmentAt(m.rowY(int(SetupRow::KeyJoystick))).c_str());
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setKeyJoy(1);
+    renderChanges(m);
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(int(SetupRow::KeyJoystick))))}, "key stick");
+    TEST_ASSERT_EQUAL_STRING("Right", segmentAt(m.rowY(int(SetupRow::KeyJoystick))).c_str());
+    m.setKeyJoy(9);                     // out of range: Off
+    TEST_ASSERT_EQUAL_INT(0, m.settings().keyJoy);
+    toRow(m, int(SetupRow::Keyboard));
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Keyboard);
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Keyboard), m.row());
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Perf);
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Network);
+}
+
 void test_keyboard_and_network_rows_show_a_summary()
 {
     MenuModel m;
@@ -1437,6 +1486,7 @@ void test_keyboard_and_network_rows_show_a_summary()
     // Changed on the Keyboard screen: Setup's row shows it on the way back.
     m.key(MenuKey::Up, true);
     m.key(MenuKey::Up, true);
+    m.key(MenuKey::Down, true);
     m.key(MenuKey::Down, true);
     TEST_ASSERT_EQUAL_INT(int(SetupRow::Keyboard), m.row());
     m.key(MenuKey::Enter, true);
@@ -7101,7 +7151,8 @@ void test_each_row_has_the_control_the_style_guide_gives_it()
         Kind kind;
     };
     static const Want kWant[] = {
-        {ListScr::Setup, "Joystick", Kind::Seg},         {ListScr::Setup, "Keyboard", Kind::Pill},
+        {ListScr::Setup, "Mouse stick", Kind::Seg},      {ListScr::Setup, "Key stick", Kind::Seg},
+        {ListScr::Setup, "Keyboard", Kind::Pill},
         {ListScr::Setup, "Perf overlay", Kind::Toggle},  {ListScr::Setup, "Network", Kind::Status},
         {ListScr::Machine, "Memory", Kind::Seg},         {ListScr::Machine, "CPU", Kind::Seg},
         {ListScr::Machine, "Monitor", Kind::Seg},        {ListScr::Machine, "COMPOSITE-RGB Artifact", Kind::Seg},
@@ -8062,8 +8113,9 @@ int main(int, char**)
     RUN_TEST(test_artifact_cycles_both_ways);
     RUN_TEST(test_machine_artifact_label);
     RUN_TEST(test_setup_rows_toggle_live);
-    RUN_TEST(test_setup_has_four_rows_in_order);
+    RUN_TEST(test_setup_has_five_rows_in_order);
     RUN_TEST(test_keyboard_and_network_screens_open_and_esc_back);
+    RUN_TEST(test_setup_key_stick_seeded_from_outside);
     RUN_TEST(test_keyboard_and_network_rows_show_a_summary);
     RUN_TEST(test_setup_network_summary_shows_what_runs);
     RUN_TEST(test_setup_network_summary_widest_fits_the_row);

@@ -33,6 +33,12 @@ RawHold s_rawHold;
 std::atomic<bool> s_mouseLeft{false};
 std::atomic<KeyMapMode> s_keyMode{KeyMapMode::Symbol};
 std::atomic<KbdLang> s_lang{KbdLang::US};
+std::atomic<uint8_t> s_keyJoy{kKeyJoyOff};
+KeyJoystick* s_keyStick;     // inputTask's, set before its first key
+// The keyboard stick's keys: the arrows, Right Ctrl fire 1, Right Alt fire 2. FabGL 1.0.9
+// gives the right-hand Ctrl and Alt (E0 14, E0 11) their own vkeys, apart from the left ones.
+constexpr KeyStickKeys kStickKeys = {fabgl::VK_LEFT, fabgl::VK_RIGHT, fabgl::VK_UP, fabgl::VK_DOWN,
+                                     fabgl::VK_RCTRL, fabgl::VK_RALT};
 
 #ifdef VGA_STATS
 std::atomic<uint32_t> s_busyCycles{0}, s_events{0};
@@ -292,6 +298,7 @@ void handleKey(KeyFeed& feed, const fabgl::VirtualKeyItem& item)
     if (!item.down) {
         s_rawHold.release(id);
         feed.up(id);    // a key held from before the menu or pressed in it comes up the same
+        s_keyStick->up(uint16_t(item.vk));
         return;
     }
     // The menu has every key press while it is open. Tracked as None, its slot is what
@@ -330,6 +337,13 @@ void handleKey(KeyFeed& feed, const fabgl::VirtualKeyItem& item)
         if (!menuActive()) feed.releaseHeld();
         return;
     }
+    // The keyboard stick's keys, while it is on, go to it only: never to the matrix, and
+    // before the Key Mapper's bindings. Tracked as None, so a repeat does nothing and a key
+    // held across the menu stays muted until it is pressed again.
+    if (s_keyStick->owns(uint16_t(item.vk))) {
+        if (feed.down(id, PcKey::None, item.SHIFT)) s_keyStick->down(uint16_t(item.vk));
+        return;
+    }
     // None here gets them tracked, so holding one acts only once.
     const int slot = s_remap.find(id);
     const PcKey key = slot >= 0 ? PcKey(int(PcKey::Remap0) + slot) : toPcKey(item.vk);
@@ -339,6 +353,7 @@ void handleKey(KeyFeed& feed, const fabgl::VirtualKeyItem& item)
     case fabgl::VK_F3:
         menuOpen();
         feed.releaseHeld();
+        s_keyStick->releaseAll();   // no arrow left held in the stick while the menu has the keys
         break;
     case fabgl::VK_F11:
         perfToggleOverlay();
@@ -464,7 +479,10 @@ void inputTask(void*)
 
     KeyFeed feed(*s_mapper);
     KeyMapMode mode = KeyMapMode::Symbol;
-    MouseJoystick stick(s_machine->joy);    // inputBegin has centred the sticks
+    JoyButtons buttons;
+    MouseJoystick stick(s_machine->joy, buttons);    // inputBegin has centred the sticks
+    KeyJoystick keyStick(s_machine->joy, buttons, kStickKeys);
+    s_keyStick = &keyStick;
     Injector injector;
 
     keyboardConfigLoad();       // the language and the bindings, before the first key
@@ -493,6 +511,7 @@ void inputTask(void*)
             keyboard->setLayout(kbdLayout(wantLang));
         }
         stick.select(s_mouseLeft.load(std::memory_order_relaxed));
+        keyStick.select(s_keyJoy.load(std::memory_order_relaxed));
 
         if (haveMouse) {
             fabgl::MouseDelta d;
@@ -519,7 +538,8 @@ void inputBegin(Coco3& machine, KeyMapper& mapper)
     s_machine = &machine;
     s_mapper = &mapper;
     s_inject = xQueueCreate(kInjectDepth, sizeof(Injected));
-    MouseJoystick(machine.joy).begin();     // before the search: it takes seconds
+    JoyButtons none;
+    MouseJoystick(machine.joy, none).begin();   // before the search: it takes seconds
 
     const uint32_t t0 = millis();
     fabgl::PS2Controller::begin(fabgl::PS2Preset::KeyboardPort0_MousePort1);
@@ -539,6 +559,16 @@ void inputBegin(Coco3& machine, KeyMapper& mapper)
 void inputSetMouseLeftJoystick(bool left)
 {
     s_mouseLeft.store(left, std::memory_order_relaxed);
+}
+
+void inputSetKeyJoystick(uint8_t mode)
+{
+    s_keyJoy.store(mode < kKeyJoyCount ? mode : kKeyJoyOff, std::memory_order_relaxed);
+}
+
+uint8_t inputKeyJoystick()
+{
+    return s_keyJoy.load(std::memory_order_relaxed);
 }
 
 KeyRemap& inputRemap()

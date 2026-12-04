@@ -297,6 +297,12 @@ esp_err_t hStatus(httpd_req_t* req)
     j.key("srv_stack_free").u(uxTaskGetStackHighWaterMark(nullptr));
     // menuActive is inputTask's bool: a read from here is at worst a moment stale.
     j.key("osd_state").u(menuActive() ? 1 : 0);
+    // The keyboard stick's setting, and both sticks as the CoCo reads them (inputTask writes
+    // them: a read from here may be a moment stale).
+    j.key("key_joy").s(keyJoyCode(inputKeyJoystick()));
+    j.key("joy").open('{').key("axis").open('[');
+    for (int i = 0; i < 4; i++) j.u(g_machine.joy.axis[i]);
+    j.close(']').key("buttons").u(g_machine.joy.buttons).close('}');
     j.close('}');
     return sendOut(req, j);
 }

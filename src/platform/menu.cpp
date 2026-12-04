@@ -69,7 +69,8 @@ void logHeap(const char* what)
 // A binding changed in the Key Mapper: kept on the card.
 void keymapChanged()
 {
-    if (!keyboardConfigSave(KbdLang(s_model.settings().lang))) s_model.setStatus("Cannot save keyboard settings");
+    if (!keyboardConfigSave(KbdLang(s_model.settings().lang), s_model.settings().keyJoy))
+        s_model.setStatus("Cannot save keyboard settings");
 }
 
 void freeList() { heap_caps_free(s_model.list().clear()); }
@@ -804,6 +805,7 @@ void menuOpen()
     s_model.setRam2M(g_ramBlocks.load(std::memory_order_relaxed) == kMaxBlockCount);
     s_model.setCpu6309(g_cpuModel.load(std::memory_order_relaxed) == CpuModel::HD6309);
     s_model.setLanguage(uint8_t(inputLanguage()));
+    s_model.setKeyJoy(inputKeyJoystick());
     s_model.setNetwork(networkSaved(), networkRunning());
     s_model.setCart(cartSaved(), cartBoot(), cartBootOk());
     {
@@ -899,7 +901,12 @@ static void apply(MenuAct act)
     case MenuAct::Language:
         // The task applies it within a few ms, and in Positional mode keeps the US layout.
         inputSetLanguage(KbdLang(set.lang));
-        if (!keyboardConfigSave(KbdLang(set.lang))) s_model.setStatus("Cannot save keyboard settings");
+        if (!keyboardConfigSave(KbdLang(set.lang), set.keyJoy)) s_model.setStatus("Cannot save keyboard settings");
+        break;
+    case MenuAct::KeyJoystick:
+        // The task takes it within a few ms; kept in keyboard.cfg with the language.
+        inputSetKeyJoystick(set.keyJoy);
+        if (!keyboardConfigSave(KbdLang(set.lang), set.keyJoy)) s_model.setStatus("Cannot save keyboard settings");
         break;
     case MenuAct::Monitor:
         // Colours first: the artifact mixer works from the monitor's. Both only rewrite

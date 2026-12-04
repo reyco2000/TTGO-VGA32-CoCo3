@@ -243,7 +243,7 @@ enum class MenuAct : uint8_t { None, Close, ListDisks, ReadFolder, CloseList, Mo
                                WifiDisconnect, WifiForget, DebugToggle,
                                DwToggle, DwSave, DwRestart,
                                DebugRead, DebugPrint, DumpStart, DumpCancel,
-                               ListCarts, CartPick, CartSave, CartRestart };
+                               ListCarts, CartPick, CartSave, CartRestart, KeyJoystick };
 
 struct MenuSettings {
     bool joyLeft = false, positional = false, composite = false, perfOn = false;
@@ -251,6 +251,7 @@ struct MenuSettings {
     bool ram2M = false;         // 2 MB, or 512K
     bool cpu6309 = false;       // HD6309, or MC6809
     uint8_t lang = 0;           // a KbdLang
+    uint8_t keyJoy = 0;         // the keyboard stick: kKeyJoyOff, kKeyJoyRight, kKeyJoyLeft
     bool network = false;       // the Network setting saved for the next boot
 };
 
@@ -287,7 +288,8 @@ enum class MachineRow : uint8_t { Memory, Cpu, Monitor, Artifact, Count };
 // runs), the browser, and Unload.
 enum class CartRow : uint8_t { Name, Load, Unload, Count };
 // Setup's Keyboard and Network rows open those screens, and show a summary of them.
-enum class SetupRow : uint8_t { Joystick, Keyboard, Perf, Network, Count };
+// Joystick is the mouse's stick ("Mouse stick"), KeyJoystick the keyboard's ("Key stick").
+enum class SetupRow : uint8_t { Joystick, KeyJoystick, Keyboard, Perf, Network, Count };
 enum class KeyboardRow : uint8_t { Mode, Language, KeyMapper, Count };
 // Network is the setting saved for the next boot. Wifi shows the station's state
 // (wifi_logic.h); Enter opens the WiFi screen. DriveWire shows network.cfg's drivewire= (On,
@@ -472,6 +474,12 @@ public:
         settings_.lang = lang < uint8_t(emu::KbdLang::Count) ? lang : 0;
         markRow(MenuScreen::Keyboard, int(KeyboardRow::Language));
         markRow(MenuScreen::Setup, int(SetupRow::Keyboard));
+    }
+    // The keyboard stick the input task has (Off, Right, Left).
+    void setKeyJoy(uint8_t mode)
+    {
+        settings_.keyJoy = mode < emu::kKeyJoyCount ? mode : emu::kKeyJoyOff;
+        markRow(MenuScreen::Setup, int(SetupRow::KeyJoystick));
     }
     void setMappedCount(int n)
     {
@@ -1021,7 +1029,7 @@ private:
         if (screen_ == MenuScreen::Cartridge) return cartRow(CartRow(row_), enter);
         if (screen_ == MenuScreen::Keyboard) return keyboardRow(KeyboardRow(row_), enter, forward);
         if (screen_ == MenuScreen::Network) return networkRow(NetworkRow(row_), enter);
-        return setupRow(SetupRow(row_), enter);
+        return setupRow(SetupRow(row_), enter, forward);
     }
 
     MenuAct disksRow(DisksRow r, bool enter, bool forward)
@@ -1128,13 +1136,18 @@ private:
         memcpy(altFolder_, t, sizeof altFolder_);
     }
 
-    MenuAct setupRow(SetupRow r, bool enter)
+    MenuAct setupRow(SetupRow r, bool enter, bool forward)
     {
         markRow(MenuScreen::Setup, int(r));
         switch (r) {
         case SetupRow::Joystick:
             settings_.joyLeft = !settings_.joyLeft;
             return MenuAct::Joystick;
+        case SetupRow::KeyJoystick: {
+            const unsigned n = emu::kKeyJoyCount;
+            settings_.keyJoy = uint8_t((settings_.keyJoy + (forward ? 1 : n - 1)) % n);
+            return MenuAct::KeyJoystick;
+        }
         case SetupRow::Keyboard:
             if (enter) goScreen(MenuScreen::Keyboard);
             return MenuAct::None;
@@ -2940,15 +2953,18 @@ private:
                 break;
             }
         } else {
-            static const char* const kLabel[] = {"Joystick", "Keyboard", "Perf overlay", "Network"};
-            static const uint8_t kIcon[] = {ROW_ICON_JOYSTICK, ROW_ICON_KEYBOARD, ROW_ICON_SPEEDO, ROW_ICON_WIFI};
+            static const char* const kLabel[] = {"Mouse stick", "Key stick", "Keyboard", "Perf overlay", "Network"};
+            static const uint8_t kIcon[] = {ROW_ICON_JOYSTICK, ROW_ICON_JOYSTICK, ROW_ICON_KEYBOARD, ROW_ICON_SPEEDO,
+                                            ROW_ICON_WIFI};
             static const char* const kHelp[][2] = {
                 {"The mouse moves the CoCo's right or left joystick.", "ENTER, LEFT or RIGHT switch the side."},
+                {"Arrows move a CoCo joystick; Right Ctrl and Right Alt fire.", "ENTER, LEFT or RIGHT: Off, Right or Left."},
                 {"Keyboard mode, keyboard language and the Key Mapper.", "ENTER opens the Keyboard screen."},
                 {"The performance overlay over the CoCo's picture, as F11.", "ENTER, LEFT or RIGHT turn it on or off."},
                 {"WiFi, DriveWire and the debug server: what runs now.", "ENTER opens the Network screen."},
             };
             static const char* const kSide[2] = {"Right", "Left"};
+            static const char* const kKeySide[3] = {"Off", "Right", "Left"};
             static_assert(sizeof kLabel / sizeof kLabel[0] == size_t(SetupRow::Count), "a label a row");
             static_assert(sizeof kIcon == size_t(SetupRow::Count), "an icon a row");
             static_assert(sizeof kHelp / sizeof kHelp[0] == size_t(SetupRow::Count), "a help a row");
@@ -2962,6 +2978,12 @@ private:
                 v.opts = kSide;
                 v.nopts = 2;
                 v.cur = settings_.joyLeft;
+                break;
+            case SetupRow::KeyJoystick:
+                v.ctl = Ctl::Seg;
+                v.opts = kKeySide;
+                v.nopts = 3;
+                v.cur = settings_.keyJoy;
                 break;
             case SetupRow::Keyboard:
                 // A summary of the Keyboard screen: "Symbol, English (US)".

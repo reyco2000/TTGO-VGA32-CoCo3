@@ -31,6 +31,23 @@ inline uint16_t keyIdentity(const uint8_t scancode[8], uint16_t vk)
     return uint16_t(id | scancode[i]);
 }
 
+// The keyboard joystick's setting (Setup > Key stick): off, or the CoCo's right or left stick.
+// The code is what keyboard.cfg stores as kjoy=.
+constexpr uint8_t kKeyJoyOff = 0, kKeyJoyRight = 1, kKeyJoyLeft = 2, kKeyJoyCount = 3;
+inline const char* keyJoyCode(uint8_t mode)
+{
+    static const char* const kCode[] = {"off", "right", "left"};
+    return mode < kKeyJoyCount ? kCode[mode] : kCode[0];
+}
+// Unknown or null gives off.
+inline uint8_t keyJoyFromCode(const char* code)
+{
+    if (code)
+        for (uint8_t i = 0; i < kKeyJoyCount; i++)
+            if (strcmp(code, keyJoyCode(i)) == 0) return i;
+    return kKeyJoyOff;
+}
+
 // The keyboard layouts the F3 menu offers, for the physical keyboard in front of the board
 // (kbd_layouts.cpp has the FabGL layouts). The code is what keyboard.cfg stores.
 enum class KbdLang : uint8_t { US, EsLatam, PtBr, Fr, It, Count };
@@ -114,12 +131,13 @@ public:
     uint16_t id(int idx) const { return (idx >= 0 && idx < kRemapCount) ? slot_[idx].id : 0; }
     uint16_t vk(int idx) const { return (idx >= 0 && idx < kRemapCount) ? slot_[idx].vk : 0; }
 
-    // "keyboard v1", "lang=<code>", then "map <idx> <id hex> <vk decimal>" per binding.
-    // False if buf is too small (what was written is then not a whole file).
-    bool serialize(char* buf, size_t n, const char* langCode) const
+    // "keyboard v1", "lang=<code>", "kjoy=off|right|left", then "map <idx> <id hex> <vk
+    // decimal>" per binding. False if buf is too small (what was written is then not a whole
+    // file). kjoy came after v1 and kept its header: a reader that doesn't know a line skips it.
+    bool serialize(char* buf, size_t n, const char* langCode, uint8_t keyJoy = kKeyJoyOff) const
     {
         if (n == 0) return false;
-        int w = snprintf(buf, n, "keyboard v1\nlang=%s\n", langCode ? langCode : "");
+        int w = snprintf(buf, n, "keyboard v1\nlang=%s\nkjoy=%s\n", langCode ? langCode : "", keyJoyCode(keyJoy));
         if (w < 0 || size_t(w) >= n) return false;
         size_t off = size_t(w);
         for (int i = 0; i < kRemapCount; i++) {
@@ -132,11 +150,13 @@ public:
     }
 
     // Starts from clearAll(). Unknown, bad and out-of-range lines are skipped; false only
-    // when the "keyboard v1" header is missing. langOut gets the lang= value ("" if none).
-    bool parse(const char* text, char* langOut, size_t langN)
+    // when the "keyboard v1" header is missing. langOut gets the lang= value ("" if none),
+    // keyJoyOut the kjoy= one (off if none or unknown).
+    bool parse(const char* text, char* langOut, size_t langN, uint8_t* keyJoyOut = nullptr)
     {
         clearAll();
         if (langOut && langN) langOut[0] = 0;
+        if (keyJoyOut) *keyJoyOut = kKeyJoyOff;
         if (!text) return false;
         bool header = false;
         while (*text) {
@@ -152,7 +172,7 @@ public:
                     if (strcmp(line, "keyboard v1") != 0) return false;   // first line is the header
                     header = true;
                 } else {
-                    parseLine(line, langOut, langN);
+                    parseLine(line, langOut, langN, keyJoyOut);
                 }
             } else if (!header) {
                 return false;
@@ -165,8 +185,12 @@ public:
 private:
     struct Slot { uint16_t id = 0; uint16_t vk = 0; };
 
-    void parseLine(const char* line, char* langOut, size_t langN)
+    void parseLine(const char* line, char* langOut, size_t langN, uint8_t* keyJoyOut)
     {
+        if (strncmp(line, "kjoy=", 5) == 0) {
+            if (keyJoyOut) *keyJoyOut = keyJoyFromCode(line + 5);
+            return;
+        }
         if (strncmp(line, "lang=", 5) == 0) {
             if (langOut && langN) {
                 strncpy(langOut, line + 5, langN - 1);
@@ -330,17 +354,25 @@ private:
     Slot slot_[kSlots] = {};
 };
 
+// The fire buttons both devices press: each keeps its own bits and the port sees either, so
+// a mouse report doesn't release a fire key still held. Bits per joystick.h.
+struct JoyButtons {
+    uint8_t mouse = 0, key = 0;
+    void publish(JoystickState& js) const { js.buttons = uint8_t(mouse | key); }
+};
+
 // The mouse as one of the two sticks. x and y run 0..63*4 so slow movement isn't lost
 // to the axis's coarser steps. Bits per MAME button_status, see joystick.h.
 class MouseJoystick {
 public:
-    explicit MouseJoystick(JoystickState& js) : js_(js) {}
+    MouseJoystick(JoystickState& js, JoyButtons& b) : js_(js), b_(b) {}
 
     // Both sticks centred and nothing pressed, which is also what a missing mouse leaves.
     void begin()
     {
         for (int i = 0; i < 4; i++) js_.axis[i] = kCentre;
-        js_.buttons = 0;
+        b_ = JoyButtons{};
+        b_.publish(js_);
     }
 
     // dx right, dy up, as PS/2 reports them. An overflowed axis holds no usable count.
@@ -354,17 +386,19 @@ public:
     void buttons(bool left, bool right)
     {
         const uint8_t fire1 = left_ ? 0x02 : 0x01, fire2 = left_ ? 0x08 : 0x04;
-        js_.buttons = uint8_t((left ? fire1 : 0) | (right ? fire2 : 0));
+        b_.mouse = uint8_t((left ? fire1 : 0) | (right ? fire2 : 0));
+        b_.publish(js_);
     }
 
-    // The stick given up goes back to centre with its buttons released.
+    // The stick given up goes back to centre with the mouse's buttons released.
     void select(bool left)
     {
         if (left == left_) return;
         const int from = left_ ? 2 : 0;
         js_.axis[from] = kCentre;
         js_.axis[from + 1] = kCentre;
-        js_.buttons = 0;
+        b_.mouse = 0;
+        b_.publish(js_);
         left_ = left;
         writeAxes();
     }
@@ -381,8 +415,109 @@ private:
     }
 
     JoystickState& js_;
+    JoyButtons& b_;
     int x_ = kCentre * 4, y_ = kCentre * 4;
     bool left_ = false;
+};
+
+// The platform's key codes for the keyboard stick, so this stays free of FabGL.
+struct KeyStickKeys {
+    uint16_t left, right, up, down, fire1, fire2;
+};
+
+// Keys as one of the two sticks (Setup > Key stick). The behaviour follows XRoar's keyboard
+// joystick. A direction key sends its axis to the end, 0 or 63. Its release sends the axis
+// to the opposite end if that key is still held, otherwise to centre if the axis is still on
+// its side: whatever moved it since (the other key, the mouse on the same stick) is left as
+// it is. A fire key holds its button. Off, nothing is taken and the keys go to the CoCo.
+class KeyJoystick {
+public:
+    KeyJoystick(JoystickState& js, JoyButtons& b, const KeyStickKeys& keys) : js_(js), b_(b), keys_(keys) {}
+
+    // True if vk is a key of the stick while it is on. down() presses it, which the caller
+    // does once a press (not on its repeats).
+    bool owns(uint16_t vk) const { return mode_ != kKeyJoyOff && index(vk) >= 0; }
+    bool down(uint16_t vk)
+    {
+        const int k = mode_ != kKeyJoyOff ? index(vk) : -1;
+        if (k < 0) return false;
+        held_ = uint8_t(held_ | (1u << k));
+        if (k < kFire1) js_.axis[axisOf(k)] = (k & 1) ? kMax : 0;
+        else publishButtons();
+        return true;
+    }
+    bool up(uint16_t vk)
+    {
+        const int k = mode_ != kKeyJoyOff ? index(vk) : -1;
+        if (k < 0) return false;
+        if (!(held_ & (1u << k))) return true;     // pressed before the stick took the key
+        held_ = uint8_t(held_ & ~(1u << k));
+        if (k >= kFire1) {
+            publishButtons();
+            return true;
+        }
+        volatile uint8_t& a = js_.axis[axisOf(k)];
+        const int other = k ^ 1;
+        if (held_ & (1u << other)) a = (other & 1) ? kMax : 0;
+        else if ((k & 1) ? a > kCentre : a < kCentre) a = kCentre;
+        return true;
+    }
+
+    // kKeyJoyOff, kKeyJoyRight or kKeyJoyLeft (anything else is off). The stick it leaves
+    // goes back to centre with the key buttons released; the mouse's are kept.
+    void select(uint8_t mode)
+    {
+        if (mode >= kKeyJoyCount) mode = kKeyJoyOff;
+        if (mode == mode_) return;
+        if (mode_ != kKeyJoyOff) {
+            js_.axis[base()] = kCentre;
+            js_.axis[base() + 1] = kCentre;
+        }
+        held_ = 0;
+        publishButtons();
+        mode_ = mode;
+    }
+    uint8_t mode() const { return mode_; }
+
+    // For the menu: every key held lets go, its axis to centre and its button released.
+    // An axis no key holds stays where it is (the mouse may have it).
+    void releaseAll()
+    {
+        if (mode_ != kKeyJoyOff)
+            for (int k = 0; k < kFire1; k += 2)
+                if (held_ & (3u << k)) js_.axis[axisOf(k)] = kCentre;
+        held_ = 0;
+        publishButtons();
+    }
+
+private:
+    static constexpr uint8_t kCentre = 31, kMax = 63;
+    static constexpr int kFire1 = 4, kFire2 = 5;     // after left, right, up, down
+    int index(uint16_t vk) const
+    {
+        if (vk == 0) return -1;
+        const uint16_t k[] = {keys_.left, keys_.right, keys_.up, keys_.down, keys_.fire1, keys_.fire2};
+        for (int i = 0; i < 6; i++)
+            if (k[i] == vk) return i;
+        return -1;
+    }
+    int base() const { return mode_ == kKeyJoyLeft ? 2 : 0; }
+    int axisOf(int k) const { return base() + (k >> 1); }
+    void publishButtons()
+    {
+        const bool left = mode_ == kKeyJoyLeft;
+        uint8_t v = 0;
+        if (held_ & (1u << kFire1)) v |= left ? 0x02 : 0x01;
+        if (held_ & (1u << kFire2)) v |= left ? 0x08 : 0x04;
+        b_.key = v;
+        b_.publish(js_);
+    }
+
+    JoystickState& js_;
+    JoyButtons& b_;
+    KeyStickKeys keys_;
+    uint8_t mode_ = kKeyJoyOff;
+    uint8_t held_ = 0;      // bit per key, in KeyStickKeys order
 };
 
 }  // namespace emu

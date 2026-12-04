@@ -27,7 +27,9 @@ rewritten in plain C++ small and fast enough for the ESP32.
   - a PS/2 keyboard mapped to the CoCo matrix, in English (US), Spanish (Latin America),
     Portuguese (Brazil ABNT2), French or Italian layout, with a Key Mapper to bind any PC key
     to a CoCo symbol, arrow or ALT/CTRL/CLEAR/F1/F2 key;
-  - a PS/2 mouse as the right or left joystick.
+  - a PS/2 mouse as the right or left joystick;
+  - the keyboard as a joystick (arrows, Right Ctrl and Right Alt fire), on the right or left
+    stick, turned on in F3 > Setup > Key stick.
 
 Software checked on the board: Disk Extended Color BASIC, OS-9 Level 2, NitrOS-9 6309
 Level 2 from a hard disk, and games. See [docs/acceptance.md](docs/acceptance.md).
@@ -240,7 +242,7 @@ other lines are kept) and takes the slot from the next boot:
 
 | Key | |
 |---|---|
-| F3 | Menu (the supervisor): disks, cartridge (ROM paks), setup (joystick side, perf overlay, and the Keyboard and Network menus), machine (RAM size, CPU, monitor, artifact colours), reset, debug (CPU and GIME state, memory, RAM dump to the card), about |
+| F3 | Menu (the supervisor): disks, cartridge (ROM paks), setup (mouse and keyboard joysticks, perf overlay, and the Keyboard and Network menus), machine (RAM size, CPU, monitor, artifact colours), reset, debug (CPU and GIME state, memory, RAM dump to the card), about |
 | F11 | Performance overlay |
 | F12 | Reset (soft) |
 | Ctrl+F12 | Hard reset (power cycle) |
@@ -263,7 +265,13 @@ CPU open a picker with the current choice marked; picking the other asks No/Yes 
 hard-resets the CoCo with it. Machine's COMPOSITE-RGB Artifact row picks the artifact colours
 (Off, A, B); changing Monitor sets it to what that monitor shows.
 
-Setup has four rows: Joystick, Keyboard, Perf overlay and Network. Keyboard and Network open
+Setup has five rows: Mouse stick, Key stick, Keyboard, Perf overlay and Network. Mouse stick
+picks the joystick the mouse moves (Right or Left). Key stick turns the keyboard joystick Off or
+puts it on the Right or Left stick: the arrows move it (back to centre on release), Right Ctrl
+is fire 1 and Right Alt fire 2, and while it is on those keys reach only the stick, not the
+CoCo (Left Alt is still ALT). It is saved as `kjoy=` in `/coco/keyboard.cfg`. The two can share
+a stick: it follows whichever moved last, and both press its buttons. On a non-US layout Right
+Alt is AltGr, and holding it as fire 2 can change what other keys type. Keyboard and Network open
 menus of their own (Esc comes back to their row); Setup's row shows a summary of each
 (`Symbol, English (US)`; for Network what runs: `On 192.168.8.190` when connected,
 `On (connecting)`, `On` or `Off`, then ` (restart)` when the saved setting differs).
