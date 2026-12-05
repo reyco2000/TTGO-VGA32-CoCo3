@@ -89,7 +89,7 @@ the disk controller are never in the slot at the same time.
 | ![Main menu](docs/images/menu-main.jpg)<br>*Main menu* | ![Disks and the file browser](docs/images/menu-disks.jpg)<br>*Disks and the file browser* |
 | ![Setup](docs/images/menu-setup.jpg)<br>*Setup* | ![Machine](docs/images/menu-machine.jpg)<br>*Machine* |
 | ![Key Mapper](docs/images/menu-keymapper.jpg)<br>*Key Mapper* | ![Debug pages](docs/images/menu-debug.jpg)<br>*Debug pages* |
-| ![WiFi and DriveWire](docs/images/menu-network.jpg)<br>*WiFi and DriveWire* | ![NitrOS-9 GSHELL desktop running on the board](docs/images/running.png)<br>*NitrOS-9 EOU with GSHELL, HD6309 mode ([boot clip](docs/images/nitros-boot.gif))* |
+| ![WiFi and DriveWire](docs/images/menu-network.jpg)<br>*WiFi and DriveWire* | ![NitrOS-9 EOU booting to the GSHELL desktop on the board](docs/images/nitros-boot.gif)<br>*NitrOS-9 EOU booting to GSHELL, HD6309 mode (sped up)* |
 
 <a id="hardware"></a>
 
