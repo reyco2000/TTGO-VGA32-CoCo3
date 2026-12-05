@@ -283,7 +283,7 @@ This is where you come in. If you see something that makes you cringe, please co
 
 Think of it as a chance to mentor an AI-assisted developer through code review. We all benefit when experienced developers share their knowledge.
 
-## 🙏 Credits
+## Credits
 
 - **Reinaldo Torres / CoCo Byte Club** — ESP32 port and hardware design — [reyco2000@cocobyte.club](mailto:reyco2000@cocobyte.club)
 - **The [MAME](https://www.mamedev.org/) team** — the reference this emulator is ported from: the CoCo 3, GIME, 6809/6309, PIA, floppy and hard disk sources (Nathan Woods, Aaron Giles, Olivier Galibert, Dirk Best and others)
