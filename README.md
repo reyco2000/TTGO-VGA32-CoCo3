@@ -84,18 +84,12 @@ the disk controller are never in the slot at the same time.
 
 ## 📸 Screenshots
 
-<!--
-  Space for photos taken from the F3 menu. Put the pictures in docs/images/ with the names
-  below (or change the names here), then replace each placeholder line with:
-    ![Main menu](docs/images/menu-main.png)
--->
-
 | | |
 |:---:|:---:|
-| *Main menu: picture coming soon*<br>`docs/images/menu-main.png` | *Disks and the file browser: picture coming soon*<br>`docs/images/menu-disks.png` |
-| *Setup: picture coming soon*<br>`docs/images/menu-setup.png` | *Machine: picture coming soon*<br>`docs/images/menu-machine.png` |
-| *Key Mapper: picture coming soon*<br>`docs/images/menu-keymapper.png` | *Debug pages: picture coming soon*<br>`docs/images/menu-debug.png` |
-| *WiFi and DriveWire: picture coming soon*<br>`docs/images/menu-network.png` | *A game or NitrOS-9 running: picture coming soon*<br>`docs/images/running.png` |
+| ![Main menu](docs/images/menu-main.jpg)<br>*Main menu* | ![Disks and the file browser](docs/images/menu-disks.jpg)<br>*Disks and the file browser* |
+| ![Setup](docs/images/menu-setup.jpg)<br>*Setup* | ![Machine](docs/images/menu-machine.jpg)<br>*Machine* |
+| ![Key Mapper](docs/images/menu-keymapper.jpg)<br>*Key Mapper* | ![Debug pages](docs/images/menu-debug.jpg)<br>*Debug pages* |
+| ![WiFi and DriveWire](docs/images/menu-network.jpg)<br>*WiFi and DriveWire* | ![NitrOS-9 GSHELL desktop running on the board](docs/images/running.png)<br>*NitrOS-9 EOU with GSHELL, HD6309 mode ([boot clip](docs/images/nitros-boot.gif))* |
 
 <a id="hardware"></a>
 
