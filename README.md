@@ -33,7 +33,7 @@ the VGA output, sound, keyboard, SD card and the F3 menu.
 
 <a id="features"></a>
 
-## ✨ Features
+## Features
 
 ### The machine
 - **CoCo 3, 512K or 2 MB of RAM**, chosen in the F3 menu.
@@ -42,7 +42,7 @@ the VGA output, sound, keyboard, SD card and the F3 menu.
 - **Full speed** at 60 frames a second, at both the normal 0.89 MHz and the fast 1.79 MHz
   clock.
 - **Runs the real software:** Disk Extended Color BASIC, OS-9 Level 2, NitrOS-9 6309 Level 2
-  from a hard disk, and games ([acceptance results](docs/acceptance.md)).
+  from a hard disk, and games.
 
 ### Video and sound
 - **Every GIME text and graphics mode**, plus the CoCo 1/2 modes, in 64 colours on 640×480
@@ -82,18 +82,18 @@ the disk controller are never in the slot at the same time.
 
 <a id="screenshots"></a>
 
-## 📸 Screenshots
+## Screenshots
 
 | | |
 |:---:|:---:|
 | ![Main menu](docs/images/menu-main.jpg)<br>*Main menu* | ![Disks and the file browser](docs/images/menu-disks.jpg)<br>*Disks and the file browser* |
 | ![Setup](docs/images/menu-setup.jpg)<br>*Setup* | ![Machine](docs/images/menu-machine.jpg)<br>*Machine* |
 | ![Key Mapper](docs/images/menu-keymapper.jpg)<br>*Key Mapper* | ![Debug pages](docs/images/menu-debug.jpg)<br>*Debug pages* |
-| ![WiFi and DriveWire](docs/images/menu-network.jpg)<br>*WiFi and DriveWire* | ![NitrOS-9 GSHELL desktop running on the board](docs/images/running.png)<br>*NitrOS-9 EOU with GSHELL, HD6309 mode ([boot clip](docs/images/nitros-boot.gif))* |
+| ![WiFi and DriveWire](docs/images/menu-network.jpg)<br>*WiFi and DriveWire* | ![NitrOS-9 EOU booting to the GSHELL desktop on the board](docs/images/nitros-boot.gif)<br>*NitrOS-9 EOU booting to GSHELL, HD6309 mode (sped up)* |
 
 <a id="hardware"></a>
 
-## 🔌 Hardware
+## Hardware
 
 | | |
 |---|---|
@@ -107,7 +107,7 @@ No wiring is needed: everything plugs into the board.
 
 <a id="quick-start"></a>
 
-## 🚀 Quick start
+## Quick start
 
 1. **Flash the board** with PlatformIO: `pio run -e ttgo -t upload` (see [Building](#building)).
 2. **Format a microSD card** as FAT32 and copy your ROMs into `/coco/roms/`:
@@ -119,7 +119,7 @@ No wiring is needed: everything plugs into the board.
 
 <a id="sd-card"></a>
 
-## 💾 SD card
+## SD card
 
 A FAT32 microSD card holds the ROMs, disk images, ROM paks and settings:
 
@@ -146,7 +146,7 @@ password=my secret passphrase
 
 <a id="drivewire-fujinet"></a>
 
-## 🌐 DriveWire & FujiNet
+## DriveWire & FujiNet
 
 The board can be a DriveWire client over WiFi. HDB-DOS (or NitrOS-9 built for the Becker port)
 talks through the emulated Becker port at `$FF41/$FF42`, and the board carries the bytes over
@@ -173,7 +173,7 @@ single-connection servers, the link status line and the DriveWire screen.
 
 <a id="rom-paks"></a>
 
-## 🕹️ ROM paks
+## ROM paks
 
 **F3 > Cartridge** picks a `.ccc` or `.rom` cartridge of up to 128 KB. It is saved in
 `/coco/machine.cfg` and goes into the slot at the next boot, and BASIC starts it as on a real
@@ -186,7 +186,7 @@ starts it, and what the boot does with a bad file.
 
 <a id="keys"></a>
 
-## ⌨️ Keys and the F3 menu
+## Keys and the F3 menu
 
 | Key | |
 |---|---|
@@ -210,7 +210,7 @@ menu is open.
 
 <a id="building"></a>
 
-## 🛠 Building
+## Building
 
 The project is built with [PlatformIO](https://platformio.org/). It uses the Arduino
 framework, `espressif32@6.4.0` and FabGL 1.0.9.
@@ -227,7 +227,7 @@ disk and stack counters every second.
 
 <a id="how-it-is-built"></a>
 
-## 🧩 How it is built
+## How it is built
 
 The short version is below; [docs/architecture.md](docs/architecture.md) has the full one.
 
@@ -255,7 +255,7 @@ The short version is below; [docs/architecture.md](docs/architecture.md) has the
 
 <a id="documentation"></a>
 
-## 📚 Documentation
+## Documentation
 
 | | |
 |---|---|
@@ -272,7 +272,6 @@ The short version is below; [docs/architecture.md](docs/architecture.md) has the
 | [docs/hard-disk.md](docs/hard-disk.md) | The virtual hard disk: registers, and how it differs from MAME |
 | [docs/cpu6309.md](docs/cpu6309.md) | The HD6309: what comes from MAME, how one interpreter runs both CPUs, where it differs |
 | [docs/perf.md](docs/perf.md) | Timing budgets, measurements and what they cost |
-| [docs/acceptance.md](docs/acceptance.md) | Acceptance results on the real board |
 
 ## ⚠️ Vibe Coding Alert
 
@@ -284,7 +283,7 @@ This is where you come in. If you see something that makes you cringe, please co
 
 Think of it as a chance to mentor an AI-assisted developer through code review. We all benefit when experienced developers share their knowledge.
 
-## 🙏 Credits
+## Credits
 
 - **Reinaldo Torres / CoCo Byte Club** — ESP32 port and hardware design — [reyco2000@cocobyte.club](mailto:reyco2000@cocobyte.club)
 - **The [MAME](https://www.mamedev.org/) team** — the reference this emulator is ported from: the CoCo 3, GIME, 6809/6309, PIA, floppy and hard disk sources (Nathan Woods, Aaron Giles, Olivier Galibert, Dirk Best and others)
@@ -292,7 +291,7 @@ Think of it as a chance to mentor an AI-assisted developer through code review. 
 - **Claude Code (Anthropic)** — co-development of the ESP32 port
 - **Fabrizio Di Vittorio** — [FabGL](http://www.fabgl.com/) VGA / PS/2 library
 
-## 📄 License
+## License
 
 The firmware as a whole is distributed under **GPL-3.0-or-later**: see [COPYING.GPL](COPYING.GPL).
 
