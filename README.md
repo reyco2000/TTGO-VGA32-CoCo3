@@ -42,7 +42,7 @@ the VGA output, sound, keyboard, SD card and the F3 menu.
 - **Full speed** at 60 frames a second, at both the normal 0.89 MHz and the fast 1.79 MHz
   clock.
 - **Runs the real software:** Disk Extended Color BASIC, OS-9 Level 2, NitrOS-9 6309 Level 2
-  from a hard disk, and games ([acceptance results](docs/acceptance.md)).
+  from a hard disk, and games.
 
 ### Video and sound
 - **Every GIME text and graphics mode**, plus the CoCo 1/2 modes, in 64 colours on 640×480
@@ -272,7 +272,6 @@ The short version is below; [docs/architecture.md](docs/architecture.md) has the
 | [docs/hard-disk.md](docs/hard-disk.md) | The virtual hard disk: registers, and how it differs from MAME |
 | [docs/cpu6309.md](docs/cpu6309.md) | The HD6309: what comes from MAME, how one interpreter runs both CPUs, where it differs |
 | [docs/perf.md](docs/perf.md) | Timing budgets, measurements and what they cost |
-| [docs/acceptance.md](docs/acceptance.md) | Acceptance results on the real board |
 
 ## ⚠️ Vibe Coding Alert
 
