@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:Nathan Woods, reyco
+// copyright-holders:Nathan Woods, Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/becker.h
+//  Port by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The Becker port, the emulator-only DriveWire byte pipe at $FF41/$FF42.
+// ============================================================================
+
 // The Becker port, the emulator-only DriveWire byte pipe at $FF41/$FF42, after MAME
 // bus/coco/coco_dwsock.cpp (beckerport_device: the register semantics) and coco.cpp
 // ff40_read/ff40_write (the decode, in Coco3::readScs/writeScs).

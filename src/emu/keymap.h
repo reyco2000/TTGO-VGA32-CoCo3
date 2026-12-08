@@ -1,7 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// PC key -> CoCo key(s) mapping (design spec 8.3). Platform-neutral: the
-// platform layer converts its own key codes (fabgl::VirtualKey) to PcKey.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/keymap.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  PC key -> CoCo key(s) mapping (design spec 8.3). Platform-neutral: the
+//  platform layer converts its own key codes (fabgl::VirtualKey) to PcKey.
+// ============================================================================
 #pragma once
 #include <cstddef>
 #include <cstdint>

@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/wifi_logic.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The WiFi station's state, as wifi_sta.cpp drives it. Host-tested.
+// ============================================================================
+
 // The WiFi station's state, as wifi_sta.cpp drives it from the ESP-IDF events and the
 // sysTask poll, and as the menu shows it. Nothing of the board here: the native tests run
 // it, with the time given as a millisecond count (wraps are fine).

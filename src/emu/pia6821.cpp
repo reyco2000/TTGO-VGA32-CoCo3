@@ -1,5 +1,12 @@
 // license:BSD-3-Clause
-// copyright-holders:Aaron Giles, Nathan Woods, reyco
+// copyright-holders:Aaron Giles, Nathan Woods, Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/pia6821.cpp
+//  Port by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  MC6821 PIA, derived from MAME devices/machine/6821pia.cpp.
+// ============================================================================
 #include "emu/pia6821.h"
 
 namespace emu {

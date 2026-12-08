@@ -1,7 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// The settings files in /sdcard/coco/ (keyboard.cfg, network.cfg): how they are read and
-// written, so a save cut short never leaves a half file and a failed one keeps the old copy.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/sd_config.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The settings files in /sdcard/coco/ (keyboard.cfg, network.cfg): how they are read and
+//  written, so a save cut short never leaves a half file and a failed one keeps the old copy.
+// ============================================================================
 #include <cerrno>
 #include <cstdio>
 #include <cstring>

@@ -1,7 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:Nathan Woods, reyco
-// CoCo 3 machine: bus decode and device wiring, after MAME mame/trs/coco3.cpp,
-// coco3_m.cpp and coco.cpp.
+// copyright-holders:Nathan Woods, Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/coco3.h
+//  Port by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  CoCo 3 machine: bus decode and device wiring, after MAME mame/trs/coco3.cpp,
+//  coco3_m.cpp and coco.cpp.
+// ============================================================================
 #pragma once
 #include <cstdint>
 #include "emu/audio_ring.h"

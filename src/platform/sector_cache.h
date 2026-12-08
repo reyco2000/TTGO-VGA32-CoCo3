@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/sector_cache.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The disk task's write-through sector cache. Host-tested.
+// ============================================================================
+
 // The disk task's write-through sector cache and how a request goes through it. No
 // Arduino or FreeRTOS here, so test/test_disk_service runs it natively.
 //

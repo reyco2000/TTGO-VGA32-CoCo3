@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/halt_logic.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The boot halt screens' content: warning icons and centred lines. Host-tested.
+// ============================================================================
+
 // The boot halt screens (Task 57), as the TTGO-VGA32-COCO project paints them: a red warning
 // triangle and an SD card or a ROM chip icon, then centred lines in colour. Here they go on
 // FabGL's text controller (80 x 34 cells of 8 x 14 pixels, 640 x 480, 16 colours): the icons

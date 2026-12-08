@@ -1,9 +1,15 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// The part of the debug HTTP API (Task 45) that knows nothing of the board: parsing, the JSON
-// writer, a request's arguments, the register read and write, the network.cfg dump, the request
-// slot between the cores, the pause holders and the HID key table. The server (ESP-IDF,
-// debug_server.cpp) is built on this; the native tests run it.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/debug_logic.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The part of the debug HTTP API (Task 45) that knows nothing of the board: parsing, the JSON
+//  writer, a request's arguments, the register read and write, the network.cfg dump, the request
+//  slot between the cores, the pause holders and the HID key table. The server (ESP-IDF,
+//  debug_server.cpp) is built on this; the native tests run it.
+// ============================================================================
 #pragma once
 #include <atomic>
 #include <cstddef>

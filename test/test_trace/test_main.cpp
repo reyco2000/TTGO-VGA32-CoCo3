@@ -1,7 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// The GIME_TRACE ring and its rules (emu/video_trace.h). The flag is defined for this
-// test only; the header itself doesn't depend on it, and src/emu is built without it.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  test/test_trace/test_main.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The GIME_TRACE ring and its rules (emu/video_trace.h). The flag is defined for this
+//  test only; the header itself doesn't depend on it, and src/emu is built without it.
+// ============================================================================
 #define GIME_TRACE 1
 #include <unity.h>
 #include <cstring>

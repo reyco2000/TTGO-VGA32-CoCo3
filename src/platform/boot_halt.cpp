@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/boot_halt.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The boot halt screens, on FabGL's text controller.
+// ============================================================================
+
 // The boot halt screens (Task 57, halt_logic.h) on FabGL's text controller. Not a paletted
 // bitmap controller: VGA8Controller at 640x200 needs 48 KB of internal RAM for its frame
 // with FabGL's 40 KB largest-block reserve on top, and links an IRAM interrupt handler of

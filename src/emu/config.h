@@ -1,5 +1,12 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/config.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Build-wide constants: frame timing, RAM blocks and the EMU_HOT attribute.
+// ============================================================================
 #pragma once
 #include <cstdint>
 

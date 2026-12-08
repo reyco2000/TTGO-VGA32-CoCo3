@@ -1,5 +1,12 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/perf.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Performance counters for core 0 to read, and the VGA_STATS overlay.
+// ============================================================================
 #include <Arduino.h>
 #include <cstdio>
 #include <cstring>

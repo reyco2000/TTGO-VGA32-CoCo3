@@ -1,9 +1,15 @@
 // license:BSD-3-Clause
-// copyright-holders:Olivier Galibert, Nathan Woods, reyco
-// Floppy controller at sector level plus the CoCo FD-502 latch, after MAME
-// devices/machine/wd_fdc.cpp (wd1773_device, the part MAME fits) and
-// devices/bus/coco/coco_fdc.cpp. Runs on the emulation core and never blocks:
-// disk I/O goes through DiskPort and the command stays BUSY until it answers.
+// copyright-holders:Olivier Galibert, Nathan Woods, Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/wd1793.h
+//  Port by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Floppy controller at sector level plus the CoCo FD-502 latch, after MAME
+//  devices/machine/wd_fdc.cpp (wd1773_device, the part MAME fits) and
+//  devices/bus/coco/coco_fdc.cpp. Runs on the emulation core and never blocks:
+//  disk I/O goes through DiskPort and the command stays BUSY until it answers.
+// ============================================================================
 #pragma once
 #include <cstdint>
 #include "emu/config.h"

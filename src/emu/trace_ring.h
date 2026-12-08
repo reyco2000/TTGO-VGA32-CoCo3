@@ -1,8 +1,14 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// Fixed rings of recent events for the debug API (Task 45). The producer is one thread (core 1
-// for the Becker port, core 0 for the DriveWire socket); the HTTP handler on core 0 reads.
-// No allocation here: the board hands in a buffer when the debug API is on, none when off.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/trace_ring.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Fixed rings of recent events for the debug API (Task 45). The producer is one thread (core 1
+//  for the Becker port, core 0 for the DriveWire socket); the HTTP handler on core 0 reads.
+//  No allocation here: the board hands in a buffer when the debug API is on, none when off.
+// ============================================================================
 #pragma once
 #include <atomic>
 #include <cstddef>

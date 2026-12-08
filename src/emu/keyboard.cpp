@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:Nathan Woods, reyco
+// copyright-holders:Nathan Woods, Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/keyboard.cpp
+//  Port by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  CoCo keyboard matrix scan, derived from MAME mame/trs/coco.cpp
+//  (refresh_keyboard_matrix).
+// ============================================================================
 #include "emu/keyboard.h"
 
 namespace emu {

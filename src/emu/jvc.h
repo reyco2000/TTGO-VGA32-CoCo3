@@ -1,6 +1,12 @@
 // license:BSD-3-Clause
-// copyright-holders:Dirk Best, reyco
-// JVC disk image geometry and sector access, derived from MAME lib/formats/jvc_dsk.cpp.
+// copyright-holders:Dirk Best, Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/jvc.h
+//  Port by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  JVC disk image geometry and sector access, derived from MAME lib/formats/jvc_dsk.cpp.
+// ============================================================================
 #pragma once
 #include <cstdint>
 #include "emu/disk_backend.h"

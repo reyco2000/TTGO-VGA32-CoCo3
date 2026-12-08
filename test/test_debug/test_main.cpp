@@ -1,7 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// The pure part of the debug HTTP API (Task 45a): parsing, JSON, the request slot, the pause
-// holders, the HID table, the trace rings and the PNG writer.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  test/test_debug/test_main.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The pure part of the debug HTTP API (Task 45a): parsing, JSON, the request slot, the pause
+//  holders, the HID table, the trace rings and the PNG writer.
+// ============================================================================
 #include <unity.h>
 #include <atomic>
 #include <cstring>

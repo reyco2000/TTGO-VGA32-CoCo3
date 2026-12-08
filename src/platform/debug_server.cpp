@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/debug_server.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The debug HTTP API, on ESP-IDF's esp_http_server.
+// ============================================================================
+
 // The debug HTTP API (Task 45): TTGO-VGA32-COCO's routes and JSON field names, so its MCP
 // bridge works unchanged, written anew on ESP-IDF's esp_http_server (no Arduino WiFi class
 // here, so no Arduino WebServer). The pure part (parsing, JSON, the slot, the pause holders)

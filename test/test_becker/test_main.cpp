@@ -1,8 +1,14 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// The Becker port's registers (MAME's beckerport_device, coco_dwsock.cpp, but with the server
-// absent as real hardware and TTGO-VGA32-COCO: nothing waiting, writes kept), and its two
-// rings: order, wrap, full, flushes, and both sides on two threads.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  test/test_becker/test_main.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The Becker port's registers (MAME's beckerport_device, coco_dwsock.cpp, but with the server
+//  absent as real hardware and TTGO-VGA32-COCO: nothing waiting, writes kept), and its two
+//  rings: order, wrap, full, flushes, and both sides on two threads.
+// ============================================================================
 #include <unity.h>
 #include <atomic>
 #include <cstring>

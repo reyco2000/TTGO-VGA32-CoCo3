@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/kbd_layouts.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The PS/2 keyboard layouts, on top of FabGL's.
+// ============================================================================
+
 // The keyboard layouts for the PS/2 keyboard, on top of FabGL's. LatamLayout is the one of
 // TTGO-VGA32-COCO (src/hal/hal_keyboard.cpp), by the same author.
 //

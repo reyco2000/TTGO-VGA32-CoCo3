@@ -1,8 +1,14 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// An 8-bit indexed PNG (colour type 3) written row by row to a sink, with no buffer for the
-// image: the zlib stream uses stored blocks (no compression), one IDAT chunk per row, then one
-// with the Adler32. For the debug API's screenshot: 640x240 is about 150 KB, sent as it is made.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/png_indexed.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  An 8-bit indexed PNG (colour type 3) written row by row to a sink, with no buffer for the
+//  image: the zlib stream uses stored blocks (no compression), one IDAT chunk per row, then one
+//  with the Adler32. For the debug API's screenshot: 640x240 is about 150 KB, sent as it is made.
+// ============================================================================
 #pragma once
 #include <cstddef>
 #include <cstdint>

@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/clear_pacer.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Paces the hard reset's RAM clear in real time.
+// ============================================================================
+
 // Paces the hard reset's RAM clear in real time (Coco3::ClearMode::Spread).
 //
 // Task 27: one 2 MB memset, 142 ms (about 68 ns a byte, PSRAM saturated), left the VGA

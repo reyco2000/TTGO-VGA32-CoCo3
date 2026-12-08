@@ -1,8 +1,14 @@
 // license:BSD-3-Clause
-// copyright-holders:Nathan Woods, reyco
-// After MAME trs/gime.cpp render_scanline(), emit_gime_text_samples(),
-// emit_gime_graphics_samples() and devices/video/mc6847.h character_map (MC6847T1
-// behaviour, as the GIME has), emit_mc6847_samples() and artifacter.
+// copyright-holders:Nathan Woods, Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/render.cpp
+//  Port by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  After MAME trs/gime.cpp render_scanline(), emit_gime_text_samples(),
+//  emit_gime_graphics_samples() and devices/video/mc6847.h character_map (MC6847T1
+//  behaviour, as the GIME has), emit_mc6847_samples() and artifacter.
+// ============================================================================
 #include "emu/render.h"
 #include <atomic>
 #include <cstring>

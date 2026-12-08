@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/dw_client.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The DriveWire client: the Becker port to a DriveWire server over TCP.
+// ============================================================================
+
 // The DriveWire client: the machine's Becker port (emu/becker.h) to a DriveWire server
 // (pyDriveWire, DW4, lwwire, FujiNet-PC) over TCP, after TTGO-VGA32-COCO's dw_client.cpp.
 // Plain lwIP sockets on a task of its own, core 0, low priority.

@@ -1,7 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// What the platform files share. Only src/platform includes this: src/emu must
-// stay free of Arduino and ESP-IDF.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/platform.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  What the platform files share. Only src/platform includes this: src/emu must
+//  stay free of Arduino and ESP-IDF.
+// ============================================================================
 #pragma once
 #include <atomic>
 #include <cstddef>

@@ -1,7 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// The virtual hard disk against MAME coco_vhd.cpp and coco.cpp ff60_read/ff60_write:
-// first the device on a flat 64K bus, then wired into the machine.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  test/test_vhd/test_main.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The virtual hard disk against MAME coco_vhd.cpp and coco.cpp ff60_read/ff60_write:
+//  first the device on a flat 64K bus, then wired into the machine.
+// ============================================================================
 #include <unity.h>
 #include <cstring>
 #include <initializer_list>

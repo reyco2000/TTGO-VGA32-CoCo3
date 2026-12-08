@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/task_pin.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Keeps FabGL's tasks off core 1, which is emulation only.
+// ============================================================================
+
 // Core 1 is emulation only, but FabGL's Mouse::begin and Keyboard::enableVirtualKeys use
 // plain xTaskCreate, which leaves a task free to run on either core: it would run on
 // core 1 whenever emuTask waits for its frame, and be starved there by it. FreeRTOS here

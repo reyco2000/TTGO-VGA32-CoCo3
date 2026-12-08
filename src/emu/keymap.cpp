@@ -1,7 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// Mapped by CoCo keycap legends (CoCo 3 keyboard): shift+1..9 = ! " # $ % & ' ( ),
-// shift+: = *, shift+- = =, shift+; = +, shift+, . / = < > ?.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/keymap.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Mapped by CoCo keycap legends (CoCo 3 keyboard): shift+1..9 = ! " # $ % & ' ( ),
+//  shift+: = *, shift+- = =, shift+; = +, shift+, . / = < > ?.
+// ============================================================================
 #include "emu/keymap.h"
 #include <cstdio>
 

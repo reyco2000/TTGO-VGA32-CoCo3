@@ -1,7 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:Nathan Woods, reyco
-// Colour tables, from MAME trs/gime.cpp update_rgb_palette(), get_rgb_color()
-// and get_composite_color().
+// copyright-holders:Nathan Woods, Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/palette.h
+//  Port by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Colour tables, from MAME trs/gime.cpp update_rgb_palette(), get_rgb_color()
+//  and get_composite_color().
+// ============================================================================
 #pragma once
 #include <cstdint>
 

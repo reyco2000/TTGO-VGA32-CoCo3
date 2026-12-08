@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:Nathan Woods, reyco
+// copyright-holders:Nathan Woods, Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/cpu6809.h
+//  Port by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  MC6809 / HD6309 interpreter, after MAME's m6809 and hd6309 cores.
+// ============================================================================
+
 // MC6809 / HD6309 interpreter. Instruction semantics, flag rules, indexed post-byte
 // decoding and undocumented-opcode behaviour follow MAME
 // src/devices/cpu/m6809/{m6809.lst,base6x09.lst,m6809inl.h} (Nathan Woods);

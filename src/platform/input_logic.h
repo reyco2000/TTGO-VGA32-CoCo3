@@ -1,8 +1,14 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// The part of PS/2 input that knows nothing of FabGL, so the native tests can run it:
-// which physical key is which, and the mouse as a joystick. All of it belongs to
-// inputTask, the single writer of the key matrix and the joystick state.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/input_logic.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The part of PS/2 input that knows nothing of FabGL, so the native tests can run it:
+//  which physical key is which, and the mouse as a joystick. All of it belongs to
+//  inputTask, the single writer of the key matrix and the joystick state.
+// ============================================================================
 #pragma once
 #include <cstdint>
 #include <cstdio>

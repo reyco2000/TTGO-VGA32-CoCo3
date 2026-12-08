@@ -1,7 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:Nathan Woods, reyco
-// CoCo keyboard matrix scan, derived from MAME mame/trs/coco.cpp
-// (refresh_keyboard_matrix). row[] bits are active-high (MAME is active-low).
+// copyright-holders:Nathan Woods, Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/keyboard.h
+//  Port by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  CoCo keyboard matrix scan, derived from MAME mame/trs/coco.cpp
+//  (refresh_keyboard_matrix). row[] bits are active-high (MAME is active-low).
+// ============================================================================
 #pragma once
 #include <cstdint>
 

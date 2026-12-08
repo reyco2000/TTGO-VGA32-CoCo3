@@ -1,8 +1,14 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// The F3 menu's canvas: where its pixels land in the overlay buffer, clipping, the
-// shapes (round rects included), text placement, icon blits, and the RGB565 -> raw byte
-// mapping (through the raw map; the identity here, so a pixel reads as its RRGGBB).
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  test/test_menu_canvas/test_main.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The F3 menu's canvas: where its pixels land in the overlay buffer, clipping, the
+//  shapes (round rects included), text placement, icon blits, and the RGB565 -> raw byte
+//  mapping (through the raw map; the identity here, so a pixel reads as its RRGGBB).
+// ============================================================================
 #include <unity.h>
 #include <cstdio>
 #include <cstring>

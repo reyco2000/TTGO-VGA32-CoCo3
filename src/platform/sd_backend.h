@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/sd_backend.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  A disk image in a file, through POSIX calls.
+// ============================================================================
+
 // A disk image in a file: POSIX calls only, which on the board are ESP-IDF's VFS over
 // FATFS, so test/test_disk_service runs it natively against real files.
 //

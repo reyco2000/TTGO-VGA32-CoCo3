@@ -1,5 +1,12 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/rom_loader.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Mounts the SD card and loads the ROMs; the fatal halt screen.
+// ============================================================================
 #include <Arduino.h>
 #include <cstdio>
 #include <sys/stat.h>

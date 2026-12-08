@@ -1,7 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// The parts of the disk service that need neither FreeRTOS nor a card. The rest is
-// checked on the board: docs/perf.md.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  test/test_disk_service/test_main.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The parts of the disk service that need neither FreeRTOS nor a card. The rest is
+//  checked on the board: docs/perf.md.
+// ============================================================================
 #include <unity.h>
 #include <fcntl.h>
 #include <sys/stat.h>

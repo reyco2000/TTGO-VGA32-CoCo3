@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/menu_canvas.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The F3 menu's drawing surface, a port of the OSDCanvas API.
+// ============================================================================
+
 // The F3 menu's drawing surface: a port of the OSDCanvas API that the supervisor of
 // TTGO-VGA32-COCO uses (hal/osd_canvas.{h,cpp}), drawing into the pixel overlay of
 // vga_out.cpp instead of a FabGL framebuffer. Colours are RGB565 as there, so its

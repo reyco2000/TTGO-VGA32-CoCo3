@@ -1,8 +1,14 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// The part of the F3 menu that knows nothing of the board, so the native tests can run it:
-// listing a folder, what each key does, what the screen shows and how it is painted
-// (menu_draw.h, the supervisor of TTGO-VGA32-COCO). menu.cpp does the rest.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/menu_logic.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The part of the F3 menu that knows nothing of the board, so the native tests can run it:
+//  listing a folder, what each key does, what the screen shows and how it is painted
+//  (menu_draw.h, the supervisor of TTGO-VGA32-COCO). menu.cpp does the rest.
+// ============================================================================
 #pragma once
 #include <dirent.h>
 #include <strings.h>

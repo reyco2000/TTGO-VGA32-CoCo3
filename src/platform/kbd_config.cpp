@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/kbd_config.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  /coco/keyboard.cfg: keyboard language, keyboard stick and Key Mapper bindings.
+// ============================================================================
+
 // /sdcard/coco/keyboard.cfg: the keyboard language, the keyboard stick and the Key Mapper's
 // bindings, in the text format of KeyRemap::serialize (input_logic.h), read and written by
 // sd_config.cpp.
