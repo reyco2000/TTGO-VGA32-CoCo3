@@ -1,5 +1,12 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  test/test_pia/test_main.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Host tests: the MC6821 PIA.
+// ============================================================================
 #include <unity.h>
 #include "emu/pia6821.h"
 

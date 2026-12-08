@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/vga_out.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  640x480 VGA output through FabGL's VGADirectController.
+// ============================================================================
+
 // 640x480 VGA through FabGL's VGADirectController: one callback every four VGA
 // lines, each pair being one CoCo line.
 //

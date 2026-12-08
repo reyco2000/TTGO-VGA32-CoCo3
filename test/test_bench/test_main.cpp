@@ -1,7 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// Host throughput spike: how many host microseconds one emulated frame costs
-// with BASIC spinning in fast mode (the heaviest CPU load). Host numbers only.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  test/test_bench/test_main.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Host throughput spike: how many host microseconds one emulated frame costs
+//  with BASIC spinning in fast mode (the heaviest CPU load). Host numbers only.
+// ============================================================================
 #include <unity.h>
 #include <chrono>
 #include <cstdio>

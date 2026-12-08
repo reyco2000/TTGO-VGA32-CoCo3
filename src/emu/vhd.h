@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:Nathan Woods, reyco
+// copyright-holders:Nathan Woods, Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/vhd.h
+//  Port by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  CoCo virtual hard disks at $FF80-$FF86, after MAME mame/trs/coco_vhd.cpp.
+// ============================================================================
+
 // CoCo virtual hard disks, after MAME mame/trs/coco_vhd.cpp (the device) and coco.cpp
 // ff60_read/ff60_write, current_vhd() (the wiring: $FF80-$FF85 to the selected drive,
 // $FF86 selects drive 0 or 1). MAME's coco3 fits two.

@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/input_ps2.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  PS/2 keyboard and mouse input, on core 0.
+// ============================================================================
+
 // PS/2 keyboard and mouse. inputTask, on core 0, is the only writer of the key matrix
 // and the joystick state, which are the fields core 1 allows another core to write.
 //

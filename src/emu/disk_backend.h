@@ -1,6 +1,12 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// Abstract byte-addressed storage behind a disk image (SD file on device, memory in tests).
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/disk_backend.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Abstract byte-addressed storage behind a disk image (SD file on device, memory in tests).
+// ============================================================================
 #pragma once
 #include <cstdint>
 

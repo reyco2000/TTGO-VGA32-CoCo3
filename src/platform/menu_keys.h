@@ -1,7 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// The keys the F3 menu takes (input_ps2.cpp's toMenuKey makes them from FabGL's), shared by
-// menu_logic.h and the Debug screen (menu_debug.h). No Arduino or ESP headers.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/menu_keys.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The keys the F3 menu takes (input_ps2.cpp's toMenuKey makes them from FabGL's), shared by
+//  menu_logic.h and the Debug screen (menu_debug.h). No Arduino or ESP headers.
+// ============================================================================
 #pragma once
 #include <cstdint>
 

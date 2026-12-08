@@ -1,9 +1,15 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// The F3 menu's effects on the machine. Runs on inputTask (platform.h says why), at low
-// priority on core 0: VGA and audio, in their interrupt and higher-priority task, go on
-// through whatever the card is doing here. All the VGA interrupt sees of it is the pixel
-// overlay, painted here through MenuCanvas (menu_logic.h decides what, menu_draw.h how).
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/menu.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The F3 menu's effects on the machine. Runs on inputTask (platform.h says why), at low
+//  priority on core 0: VGA and audio, in their interrupt and higher-priority task, go on
+//  through whatever the card is doing here. All the VGA interrupt sees of it is the pixel
+//  overlay, painted here through MenuCanvas (menu_logic.h decides what, menu_draw.h how).
+// ============================================================================
 #include <Arduino.h>
 #include <fcntl.h>
 #include <sys/stat.h>

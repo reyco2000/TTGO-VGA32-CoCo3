@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:Olivier Galibert, Nathan Woods, reyco
+// copyright-holders:Olivier Galibert, Nathan Woods, Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/wd1793.cpp
+//  Port by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Floppy controller at sector level plus the CoCo FD-502 latch, after MAME
+//  devices/machine/wd_fdc.cpp and devices/bus/coco/coco_fdc.cpp.
+// ============================================================================
 #include "emu/wd1793.h"
 #include <cstring>
 

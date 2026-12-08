@@ -1,8 +1,14 @@
 // license:BSD-3-Clause
-// copyright-holders:Nathan Woods, reyco
-// ROM paks in the cartridge slot (Task 55), after MAME bus/coco/coco_pak.cpp (coco_pak,
-// coco_pak_banked) and cococart.cpp call_load. Header-only: the board loads the file
-// (rom_loader.cpp), Memory maps it (memory.h), Coco3 wires $FF40 and the CART line.
+// copyright-holders:Nathan Woods, Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/cart_pak.h
+//  Port by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  ROM paks in the cartridge slot (Task 55), after MAME bus/coco/coco_pak.cpp (coco_pak,
+//  coco_pak_banked) and cococart.cpp call_load. Header-only: the board loads the file
+//  (rom_loader.cpp), Memory maps it (memory.h), Coco3 wires $FF40 and the CART line.
+// ============================================================================
 #pragma once
 #include <cstdint>
 

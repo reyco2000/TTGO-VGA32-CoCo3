@@ -1,6 +1,12 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// What the video core needs to draw one scanline, double buffered per frame.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/video_state.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  What the video core needs to draw one scanline, double buffered per frame.
+// ============================================================================
 #pragma once
 #include <atomic>
 #include <cstdint>

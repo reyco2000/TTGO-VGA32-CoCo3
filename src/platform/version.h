@@ -1,7 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// The firmware's version and build date, as the F3 menu's About screen shows them.
-// No Arduino or ESP headers: the host tests build it.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/version.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The firmware's version and build date, as the F3 menu's About screen shows them.
+//  No Arduino or ESP headers: the host tests build it.
+// ============================================================================
 #pragma once
 #include <cstring>
 

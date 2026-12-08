@@ -1,6 +1,12 @@
 // license:BSD-3-Clause
-// copyright-holders:Nathan Woods, reyco
-// GIME registers, MMU, SAM bits, timer and interrupts, derived from MAME trs/gime.cpp.
+// copyright-holders:Nathan Woods, Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/gime.h
+//  Port by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  GIME registers, MMU, SAM bits, timer and interrupts, derived from MAME trs/gime.cpp.
+// ============================================================================
 #pragma once
 #include <cstdint>
 #include "emu/config.h"

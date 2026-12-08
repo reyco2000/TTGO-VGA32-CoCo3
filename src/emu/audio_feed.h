@@ -1,6 +1,12 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// The consumer's side of the audio ring: what goes in the DMA buffers.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/audio_feed.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The consumer's side of the audio ring: what goes in the DMA buffers.
+// ============================================================================
 #pragma once
 #include <cstddef>
 #include <cstdint>

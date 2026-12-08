@@ -1,7 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// /sdcard/coco/machine.cfg's cart= (Task 55; the format is cart_config.h's): read at boot,
-// written from the F3 menu's Cartridge screen through sd_config.cpp's atomic save.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/cart_config.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  /sdcard/coco/machine.cfg's cart= (Task 55; the format is cart_config.h's): read at boot,
+//  written from the F3 menu's Cartridge screen through sd_config.cpp's atomic save.
+// ============================================================================
 #include <Arduino.h>
 #include <cstring>
 #include "esp_heap_caps.h"

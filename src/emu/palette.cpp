@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:Nathan Woods, reyco
+// copyright-holders:Nathan Woods, Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/palette.cpp
+//  Port by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Colour tables, from MAME trs/gime.cpp update_rgb_palette(), get_rgb_color()
+//  and get_composite_color().
+// ============================================================================
 #include "emu/palette.h"
 #include "emu/render.h"
 #include <cmath>

@@ -1,8 +1,14 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// The boot halt screens' logic (Task 57, platform/halt_logic.h): which ROMs a boot needs,
-// the list of the bad ones, the lines of each screen, and the icons cut into cells of at
-// most two colours. How it looks on VGA is checked on the board.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  test/test_halt/test_main.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The boot halt screens' logic (Task 57, platform/halt_logic.h): which ROMs a boot needs,
+//  the list of the bad ones, the lines of each screen, and the icons cut into cells of at
+//  most two colours. How it looks on VGA is checked on the board.
+// ============================================================================
 #include <unity.h>
 #include <cstring>
 #include <initializer_list>

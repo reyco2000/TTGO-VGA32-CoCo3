@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/net_config.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  /coco/network.cfg: reading and writing the network settings file.
+// ============================================================================
+
 // /sdcard/coco/network.cfg (net_config.h has the format), read and written by sd_config.cpp.
 // Load runs once on sysTask at boot, before inputTask exists. The saves run on inputTask (the
 // menu's WiFi, Network, Debug Server rows and DriveWire screen) and on the debug server's httpd task (/api/bus):

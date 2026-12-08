@@ -1,5 +1,12 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  test/test_keyboard/test_main.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Host tests: the CoCo keyboard matrix scan.
+// ============================================================================
 #include <unity.h>
 #include "emu/keyboard.h"
 #include "emu/joystick.h"

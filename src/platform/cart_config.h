@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/cart_config.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  /coco/machine.cfg: the machine's settings kept on the SD card.
+// ============================================================================
+
 // /coco/machine.cfg (Task 55): the machine's settings kept on the card, plain text, a
 // "key=value" a line as network.cfg (net_config.h has the rules: the key in any case, blanks
 // around the = and the value trimmed, CRLF or LF, the last line of a key counts, other lines

@@ -1,7 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:Nathan Woods, reyco
-// Joystick state and comparator, from MAME mame/trs/coco.cpp
-// (coco_joy_handler::evaluate_comparator).
+// copyright-holders:Nathan Woods, Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/joystick.h
+//  Port by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Joystick state and comparator, from MAME mame/trs/coco.cpp
+//  (coco_joy_handler::evaluate_comparator).
+// ============================================================================
 #pragma once
 #include <cstdint>
 

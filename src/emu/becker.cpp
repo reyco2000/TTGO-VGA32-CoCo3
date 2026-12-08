@@ -1,9 +1,15 @@
 // license:BSD-3-Clause
-// copyright-holders:Nathan Woods, reyco
-// MAME bus/coco/coco_dwsock.cpp beckerport_device::read/write over two rings (becker.h), with
-// the no-socket case as real hardware rather than MAME's $5A.
-// Not EMU_HOT: flash, called only for $FF41/$FF42 with the port enabled. The trace hook is one
-// acquire load of a pointer and a branch per access when off.
+// copyright-holders:Nathan Woods, Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/becker.cpp
+//  Port by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  MAME bus/coco/coco_dwsock.cpp beckerport_device::read/write over two rings (becker.h), with
+//  the no-socket case as real hardware rather than MAME's $5A.
+//  Not EMU_HOT: flash, called only for $FF41/$FF42 with the port enabled. The trace hook is one
+//  acquire load of a pointer and a branch per access when off.
+// ============================================================================
 #include "emu/becker.h"
 
 namespace emu {

@@ -1,6 +1,12 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// Single-producer single-consumer byte ring (emulation core -> audio task).
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/audio_ring.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Single-producer single-consumer byte ring (emulation core -> audio task).
+// ============================================================================
 #pragma once
 #include <atomic>
 #include <cstddef>

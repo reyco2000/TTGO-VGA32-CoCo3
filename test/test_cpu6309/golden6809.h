@@ -1,7 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// Digests from sweep6809.h, captured against the 6809-only core at e9cec03 (before the
-// HD6309 model). Do not regenerate: they are the reference for "6809 mode unchanged".
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  test/test_cpu6309/golden6809.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Digests from sweep6809.h, captured against the 6809-only core at e9cec03 (before the
+//  HD6309 model). Do not regenerate: they are the reference for "6809 mode unchanged".
+// ============================================================================
 #pragma once
 #include <cstdint>
 namespace sweep6809 {

@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/menu_debug.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The F3 menu's Debug screen: Status, Memory and Dump RAM to SD.
+// ============================================================================
+
 // The F3 menu's Debug screen (Task 54): a port of src/supervisor/sv_debug.cpp of
 // TTGO-VGA32-COCO (same author, relicensed BSD-3-Clause here). Three pages, Left/Right
 // between them as there: Status (the CPU and the GIME), Memory (128 bytes as the CPU sees

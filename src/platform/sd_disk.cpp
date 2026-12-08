@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/sd_disk.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The disk service: SD card sector I/O on core 0 for the emulated drives.
+// ============================================================================
+
 // The disk service. Core 1 hands one sector at a time to a task on core 0, which does
 // the card I/O while the emulation keeps running. See docs/perf.md for what it costs.
 //

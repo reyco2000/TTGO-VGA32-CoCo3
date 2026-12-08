@@ -1,7 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// The menu canvas's fonts on the board: FabGL's, as osd_canvas.cpp's current_font()
-// picks them. All three are fixed width.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/menu_fonts.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The menu canvas's fonts on the board: FabGL's, as osd_canvas.cpp's current_font()
+//  picks them. All three are fixed width.
+// ============================================================================
 #include "fabgl.h"
 #include "platform/menu_canvas.h"
 

@@ -1,8 +1,14 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// The Midnight redesign's groundwork (docs/gui-redesign, REDESIGN_PLAN Phase 1): the
-// colours and the theme, the generated icons (menu_icons.h), and the ui_* helpers of
-// menu_draw.h: each paints only inside the footprint it returns, and only in its colours.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  test/test_menu_ui/test_main.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The Midnight redesign's groundwork (docs/gui-redesign, REDESIGN_PLAN Phase 1): the
+//  colours and the theme, the generated icons (menu_icons.h), and the ui_* helpers of
+//  menu_draw.h: each paints only inside the footprint it returns, and only in its colours.
+// ============================================================================
 #include <unity.h>
 #include <cstdio>
 #include <cstring>

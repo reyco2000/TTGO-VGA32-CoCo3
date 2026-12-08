@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/net_config.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  /coco/network.cfg: the network settings and their file format. Host-tested.
+// ============================================================================
+
 // /coco/network.cfg: the Network setting, plain text, a "key=value" a line. The board reads it
 // at boot, before the memory is allocated, as it picks the layout (ram_alloc.cpp). This part
 // knows nothing of the board, so the native tests run it; net_config.cpp reads and writes the file.

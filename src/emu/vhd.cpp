@@ -1,6 +1,12 @@
 // license:BSD-3-Clause
-// copyright-holders:Nathan Woods, reyco
-// After MAME mame/trs/coco_vhd.cpp. Cold code: a command is rare next to an instruction.
+// copyright-holders:Nathan Woods, Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/vhd.cpp
+//  Port by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  After MAME mame/trs/coco_vhd.cpp. Cold code: a command is rare next to an instruction.
+// ============================================================================
 #include "emu/vhd.h"
 #include <cstring>
 

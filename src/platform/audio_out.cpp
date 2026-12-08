@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/audio_out.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The CoCo's sound on GPIO25: I2S0 driving the built-in DAC by DMA.
+// ============================================================================
+
 // The CoCo's sound on GPIO25: I2S0 driving the built-in DAC by DMA, as FabGL's
 // SoundGenerator does (soundgen.cpp dac_init) and with the same channel setting.
 //

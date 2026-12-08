@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/menu_draw.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The F3 menu's look: the Midnight theme on every screen.
+// ============================================================================
+
 // The F3 menu's look: the Midnight redesign (docs/gui-redesign/STYLE_GUIDE.md) on every
 // screen. Some parts are ports of the supervisor of TTGO-VGA32-COCO (same author): the WiFi
 // glyphs (sv_wifi.cpp), the About screen's logo (supervisor.cpp) and the Key Mapper's keyboard

@@ -1,5 +1,12 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/ram_alloc.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Allocates the CoCo's RAM and ROM buffers in internal RAM and PSRAM.
+// ============================================================================
 #include <Arduino.h>
 #include "esp_heap_caps.h"
 #include "platform/platform.h"

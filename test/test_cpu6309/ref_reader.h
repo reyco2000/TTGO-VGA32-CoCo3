@@ -1,7 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// Reader for the MAME HD6309 reference traces in test/test_cpu6309/ref/.
-// Format and how they were made: tools/mame6309/README.md.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  test/test_cpu6309/ref_reader.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Reader for the MAME HD6309 reference traces in test/test_cpu6309/ref/.
+//  Format and how they were made: tools/mame6309/README.md.
+// ============================================================================
 #pragma once
 #include <cstdint>
 #include <cstdio>

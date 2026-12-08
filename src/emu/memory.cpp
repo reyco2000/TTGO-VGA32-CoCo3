@@ -1,6 +1,12 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// Memory map after MAME trs/gime.cpp update_memory() (copyright-holders: Nathan Woods)
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/memory.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Memory map after MAME trs/gime.cpp update_memory() (copyright-holders: Nathan Woods)
+// ============================================================================
 #include "emu/memory.h"
 #include <cassert>
 #include <cstring>

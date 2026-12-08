@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:Nathan Woods, reyco
+// copyright-holders:Nathan Woods, Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/cpu6809_tables.h
+//  Port by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  MC6809 cycle tables.
+// ============================================================================
+
 // MC6809 cycle tables. Base counts from the MC6809 datasheet, cross-checked
 // against MAME src/devices/cpu/m6809/m6809.lst / base6x09.lst (Nathan Woods).
 // Undocumented opcodes follow MAME's behaviour with approximate cycle counts.

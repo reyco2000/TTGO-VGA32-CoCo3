@@ -1,5 +1,13 @@
 // license:GPL-3.0-or-later
 // copyright-holders:Ciaran Anscomb
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/font_gime.h
+//  Port by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  GIME character font, copied unchanged from XRoar.
+// ============================================================================
+
 // GIME character font, copied unchanged from XRoar, a Dragon and Tandy 8-bit
 // computer emulator: src/tcc1014/font-gime.c, generated there by font2c.
 // XRoar is Copyright 2003-2026 Ciaran Anscomb <xroar@6809.org.uk>.

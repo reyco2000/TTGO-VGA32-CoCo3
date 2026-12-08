@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/emu/video_trace.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  GIME_TRACE debug builds: a trace of the writes that decide the picture.
+// ============================================================================
+
 // GIME_TRACE debug builds: a trace of the writes that decide the picture, with the PC
 // and the frame and line they fell on, and of the video state each frame starts with.
 // The emulation core produces it (Coco3, under #ifdef GIME_TRACE); core 0 drains it to

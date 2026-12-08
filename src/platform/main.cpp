@@ -1,5 +1,12 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/main.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Boot, the emulation task on core 1, the system task on core 0, and resets.
+// ============================================================================
 #include <Arduino.h>
 #include <new>
 #include "esp_heap_caps.h"

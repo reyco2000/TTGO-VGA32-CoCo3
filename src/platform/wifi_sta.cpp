@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/wifi_sta.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The WiFi station, on plain ESP-IDF.
+// ============================================================================
+
 // The WiFi station, with Network On and an SSID in network.cfg. Plain ESP-IDF: Arduino's
 // WiFi class is built with this firmware's -DCONFIG_ESP32_WIFI_TASK_PINNED_TO_CORE_1 and
 // the default buffers, which do not fit (platformio.ini, docs/perf.md "WiFi (Task 43a)").

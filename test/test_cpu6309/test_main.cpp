@@ -1,9 +1,15 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// Task 24: the MAME HD6309 reference traces parse and are self-consistent.
-// Task 25: the CPU core replays them register for register and cycle for
-// cycle, 6809 mode is unchanged (golden digests), and hand tests for what the
-// traces can't show.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  test/test_cpu6309/test_main.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Task 24: the MAME HD6309 reference traces parse and are self-consistent.
+//  Task 25: the CPU core replays them register for register and cycle for
+//  cycle, 6809 mode is unchanged (golden digests), and hand tests for what the
+//  traces can't show.
+// ============================================================================
 #include <unity.h>
 #include <climits>
 #include <cstring>

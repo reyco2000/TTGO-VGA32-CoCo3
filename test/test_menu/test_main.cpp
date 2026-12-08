@@ -1,8 +1,14 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
-// The part of the F3 menu that knows nothing of the board: the listing, what each key
-// does, and what it paints (on a host MenuCanvas, with a recorder of the text drawn).
-// What it does to the machine is checked on the board: docs/perf.md.
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  test/test_menu/test_main.cpp
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The part of the F3 menu that knows nothing of the board: the listing, what each key
+//  does, and what it paints (on a host MenuCanvas, with a recorder of the text drawn).
+//  What it does to the machine is checked on the board: docs/perf.md.
+// ============================================================================
 #include <unity.h>
 #include <array>
 #include <atomic>

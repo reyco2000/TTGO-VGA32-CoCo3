@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  test/test_cpu6309/sweep6809.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  Deterministic 6809-mode opcode sweep, each case reduced to a digest.
+// ============================================================================
+
 // Deterministic 6809-mode sweep: every page-0, page-2 and page-3 opcode, every
 // indexed post-byte (through LDA, STA, LEAX, JMP and LDY), and every TFR/EXG,
 // PSHS and PULU post-byte, each from several pseudo-random register/memory

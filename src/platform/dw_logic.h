@@ -1,5 +1,13 @@
 // license:BSD-3-Clause
-// copyright-holders:reyco
+// copyright-holders:Reinaldo Torres
+// ============================================================================
+//  COCO3  TTGO-VGA32
+//  src/platform/dw_logic.h
+//  Written by Reinaldo Torres & Claude Code Opus 5.5
+// ----------------------------------------------------------------------------
+//  The DriveWire client's state, as dw_client.cpp drives it. Host-tested.
+// ============================================================================
+
 // The DriveWire client's state, as dw_client.cpp drives it and the WiFi screen shows it.
 // Nothing of the board: the native tests run it, the time a millisecond count (wraps fine).
 //
