@@ -309,7 +309,8 @@ icon slot in `accent`, a lock in `dim` on a secured network, `open` on the other
 key bar with its keys (`ESC Back`, `F3 Exit`). In the body (`ui_about`): the About icon
 (`ICON_ABOUT`) top-left, the CoCoByte logo (2x, `accent`) centred under the header, the subtitle
 (`text`, then `dim`), a `card` separator, the credits (`text`, then `dim`), a separator, the
-version and build date as a chip (`chip_fg` on `chip_bg`) and the Heap/PSRAM line (`dim`), at the
+version, build date and build flavour (`Standalone` or `Bootloader`, see esp32-bootloader.md) as
+a chip (`chip_fg` on `chip_bg`) and the Heap/PSRAM line (`dim`), at the
 heights the old screen had them. Nothing on it changes but the header.
 
 **Key Mapper** (STYLE_GUIDE 7.5): the window, header (`Key Mapper`, or `Key Mapper Test` on the

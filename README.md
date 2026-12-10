@@ -233,6 +233,24 @@ Host tests that need real ROMs read them from `COCO_ROMS`; without it they are s
 The serial console runs at 115200 baud. With `VGA_STATS` it prints frame, video, audio,
 disk and stack counters every second.
 
+<a id="esp32-bootloader"></a>
+
+### Running under ESP32_Bootloader
+
+The emulator can also be one entry of [ESP32_Bootloader](https://github.com/ESP-WORKS/ESP32_Bootloader)'s
+SD-card menu, beside other emulators on the same card. `env:ttgo_bootloader` is that build
+(`env:ttgo` with `-DBUILD_TARGET=1`): it erases `otadata` first thing at boot, so the next
+power-up goes back to the menu.
+
+```sh
+tools/build_firmware.sh                # both flavours, into dist/
+tools/build_firmware.sh standalone     # dist/coco3-ttgovga-<version>-<sha>-firmware.bin, flash at 0x0
+tools/build_firmware.sh bootloader     # dist/sdcard/CoCo3/{firmware.bin,version.txt}
+```
+
+Copy `dist/sdcard/CoCo3` to the card's root, beside `coco/`. `/api/status` and About say which
+build runs. ➡️ **[ESP32_Bootloader guide](docs/esp32-bootloader.md)** has the details.
+
 <a id="how-it-is-built"></a>
 
 ## How it is built
@@ -273,6 +291,7 @@ The short version is below; [docs/architecture.md](docs/architecture.md) has the
 | [docs/drivewire.md](docs/drivewire.md) | DriveWire and FujiNet: the HDB-DOS ROMs, network.cfg keys, FujiNet-PC and its patch, reconnects, the DriveWire screen |
 | [docs/debug-api.md](docs/debug-api.md) | The HTTP debug API: registers, memory, keys, disks, screenshots, video registers, the DriveWire trace |
 | [docs/sd-card.md](docs/sd-card.md) | The SD card: files, boot error screens, network.cfg, the debug API setting |
+| [docs/esp32-bootloader.md](docs/esp32-bootloader.md) | Running under ESP32_Bootloader: the two builds, tools/build_firmware.sh, the SD-card folder |
 | [docs/rom-paks.md](docs/rom-paks.md) | ROM paks: plain and bank-switched, how BASIC starts them, boot behaviour |
 | [docs/menu-guide.md](docs/menu-guide.md) | User guide to the keys and every F3 menu screen |
 | [docs/menu.md](docs/menu.md) | How the F3 menu works: where it runs, keys, model and actions, painting, saved settings |

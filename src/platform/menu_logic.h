@@ -25,6 +25,7 @@
 #include "platform/menu_debug.h"
 #include "platform/menu_draw.h"
 #include "platform/menu_keys.h"
+#include "platform/build_target.h"
 #include "platform/version.h"
 #include "platform/wifi_logic.h"
 
@@ -2549,7 +2550,7 @@ private:
         case MenuScreen::About: {
             char ver[48], date[11], stats[48];
             firmwareBuildDate(date, buildDate_);
-            snprintf(ver, sizeof ver, "v" FIRMWARE_VERSION "  Build %s", date);
+            snprintf(ver, sizeof ver, "v" FIRMWARE_VERSION "  Build %s  " BUILD_TARGET_LABEL, date);
             snprintf(stats, sizeof stats, "Heap:%uK  PSRAM:%uK", heapK_, psramK_);
             static constexpr UiKey kKeys[2] = {{"ESC", "Back"}, {"F3", "Exit"}};
             const UiRect body = ui_body_rect();

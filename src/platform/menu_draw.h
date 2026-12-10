@@ -1695,7 +1695,7 @@ UiRect ui_logo(C& c, int x0, int y0, int scale, uint16_t fg, uint16_t bg)
 // About (supervisor.cpp's about_render, on the Midnight window): the About icon top-left of the
 // body, the logo (2x, accent) centred under the header, the subtitle, a card separator, the
 // credits, a separator, the version as a chip (chip_fg on chip_bg) and the Heap/PSRAM line.
-// Text in text, the secondary lines dim. ver: "v<version>  Build <date>". Paints ui_body_rect()
+// Text in text, the secondary lines dim. ver: "v<version>  Build <date>  <flavour>". Paints ui_body_rect()
 // whole, each pixel once.
 constexpr int UI_ABOUT_CX = UI_WX + UI_WW / 2;            // 320
 constexpr int UI_ABOUT_LOGO_Y = 37, UI_ABOUT_SEP_HALF = 152, UI_ABOUT_VER_Y = 156, UI_ABOUT_VER_H = 13;
