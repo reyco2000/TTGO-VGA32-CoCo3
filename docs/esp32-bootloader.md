@@ -80,8 +80,11 @@ Copy the `CoCo3` folder to the card's root, beside the emulator's own `coco/` fo
 /CoCo3/version.txt
 /coco/roms/...            the ROMs, disks, paks and settings, as always (sd-card.md)
 /coco/disks/...
-/CoCo/...                 TTGO-VGA32-COCO's entry, if you have it too
 ```
+
+FAT names ignore case, so TTGO-VGA32-COCO's menu entry `CoCo/` is this emulator's `coco/`
+folder. Both can share it: its `firmware.bin` and `version.txt` sit beside `roms/` and
+`disks/`, and the menu then shows a `coco` entry (TTGO-VGA32-COCO) as well as `CoCo3`.
 
 ESP32_Bootloader lists every root folder that holds both `firmware.bin` and `version.txt`,
 under the folder's name, so the menu shows `CoCo3`. Do not put `firmware.bin` and
