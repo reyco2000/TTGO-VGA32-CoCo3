@@ -140,7 +140,7 @@ bool menuActive();
 // FF90-FF9F, the MMU and the palette, as the Debug screen's Status page shows them.
 void menuStateOnCore1(void* ctx);
 // Now and then while the menu is open (inputTask's loop calls it every pass): repaints the
-// Network screen's WiFi row (and Setup's Network summary) when the state has changed. Cheap when shut or too soon.
+// Network screen's WiFi row (and the Network tile's badge) when the state has changed. Cheap when shut or too soon.
 // While the Debug screen's RAM dump runs, every pass writes one step of it (8K of memory) to the card.
 void menuPoll();
 

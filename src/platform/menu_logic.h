@@ -232,7 +232,7 @@ bool menuBlankName(Exists exists, char name[16])
 // wifiScanResult or wifiScanFailed), WifiScanCancel, WifiCloseNets (free the list: back on
 // the actions), WifiConnectNew (free the list, takePick, save and connect), WifiConnectSaved
 // (network.cfg's), WifiDisconnect, WifiForget (Yes in its popup) and DebugToggle (the Debug
-// Server row in Setup > Network: Enter, Left or Right).
+// Server row on the Network screen: Enter, Left or Right).
 // The DriveWire screen's: DwToggle (the DriveWire row) and DwSave (a host or port entered):
 // save dwPending() to network.cfg, then dwSaveResult; DwRestart (Yes in Restart now's popup).
 // The Debug screen's (menu_debug.h): DebugRead (give debug() what its page shows: setState,
@@ -263,7 +263,8 @@ struct MenuSettings {
 
 // The screens, as the supervisor of TTGO-VGA32-COCO has them: a grid of tiles, icon
 // lists in the wide green frame, the file list, About; and popups over a screen.
-// Keyboard and Network (Task 47) are list screens under Setup, as Disks is under Main.
+// Keyboard and Machine are list screens under Setup, as Disks is under Main; Network (Task 47)
+// is the main menu's since Task 67.
 // Debug (Task 54) is menu_debug.h's. Cartridge (Task 55) is a list screen, its browser the
 // Disks one (Browser, with actDrive() kMenuCartSlot).
 enum class MenuScreen : uint8_t { Main, Disks, Browser, Machine, Setup, About, KeyMapper, Wifi, DriveWire, Keyboard, Network,
@@ -286,16 +287,16 @@ enum class KmPopup : uint8_t { None, Choose, ConfirmMap, ConfirmClear };
 // drops the change), for the cartridge picked or unloaded (TTGO-VGA32-COCO sv_cart.cpp).
 enum class MenuPopup : uint8_t { None, Memory, Cpu, Reset, Cart };
 // The main menu's tiles, 4 a row, and each list screen's rows, in screen order. The tiles
-// are sv_menu.cpp's order, Machine where the source has WiFi (here under Setup > Network).
-enum class MenuTile : uint8_t { Disks, Cartridge, Setup, Machine, Reset, Debug, About, Resume, Count };
+// are sv_menu.cpp's order, Network where the source has WiFi (Task 67; Machine is under Setup).
+enum class MenuTile : uint8_t { Disks, Cartridge, Setup, Network, Reset, Debug, About, Resume, Count };
 enum class DisksRow : uint8_t { Drive0, Drive1, Hard0, Hard1, Eject, NewBlank, Count };
 enum class MachineRow : uint8_t { Memory, Cpu, Monitor, Artifact, Count };
 // The Cartridge screen: the pak saved for the next boot (with a note if that is not what
 // runs), the browser, and Unload.
 enum class CartRow : uint8_t { Name, Load, Unload, Count };
-// Setup's Keyboard and Network rows open those screens, and show a summary of them.
+// Setup's Keyboard and Machine rows open those screens, and show a summary of them.
 // Joystick is the mouse's stick ("Mouse stick"), KeyJoystick the keyboard's ("Key stick").
-enum class SetupRow : uint8_t { Joystick, KeyJoystick, Keyboard, Perf, Network, Count };
+enum class SetupRow : uint8_t { Joystick, KeyJoystick, Keyboard, Perf, Machine, Count };
 enum class KeyboardRow : uint8_t { Mode, Language, KeyMapper, Count };
 // Network is the setting saved for the next boot. Wifi shows the station's state
 // (wifi_logic.h); Enter opens the WiFi screen. DriveWire shows network.cfg's drivewire= (On,
@@ -554,21 +555,18 @@ public:
     }
 
     // The WiFi row's value, WifiLink::text's (Off, Connecting, the IP...), and the station's
-    // state (wifiState()), which Setup's Network summary goes by. They change on their own
-    // while the menu is open: the caller passes them now and then, and only a change marks
-    // the rows, so the next render repaints them alone. True if either changed.
+    // state (wifiState()), which the header's glyph and the Network tile's badge go by. They
+    // change on their own while the menu is open: the caller passes them now and then, and
+    // only a change marks the row, so the next render repaints it alone. True if either changed.
     bool setWifi(const char* text, WifiState state)
     {
         if (strncmp(wifi_, text, sizeof wifi_ - 1) == 0 && state == wifiState_) return false;
-        const WifiSummary was = wifiSummary();
         const bool wasOn = wifiConnected();
         strncpy(wifi_, text, sizeof wifi_ - 1);
         wifi_[sizeof wifi_ - 1] = 0;
         wifiState_ = state;
         if (wasOn != wifiConnected()) markMain(kMainWifi);
         markRow(MenuScreen::Network, int(NetworkRow::Wifi));
-        // Its summary: the IP changes with the text, the rest with the state.
-        if (was != wifiSummary() || state == WifiState::Connected) markRow(MenuScreen::Setup, int(SetupRow::Network));
         return true;
     }
 
@@ -791,12 +789,14 @@ public:
     {
         settings_.ram2M = ram2MApplied_ = on;
         markMain(kMainHeader);
+        markMachineRows();
     }
     // The same for the CPU picker: the model the machine has, or will have.
     void setCpu6309(bool on)
     {
         settings_.cpu6309 = cpu6309Applied_ = on;
         markMain(kMainHeader);
+        markMachineRows();
     }
     // The SD card is mounted: the main menu's header shows its glyph.
     void setSd(bool mounted)
@@ -963,7 +963,7 @@ private:
             case MenuTile::Disks:     goScreen(MenuScreen::Disks); break;
             case MenuTile::Cartridge: goScreen(MenuScreen::Cartridge); break;
             case MenuTile::Setup:     goScreen(MenuScreen::Setup); break;
-            case MenuTile::Machine:   goScreen(MenuScreen::Machine); break;
+            case MenuTile::Network:   goScreen(MenuScreen::Network); break;
             case MenuTile::Reset:     openPopup(MenuPopup::Reset); break;
             case MenuTile::Debug:
                 goScreen(MenuScreen::Debug);
@@ -1019,7 +1019,7 @@ private:
             return MenuAct::None;
         case MenuKey::Esc:
             if (screen_ == MenuScreen::Keyboard) backTo(MenuScreen::Setup, int(SetupRow::Keyboard));
-            else if (screen_ == MenuScreen::Network) backTo(MenuScreen::Setup, int(SetupRow::Network));
+            else if (screen_ == MenuScreen::Machine) backTo(MenuScreen::Setup, int(SetupRow::Machine));
             else goScreen(MenuScreen::Main);
             return MenuAct::None;
         case MenuKey::Enter:
@@ -1086,10 +1086,12 @@ private:
             settings_.artifact = settings_.composite ? 1 : 0;
             markRow(MenuScreen::Machine, int(MachineRow::Monitor));
             markRow(MenuScreen::Machine, int(MachineRow::Artifact));
+            markMachineRows();
             return MenuAct::Monitor;
         default:
             settings_.artifact = uint8_t((settings_.artifact + (forward ? 1 : 2)) % 3);
             markRow(MenuScreen::Machine, int(MachineRow::Artifact));
+            markMachineRows();
             return MenuAct::Artifact;
         }
     }
@@ -1157,8 +1159,8 @@ private:
         case SetupRow::Keyboard:
             if (enter) goScreen(MenuScreen::Keyboard);
             return MenuAct::None;
-        case SetupRow::Network:
-            if (enter) goScreen(MenuScreen::Network);
+        case SetupRow::Machine:
+            if (enter) goScreen(MenuScreen::Machine);
             return MenuAct::None;
         default:
             settings_.perfOn = !settings_.perfOn;
@@ -1265,6 +1267,7 @@ private:
             if (!yes) return MenuAct::None;
             if (memory) settings_.ram2M = ram2MApplied_ = pending_;
             else settings_.cpu6309 = cpu6309Applied_ = pending_;
+            markMachineRows();
             return memory ? MenuAct::Memory : MenuAct::Cpu;
         }
         const bool picked = popSel_ == 1;
@@ -1357,27 +1360,16 @@ private:
         else hdrDirty_ |= bits & (kMainHeader | kMainWifi);
     }
     bool wifiConnected() const { return wifiState_ == WifiState::Connected; }
-    // The rows that show the Network setting: its own, DriveWire's (On (Network Off)) and
-    // Setup's summary.
+    // The rows that show the Network setting: its own and DriveWire's (On (Network Off)).
     void markNetworkRows()
     {
         markRow(MenuScreen::Network, int(NetworkRow::Network));
         markRow(MenuScreen::Network, int(NetworkRow::DriveWire));
-        markRow(MenuScreen::Setup, int(SetupRow::Network));
     }
-    // What Setup's Network summary says of the station: its IP (Connected: WifiLink::text is
-    // the IP then), connecting (Connecting, or Failed: a retry to come; also, rarely, a driver
-    // that never started, which the WiFi row names), or nothing (no SSID, stopped, Off).
-    enum class WifiSummary : uint8_t { None, Connecting, Ip };
-    WifiSummary wifiSummary() const
-    {
-        switch (wifiState_) {
-        case WifiState::Connected:  return WifiSummary::Ip;
-        case WifiState::Connecting:
-        case WifiState::Failed:     return WifiSummary::Connecting;
-        default:                    return WifiSummary::None;
-        }
-    }
+    // Setup's Machine row, whose summary shows the Machine screen's settings. A change made on
+    // the Machine screen itself is painted whole on the way back (backTo); this one is for
+    // setRam2M / setCpu6309 while Setup shows.
+    void markMachineRows() { markRow(MenuScreen::Setup, int(SetupRow::Machine)); }
 
     // The two strings in one line of the status's width.
     static void join(char* out, const char* a, const char* b)
@@ -2609,7 +2601,7 @@ private:
             else if (parts & kMainWifi) ui_header_wifi(c, wifiConnected());
             if (parts & kMainDisksBadge) paintBadge(c, int(MenuTile::Disks));
             if (parts & kMainCartBadge) paintBadge(c, int(MenuTile::Cartridge));
-            if (parts & kMainWifi) paintBadge(c, int(MenuTile::Setup));
+            if (parts & kMainWifi) paintBadge(c, int(MenuTile::Network));
             for (int d = 0; d < kMenuDrives; d++)
                 if (parts & (kMainStrip0 << d)) paintStripDrive(c, d);
             mainDirty_ = 0;
@@ -2716,8 +2708,8 @@ private:
     static constexpr const char* kTileDesc[kTiles] = {
         "Mount and eject .DSK and .VHD images",
         "Load or unload a .CCC or .ROM program pak",
-        "Joystick, keyboard, perf overlay and network",
-        "Memory, CPU, monitor and artifact colours",
+        "Joysticks, keyboard, perf overlay and machine",
+        "Network, WiFi, DriveWire and the debug server",
         "Soft or hard reset of the CoCo",
         "CPU and GIME state, memory view and RAM dump",
         "Version, credits and free memory",
@@ -2749,7 +2741,7 @@ private:
     }
 
     // The badge a tile shows: the mounted drives on Disks, ON on Cartridge with a pak in, ON
-    // on Setup with the WiFi connected.
+    // on Network with the WiFi connected.
     menudraw::UiBadge tileBadge(int i, char text[4]) const
     {
         text[0] = 0;
@@ -2759,7 +2751,7 @@ private:
             if (n > 0) snprintf(text, 4, "%d", n);
             return menudraw::UI_BADGE_COUNT;
         }
-        if ((i == int(MenuTile::Cartridge) && cartRunning()[0]) || (i == int(MenuTile::Setup) && wifiConnected()))
+        if ((i == int(MenuTile::Cartridge) && cartRunning()[0]) || (i == int(MenuTile::Network) && wifiConnected()))
             strcpy(text, "ON");
         return menudraw::UI_BADGE_ON;
     }
@@ -2768,9 +2760,9 @@ private:
     void paintTile(C& c, int i, bool selected) const
     {
         using namespace menudraw;
-        static const char* const kLabel[kTiles] = {"Disks", "Cartridge", "Setup", "Machine",
+        static const char* const kLabel[kTiles] = {"Disks", "Cartridge", "Setup", "Network",
                                                    "Reset", "Debug",     "About", "Resume"};
-        static const MenuIcon* const kIcon[kTiles] = {&ICON_DISKS, &ICON_CART,  &ICON_SETUP, &ICON_MACHINE,
+        static const MenuIcon* const kIcon[kTiles] = {&ICON_DISKS, &ICON_CART,  &ICON_SETUP, &ICON_NETWORK,
                                                       &ICON_RESET, &ICON_DEBUG, &ICON_ABOUT, &ICON_RESUME};
         char badge[4];
         const UiBadge kind = tileBadge(i, badge);
@@ -2959,15 +2951,15 @@ private:
                 break;
             }
         } else {
-            static const char* const kLabel[] = {"Mouse stick", "Key stick", "Keyboard", "Perf overlay", "Network"};
+            static const char* const kLabel[] = {"Mouse stick", "Key stick", "Keyboard", "Perf overlay", "Machine"};
             static const uint8_t kIcon[] = {ROW_ICON_JOYSTICK, ROW_ICON_JOYSTICK, ROW_ICON_KEYBOARD, ROW_ICON_SPEEDO,
-                                            ROW_ICON_WIFI};
+                                            ROW_ICON_MACHINE};
             static const char* const kHelp[][2] = {
                 {"The mouse moves the CoCo's right or left joystick.", "ENTER, LEFT or RIGHT switch the side."},
                 {"Arrows move a CoCo joystick; Right Ctrl and Right Alt fire.", "ENTER, LEFT or RIGHT: Off, Right or Left."},
                 {"Keyboard mode, keyboard language and the Key Mapper.", "ENTER opens the Keyboard screen."},
                 {"The performance overlay over the CoCo's picture, as F11.", "ENTER, LEFT or RIGHT turn it on or off."},
-                {"WiFi, DriveWire and the debug server: what runs now.", "ENTER opens the Network screen."},
+                {"Memory, CPU, monitor and artifact colours.", "ENTER opens the Machine screen."},
             };
             static const char* const kSide[2] = {"Right", "Left"};
             static const char* const kKeySide[3] = {"Off", "Right", "Left"};
@@ -2997,22 +2989,14 @@ private:
                 v.ctl = Ctl::Pill;
                 v.value = buf;
                 break;
-            case SetupRow::Network: {
-                // What runs: "On 192.168.8.190", "On (connecting)", "On" or "Off", then
-                // " (restart)" as on the Network row when the saved setting differs (the
-                // widest, "On 255.255.255.255 (restart)", fits: test_setup_network_summary_*).
-                // The dot: GREEN with the IP, ORANGE connecting, D otherwise.
-                const WifiSummary w = netRunning_ ? wifiSummary() : WifiSummary::None;
-                snprintf(buf, n, "%s%s%.15s%s", netRunning_ ? "On" : "Off",
-                         w == WifiSummary::Ip ? " " : w == WifiSummary::Connecting ? " (connecting)" : "",
-                         w == WifiSummary::Ip ? wifi_ : "", settings_.network != netRunning_ ? " (restart)" : "");
-                v.ctl = Ctl::Status;
+            case SetupRow::Machine:
+                // A summary of the Machine screen: "512K 6809 RGB". The widest, "2048K 6309
+                // Composite", fits right of the label: test_keyboard_and_machine_rows_show_a_summary.
+                snprintf(buf, n, "%s %s %s", settings_.ram2M ? "2048K" : "512K", settings_.cpu6309 ? "6309" : "6809",
+                         settings_.composite ? "Composite" : "RGB");
+                v.ctl = Ctl::Pill;
                 v.value = buf;
-                v.status = w == WifiSummary::Ip           ? UI_STATUS_CONNECTED
-                           : w == WifiSummary::Connecting ? UI_STATUS_CONNECTING
-                                                          : UI_STATUS_OFF;
                 break;
-            }
             default:
                 v.ctl = Ctl::Toggle;
                 v.on = settings_.perfOn;
@@ -3340,7 +3324,7 @@ private:
     bool cpu6309Applied_ = false;          // and the same for the CPU
     bool netRunning_ = false;              // the memory layout of this boot: network on
     char wifi_[kMenuNameCols + 1] = "Off"; // the WiFi row's value
-    WifiState wifiState_ = WifiState::Off; // the station's, for Setup's Network summary
+    WifiState wifiState_ = WifiState::Off; // the station's, for the WiFi glyph and badge
     char debugText_[24] = {};              // the Debug Server row's value
     // The WiFi screen: where the user is, the scan's list (the caller's block), the entry.
     WifiView wfView_ = WifiView::Main;

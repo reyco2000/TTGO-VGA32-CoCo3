@@ -6,8 +6,9 @@ PNGs at logical size:
     tools/icons/large/<name>.png   34x28, the tiles and the dialog glyph
     tools/icons/small/<name>.png   16x12, the row icons
 
-Most masters come unchanged from the approved mockups' renderer, tools/gui_poc/icons.py.
-The ones this menu has and the source does not (the Machine tile; the language, keycap,
+Most masters come unchanged from the approved mockups' renderer, tools/gui_poc/icons.py
+(the Network tile is its WiFi tile). The ones this menu has and the source does not (machine,
+the Machine tile's until Task 67, now only on the icon sheet; the language, keycap,
 stop, cross and speedometer rows) are drawn here with the same Icon API and the same rules:
 light from the top-left, a K outline, NAVY only as the large icons' (+1,+1) shadow.
 
@@ -137,6 +138,7 @@ LARGE = {
     'cart': poc.cartridge,
     'setup': poc.gear,
     'machine': machine,
+    'network': poc.wifi,
     'reset': poc.reset,
     'debug': poc.debug,
     'about': poc.about,

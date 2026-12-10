@@ -149,8 +149,8 @@ Main
 ├── Cartridge ─ Browser (.ccc / .rom), Cart popup (Restart now?)
 ├── Setup
 │   ├── Keyboard ── KeyMapper
-│   └── Network ─── Wifi, DriveWire
-├── Machine ── Memory popup, Cpu popup
+│   └── Machine ─── Memory popup, Cpu popup
+├── Network ── Wifi, DriveWire
 ├── Reset popup
 ├── Debug (CPU / GIME, Memory, Dump RAM)
 ├── About
@@ -158,11 +158,13 @@ Main
 ```
 
 Esc goes back one level (on the tiles it closes); F3 closes from anywhere. Every list fits
-its window, so no list but the file list scrolls.
+its window, so no list but the file list scrolls. Task 67 moved Machine under Setup (its last
+row) and Network out of Setup onto the main grid, in Machine's old slot (the source's WiFi
+place); Esc from Machine comes back to Setup's Machine row, Esc from Network to its tile.
 
 ### Setup
 
-Five rows: Mouse stick, Key stick, Keyboard, Perf overlay and Network (`SetupRow`).
+Five rows: Mouse stick, Key stick, Keyboard, Perf overlay and Machine (`SetupRow`).
 
 - **Mouse stick** (Right / Left): which CoCo joystick the PS/2 mouse moves. Not saved.
 - **Key stick** (Off / Right / Left, Task 66): the keyboard as a joystick, as XRoar's keyboard
@@ -182,7 +184,11 @@ Five rows: Mouse stick, Key stick, Keyboard, Perf overlay and Network (`SetupRow
     sets FabGL's Ctrl flag, so F12 with it held is a hard reset.
   - **Keypad arrows** (`VK_KP_*`, keypad with Num Lock off) are not stick keys: they still
     reach the CoCo while the stick is on.
-- **Keyboard** and **Network** open their screens and show a summary of them.
+- **Keyboard** and **Machine** open their screens (Enter only) and show a summary of them:
+  `Symbol, English (US)`, and the RAM, CPU and monitor as `512K 6809 RGB` (the widest,
+  `2048K 6309 Composite`, fits). A RAM or CPU set from outside while Setup shows
+  (`setRam2M`, `setCpu6309`) repaints the Machine row; a change on the Machine screen shows
+  on the way back.
 - **Perf overlay**: on or off, as F11.
 
 ## Painting
@@ -199,7 +205,7 @@ tear for one frame at most.
   included) and the description line. A value that changes there on its own repaints only
   its part (`mainDirty_`): a mount or eject repaints its drive in the status bar and the Disks
   badge; a pak the Cartridge badge; the WiFi connecting or dropping the header's WiFi glyph
-  and the Setup badge; the CPU, RAM or SD the header. On every other screen but the Browser
+  and the Network badge; the CPU, RAM or SD the header. On every other screen but the Browser
   (whose header has no chips or glyphs) the same two header changes (`hdrDirty_`) repaint the
   header or its WiFi glyph alone.
 - In a popup a move repaints the two option rows (`drawnPopSel_`, and each popup's own
@@ -217,7 +223,7 @@ mounted (`setSd`, from `sdMount()` at open) and the WiFi glyph, dimmed unless th
 connected. Then the 4x2 cards (136x66 from (36,30)), each with its large icon from
 `menu_icons.h` (`ICON_DISKS` ... `ICON_RESUME`) and its label; the selected card is `sel`
 with a `sel_ring` ring and a faux-bold label. Badges: Disks the number of mounted drives,
-Cartridge `ON` while a pak runs (`cartRunning()`), Setup `ON` while the WiFi is connected.
+Cartridge `ON` while a pak runs (`cartRunning()`), Network `ON` while the WiFi is connected.
 Under the grid, a one-line description of the selected tile (`kTileDesc`). The status bar
 (`foot`, under a separator at y 200) holds the drive strip (D0, D1, HD0, HD1: an LED, GREEN
 mounted or D empty, the id, the image name or `- empty -`, cut to the column) and the key bar.
@@ -239,9 +245,9 @@ row's footprint, the ring's pixels included, writing each pixel once. The contro
 holds each row's): segmented for Mouse stick, Key stick, Memory, CPU, Monitor and Artifact (the current
 option filled, YELLOW on the row with the focus; Memory and CPU still open their popups on
 Enter); toggles for Perf overlay and Network (with `(restart)` in `warn` left of it while the
-saved setting is not what runs); pills (`value ►`) for Setup's Keyboard summary, the Keyboard
+saved setting is not what runs); pills (`value ►`) for Setup's Keyboard and Machine summaries, the Keyboard
 rows, DriveWire and Disks' Eject and New blank disk (the drive); a status (a dot GREEN
-connected, ORANGE connecting, D off, the text, `►`) for Setup's Network summary, WiFi and the
+connected, ORANGE connecting, D off, the text, `►`) for WiFi and the
 Debug Server; plain text for the Cartridge name (cut to the room right of the label, with a
 `~`). Under the rows, 6 px below
 the last, the help panel (`panel`, 22 high, a CYAN `i` and two 8x8 lines) explains the row

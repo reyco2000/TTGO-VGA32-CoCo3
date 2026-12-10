@@ -273,7 +273,7 @@ void newBlank(int drive)
 
 // --- the WiFi screen ---------------------------------------------------------------
 
-// The panel and the WiFi row's value (Setup > Network), as the station has them now. True if either changed.
+// The panel and the WiFi row's value (the Network screen), as the station has them now. True if either changed.
 bool pollWifiState()
 {
     char wifi[kMenuNameCols + 1];
@@ -1020,7 +1020,7 @@ void menuPoll()
     }
     const bool wifi = pollWifiState();
     const bool dbg = pollDebugText();
-    // The link and byte counts show on the DriveWire screen only (Setup and Network show the
+    // The link and byte counts show on the DriveWire screen only (the Network screen shows the
     // saved setting, not the link): no polling elsewhere.
     const bool dw = s_model.screen() == MenuScreen::DriveWire && pollDw();
     const bool drives = s_syncPending;

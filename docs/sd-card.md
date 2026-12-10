@@ -38,7 +38,7 @@ password=my secret passphrase
 ```
 
 With `network=on` the board joins that network at boot (WPA2, or an open network with no
-`password=` line or an empty one) and Setup > Network > WiFi shows `Connecting`, the IP address, or
+`password=` line or an empty one) and Network > WiFi shows `Connecting`, the IP address, or
 `Failed (reason)`; it retries on its own. The SSID is up to 32 bytes, the password 8 to 63.
 A value is everything after the first `=`, with spaces at both ends trimmed, so a password
 can hold `=` but cannot start or end with a space. The Network row changes only the
@@ -49,7 +49,7 @@ on the screen (except as you type it on the WiFi screen).
 
 ## network.cfg: the debug API
 
-`debug=on|off` (default off) turns on the HTTP debug API; Setup > Network > Debug Server sets it. It
+`debug=on|off` (default off) turns on the HTTP debug API; Network > Debug Server sets it. It
 needs `network=on` and a WiFi connection. See [debug-api.md](debug-api.md): with it
 you can read and write registers and memory, press keys, mount disks, take screenshots,
 check the video registers and trace the DriveWire port from a PC, with curl or an MCP bridge.

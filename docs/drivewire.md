@@ -22,7 +22,7 @@ and sees the server's disks as its own drives.
 
 ## What you need
 
-- **Network On** and a WiFi network (Setup > Network, or `network.cfg` on the card; see the
+- **Network On** and a WiFi network (the F3 menu's Network tile, or `network.cfg` on the card; see the
   [README](../README.md#sd-card)).
 - **A DriveWire server** on the same network, listening on TCP port 65504:
   [pyDriveWire](https://github.com/n6il/pyDriveWire), DW4, lwwire, or
@@ -176,7 +176,7 @@ request, or of its last replay.
 
 ## The DriveWire screen (F3 menu)
 
-**Setup > Network > DriveWire** (F3 menu) edits these keys: a panel with the link, the bytes to and
+**Network > DriveWire** (F3 menu) edits these keys: a panel with the link, the bytes to and
 from the server and `Restart to apply` when the file differs from what this boot runs, then
 the rows **DriveWire** (On / Off), **Server** (the host, or `none`), **Port** and **Restart
 now** (asks Yes / No, then restarts the board). Each change is saved to `network.cfg` at once
