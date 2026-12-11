@@ -11,7 +11,7 @@
 #pragma once
 #include <cstring>
 
-#define FIRMWARE_VERSION "0.1.0"
+#define FIRMWARE_VERSION "0.3.0"
 
 // Board only (build_date.cpp): the date the firmware was built, in __DATE__'s form. That
 // file alone is compiled again whenever the date changes (extra_script_build_date.py),
