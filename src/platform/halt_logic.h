@@ -27,7 +27,7 @@ namespace halt {
 
 // The text controller's grid.
 constexpr int kCols = 80, kRows = 34, kCellW = 8, kCellH = 14;
-constexpr const char* kDocUrl = "https://github.com/reyco2000/mame-coco3-ttgovga";
+constexpr const char* kDocUrl = "https://github.com/reyco2000/TTGO-VGA32-CoCo3";
 
 // The text controller's 16 colours, in fabgl::Color's order (boot_halt.cpp checks it).
 enum Colour : uint8_t {
