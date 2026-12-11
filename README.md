@@ -86,7 +86,7 @@ the disk controller are never in the slot at the same time.
 
 | | |
 |:---:|:---:|
-| ![Main menu](docs/images/menu-main.jpg)<br>*Main menu* | ![Disks and the file browser](docs/images/menu-disks.jpg)<br>*Disks and the file browser* |
+| ![Main menu](docs/images/new-menu.jpeg)<br>*Main menu* | ![Disks and the file browser](docs/images/menu-disks.jpg)<br>*Disks and the file browser* |
 | ![Walking through the F3 menu](docs/images/menus.gif)<br>*Walking through the F3 menu* | ![FujiNet on the CoCo 3 emulator](docs/images/fuji.gif)<br>*FujiNet on the CoCo 3 emulator* |
 | ![Key Mapper](docs/images/menu-keymapper.jpg)<br>*Key Mapper* | ![Debug pages](docs/images/menu-debug.jpg)<br>*Debug pages* |
 | ![Mounting a disk from the menu and starting CoCo Max III](docs/images/cocomax3.gif)<br>*Mounting a disk and starting CoCo Max III* | ![NitrOS-9 EOU booting to the GSHELL desktop on the board](docs/images/nitros-boot.gif)<br>*NitrOS-9 EOU booting to GSHELL, HD6309 mode (sped up)* |
