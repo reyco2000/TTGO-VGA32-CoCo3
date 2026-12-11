@@ -91,6 +91,13 @@ the disk controller are never in the slot at the same time.
 | ![Key Mapper](docs/images/menu-keymapper.jpg)<br>*Key Mapper* | ![Debug pages](docs/images/menu-debug.jpg)<br>*Debug pages* |
 | ![Mounting a disk from the menu and starting CoCo Max III](docs/images/cocomax3.gif)<br>*Mounting a disk and starting CoCo Max III* | ![NitrOS-9 EOU booting to the GSHELL desktop on the board](docs/images/nitros-boot.gif)<br>*NitrOS-9 EOU booting to GSHELL, HD6309 mode (sped up)* |
 
+<div align="center">
+
+<img src="docs/images/apidemo.gif" alt="CoCo 3 API demo: curl commands in a terminal drive the emulator over WiFi" width="100%"><br>
+<em>CoCo 3 API</em>
+
+</div>
+
 <a id="hardware"></a>
 
 ## Hardware
