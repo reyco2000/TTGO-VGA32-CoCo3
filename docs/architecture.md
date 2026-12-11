@@ -213,4 +213,3 @@ After a change to hot code, check `.iram0.text` and the IRAM left
 | [hard-disk.md](hard-disk.md) | Virtual hard disks |
 | [debug-api.md](debug-api.md) | The HTTP debug API |
 | [perf.md](perf.md) | Budgets and measurements |
-| [acceptance.md](acceptance.md) | Board acceptance results |

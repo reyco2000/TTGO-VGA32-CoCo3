@@ -201,7 +201,7 @@ swapped pairs, which confirms the rate formula and the word order `AudioFeed` wr
 
 The Task 22c refill check (`coco3-audio.md`, fix 2) ran on a scratch build whose descriptors
 had eof=1, since it read `out_eof_des_addr`, while the committed firmware's have eof=0; that
-production build passed acceptance D on the board ([`acceptance.md`](acceptance.md)).
+production build passed acceptance D on the board.
 
 ## With disk I/O (Task 20)
 
