@@ -101,7 +101,7 @@ void test_no_card_screen()
     expectLine(s, "Please insert an SD card formatted \"FAT\" (FAT32)", BrightWhite);
     expectLine(s, "and restart the emulator.", BrightWhite);
     expectLine(s, "See the documentation at", BrightWhite);
-    expectLine(s, "https://github.com/reyco2000/mame-coco3-ttgovga", BrightYellow);
+    expectLine(s, "https://github.com/reyco2000/TTGO-VGA32-CoCo3", BrightYellow);
     expectLine(s, "Emulator halted.", BrightCyan);
     TEST_ASSERT_EQUAL_STRING("SD card not found or it has an incorrect format.", s.lines[0].text);
     expectLayout(s);
@@ -119,7 +119,7 @@ void test_both_missing()
     expectLine(s, "Copy them into the /coco/roms/ folder on the SD card", BrightWhite);
     expectLine(s, "and restart the emulator.", BrightWhite);
     expectLine(s, "CoCo 3 needs: coco3.rom, disk11.rom", BrightWhite);
-    expectLine(s, "https://github.com/reyco2000/mame-coco3-ttgovga", BrightYellow);
+    expectLine(s, "https://github.com/reyco2000/TTGO-VGA32-CoCo3", BrightYellow);
     expectLine(s, "Emulator halted.", BrightCyan);
     TEST_ASSERT_EQUAL(2, s.serialCount);
     TEST_ASSERT_EQUAL_STRING("rom: /coco/roms/coco3.rom missing (expected 32768 bytes)", s.serial[0]);
