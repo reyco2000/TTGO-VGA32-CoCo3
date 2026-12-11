@@ -55,7 +55,8 @@ curl $H/api/status
 ```
 
 Fields: `machine_type` (4), `machine` ("CoCo 3"), `cpu` ("6809"/"6309"), `coco3_ram_kb`,
-`paused`, `firmware`, `api`, TTGO's bus summary (`bus_mode` "Off"/"External", `bus_link`,
+`paused`, `firmware`, `build` ("standalone", or "bootloader" for the ESP32_Bootloader build:
+see [esp32-bootloader.md](esp32-bootloader.md)), `api`, TTGO's bus summary (`bus_mode` "Off"/"External", `bus_link`,
 `cart_rom`, `bus_to_coco`, `bus_from_coco`: the same values as `/api/bus`'s `mode_name`,
 `link`, `cart_rom`, `to_coco` and `from_coco`), `int_free`, `int_min`, `int_largest`, `int8_free`, `int8_min`,
 `int8_largest`, `fps`, `srv_stack_free`, `osd_state` (1 while the menu is open), `key_joy`

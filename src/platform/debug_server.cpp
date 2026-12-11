@@ -33,6 +33,7 @@
 #include "platform/menu_debug.h"
 #include "platform/platform.h"
 #include "platform/png_indexed.h"
+#include "platform/build_target.h"
 #include "platform/version.h"
 
 using namespace emu;
@@ -281,7 +282,8 @@ esp_err_t hStatus(httpd_req_t* req)
     DbgJson j(s_work->out, kOutMax);
     j.open('{');
     machineJson(j, blocks, hd6309);
-    j.key("paused").b(paused).key("firmware").s(FIRMWARE_VERSION).key("api").u(kApiVersion);
+    j.key("paused").b(paused).key("firmware").s(FIRMWARE_VERSION).key("build").s(BUILD_TARGET_NAME);
+    j.key("api").u(kApiVersion);
     // TTGO's bus summary: /api/bus's mode_name, link, cart_rom, to_coco and from_coco.
     BusSummary bus;
     busSummary(&bus);

@@ -15,6 +15,7 @@
 #include "esp_timer.h"
 #include "emu/clear_pacer.h"
 #include "emu/keymap.h"
+#include "platform/build_target.h"
 #include "platform/platform.h"
 
 using namespace emu;
@@ -465,8 +466,30 @@ void emuTask(void*)
     }
 }
 
+#if BUILD_TARGET == BUILD_TARGET_BOOTLOADER
+#include "esp_partition.h"
+
+// Hands the board back to ESP32_Bootloader on the next power-up. The pattern is the one
+// ESP32_Bootloader's README asks for, as TTGO-VGA32-COCO does it. The bootloader flashes this
+// app into ota_0 and points otadata at it; left alone, every boot would come straight here
+// and its SD-card menu would be out of reach. With otadata blank the ROM boots the factory
+// partition (the bootloader) next time; this run goes on as normal. It must come first in
+// setup(): whatever can hang or halt later (the SD card, a missing ROM) would otherwise
+// strand the board in this app. No otadata (some other table): nothing to do.
+static void bootloader_release_otadata()
+{
+    const esp_partition_t* otadata =
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, nullptr);
+    if (!otadata) return;
+    esp_partition_erase_range(otadata, 0, otadata->size);
+}
+#endif
+
 void setup()
 {
+#if BUILD_TARGET == BUILD_TARGET_BOOTLOADER
+    bootloader_release_otadata();   // first: see above
+#endif
     xTaskCreatePinnedToCore(sysTask, "sys", kSysStack, nullptr, kSysPriority, nullptr, kSysCore);
     // Arduino's loop task sits on core 1, which belongs to emuTask.
     vTaskDelete(nullptr);
