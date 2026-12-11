@@ -2427,7 +2427,7 @@ void test_about_shows_the_credits_and_the_version_badge()
     // The version: a chip (chip_fg on chip_bg), its text's width and 16, centred.
     char date[11], want[48];
     firmwareBuildDate(date, "Nov  4 2026");
-    snprintf(want, sizeof want, "v0.1.0  Build %s  Standalone", date);   // host: no BUILD_TARGET
+    snprintf(want, sizeof want, "v0.3.0  Build %s  Standalone", date);   // host: no BUILD_TARGET
     const Text* ver = find(want);
     TEST_ASSERT_NOT_NULL(ver);
     TEST_ASSERT_EQUAL_size_t(strlen(want), ver->s.size());
@@ -2475,7 +2475,7 @@ void test_build_date_reads_as_dd_mm_yyyy()
     TEST_ASSERT_EQUAL_CHAR('.', d[2]);
     TEST_ASSERT_EQUAL_CHAR('.', d[5]);
     TEST_ASSERT_TRUE(d[0] != '?');
-    TEST_ASSERT_EQUAL_STRING("0.1.0", FIRMWARE_VERSION);
+    TEST_ASSERT_EQUAL_STRING("0.3.0", FIRMWARE_VERSION);
     // The host build passes no BUILD_TARGET: build_target.h's default is standalone.
     TEST_ASSERT_EQUAL_INT(BUILD_TARGET_STANDALONE, BUILD_TARGET);
     TEST_ASSERT_EQUAL_STRING("standalone", BUILD_TARGET_NAME);
