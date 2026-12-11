@@ -4,8 +4,7 @@ How the F3 menu (the supervisor) works inside: where it runs, how it pauses the 
 how keys reach it, how it decides and paints what is on screen, and how its choices reach
 the machine and the card. What each screen offers the user is in the README, "Keys".
 
-Every screen has the Midnight look
-([gui-redesign/STYLE_GUIDE.md](gui-redesign/STYLE_GUIDE.md)): the main menu and every dialog
+Every screen has the Midnight look: the main menu and every dialog
 (Phase 2), the list screens (Setup, Machine, Keyboard, Network, Cartridge) and the WiFi and
 DriveWire screens (Phase 3), Disks and the file list (Browser, Phase 4), and About, the Key
 Mapper and Debug (Phase 5). Those last three keep what they showed as a port of the supervisor
@@ -31,7 +30,7 @@ Host tests: `test/test_menu` (the model, keys, screens, the folder list),
 device pixel mapping and the line order the VGA side copies) and `test/test_menu_ui` (the
 redesign's colours, theme, generated icons and `ui_*` helpers).
 
-The Midnight redesign ([gui-redesign/REDESIGN_PLAN.md](gui-redesign/REDESIGN_PLAN.md)) is under
+The Midnight redesign is under
 way. Phase 1 added its colours (`MC_*`), the `MenuTheme`, the round rects, `drawIcon` and the
 `ui_*` helpers to `menu_draw.h` and `menu_canvas.h`. Phase 2 uses them for the main menu and
 the dialogs, Phase 3 for the list screens, WiFi and DriveWire, Phase 4 for Disks and the file
