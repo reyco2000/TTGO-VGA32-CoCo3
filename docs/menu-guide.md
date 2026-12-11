@@ -7,18 +7,19 @@ The hotkeys and every screen of the F3 menu, from the user's side. For how the m
 
 | Key | |
 |---|---|
-| F3 | Menu (the supervisor): disks, cartridge (ROM paks), setup (mouse and keyboard joysticks, perf overlay, and the Keyboard and Network menus), machine (RAM size, CPU, monitor, artifact colours), reset, debug (CPU and GIME state, memory, RAM dump to the card), about |
+| F3 | Menu (the supervisor): disks, cartridge (ROM paks), setup (mouse and keyboard joysticks, perf overlay, and the Keyboard and Machine menus: RAM size, CPU, monitor, artifact colours), network (WiFi, DriveWire, debug server), reset, debug (CPU and GIME state, memory, RAM dump to the card), about |
 | F11 | Performance overlay |
 | F12 | Reset (soft) |
 | Ctrl+F12 | Hard reset (power cycle) |
 
 ## The main menu
 
-The menu opens on eight tiles in a 4x2 grid (Disks, Cartridge, Setup, Machine; Reset, Debug,
+The menu opens on eight tiles in a 4x2 grid (Disks, Cartridge, Setup, Network; Reset, Debug,
 About, Resume: the order of the supervisor of
-[TTGO-VGA32-COCO](https://github.com/reyco2000/TTGO-VGA32-COCO), with Machine in its WiFi
+[TTGO-VGA32-COCO](https://github.com/reyco2000/TTGO-VGA32-COCO), with Network in its WiFi
 place), drawn in the new Midnight style: a header with the CPU and RAM in use, badges for the
-mounted drives, a running cartridge and the WiFi, and a status bar with the four drives. The
+mounted drives, a running cartridge and the WiFi (`ON` on the Network tile while connected),
+and a status bar with the four drives. The
 popups have the same style, and so do the lists (Setup, Machine, Keyboard, Network, Cartridge)
 and the WiFi and DriveWire screens: icon rows with their values as switches, choices and
 buttons, and a help line for the row under the cursor. Disks shows the drives as cards, and the
@@ -27,42 +28,45 @@ the Key Mapper (its keyboard picture kept) and Debug (its dense pages kept) have
 header and key bar. Arrows move
 over the tiles and up and down the lists; Left/Right change a value; Enter opens or applies;
 Esc goes back one level (on the tiles it closes); F3 closes from anywhere. Disks lists drives 0 and 1 and hard disks 0 and 1 (Enter opens the
-file list, `.dsk` or `.vhd`, with PgUp/PgDn/Home/End), Eject and New blank disk. Memory and
-CPU open a picker with the current choice marked; picking the other asks No/Yes and on Yes
-hard-resets the CoCo with it. Machine's COMPOSITE-RGB Artifact row picks the artifact colours
-(Off, A, B); changing Monitor sets it to what that monitor shows.
+file list, `.dsk` or `.vhd`, with PgUp/PgDn/Home/End), Eject and New blank disk.
 
 ## Setup
 
-Setup has five rows: Mouse stick, Key stick, Keyboard, Perf overlay and Network. Mouse stick
+Setup has five rows: Mouse stick, Key stick, Keyboard, Perf overlay and Machine. Mouse stick
 picks the joystick the mouse moves (Right or Left). Key stick turns the keyboard joystick Off or
 puts it on the Right or Left stick: the arrows move it (back to centre on release), Right Ctrl
 is fire 1 and Right Alt fire 2, and while it is on those keys reach only the stick, not the
 CoCo (Left Alt is still ALT). It is saved as `kjoy=` in `/coco/keyboard.cfg`. The two can share
 a stick: it follows whichever moved last, and both press its buttons. On a non-US layout Right
-Alt is AltGr, and holding it as fire 2 can change what other keys type. Keyboard and Network open
-menus of their own (Esc comes back to their row); Setup's row shows a summary of each
-(`Symbol, English (US)`; for Network what runs: `On 192.168.8.190` when connected,
-`On (connecting)`, `On` or `Off`, then ` (restart)` when the saved setting differs).
+Alt is AltGr, and holding it as fire 2 can change what other keys type. Keyboard and Machine open
+menus of their own with Enter (Esc comes back to their row); Setup's row shows a summary of each
+(`Symbol, English (US)`; `512K 6809 RGB`: the RAM, the CPU and the monitor).
 
 - **Setup > Keyboard**: Keyboard Mode (Symbol or Positional), Keyboard Language and Key
   Mapper. Key Mapper shows the CoCo 3 keyboard: Enter on a key binds a PC key to it (Delete
   clears, Esc cancels), T tests what keys type, C clears all; bindings are saved on the card.
   Keyboard Language picks the PC keyboard's layout (Symbol mode; Positional mode always uses
   US positions). The language and the bindings are kept in `/coco/keyboard.cfg` on the card.
-- **Setup > Network**: Network (Off/On), WiFi, DriveWire and Debug Server. Network is kept in
-  `/coco/network.cfg` and picks the memory layout at the next boot (`On (restart)` means
-  saved, not yet in use; restart the board to apply it). With Network On the WiFi row shows
-  the station's state (`Off`, `No SSID`, `Connecting`, the IP, `Failed (201)` with the reason
-  code, `Failed (retry)`, `Disconnected`, or `Not started` if WiFi could not be brought up).
-  Enter on it opens the WiFi screen: a status panel (state, SSID, IP, DriveWire) and Config
-  WiFi (scan, pick a network, type its password; `Other network...` asks for the name first;
-  R rescans), Connect (the saved network), Stop / Disconnect (until Connect or the next boot)
-  and Forget Credentials (asks first). A picked network is saved to `network.cfg`; if that
-  fails it is joined anyway for this boot and the panel says `Not saved: <reason>`. With
-  Network Off the screen only says `Set Network On and restart`. Typing uses the keyboard
-  language. DriveWire opens the DriveWire screen ([drivewire.md](drivewire.md)), and Debug Server turns the debug
-  API on or off.
+- **Setup > Machine**: Memory (512K or 2048K), CPU (6809 or 6309), Monitor (RGB or Composite)
+  and COMPOSITE-RGB Artifact. Memory and CPU open a picker with the current choice marked;
+  picking the other asks No/Yes and on Yes hard-resets the CoCo with it. The Artifact row picks
+  the artifact colours (Off, A, B); changing Monitor sets it to what that monitor shows.
+
+## Network
+
+Network has four rows: Network (Off/On), WiFi, DriveWire and Debug Server. Network is kept in
+`/coco/network.cfg` and picks the memory layout at the next boot (`On (restart)` means
+saved, not yet in use; restart the board to apply it). With Network On the WiFi row shows
+the station's state (`Off`, `No SSID`, `Connecting`, the IP, `Failed (201)` with the reason
+code, `Failed (retry)`, `Disconnected`, or `Not started` if WiFi could not be brought up).
+Enter on it opens the WiFi screen: a status panel (state, SSID, IP, DriveWire) and Config
+WiFi (scan, pick a network, type its password; `Other network...` asks for the name first;
+R rescans), Connect (the saved network), Stop / Disconnect (until Connect or the next boot)
+and Forget Credentials (asks first). A picked network is saved to `network.cfg`; if that
+fails it is joined anyway for this boot and the panel says `Not saved: <reason>`. With
+Network Off the screen only says `Set Network On and restart`. Typing uses the keyboard
+language. DriveWire opens the DriveWire screen ([drivewire.md](drivewire.md)), and Debug Server turns the debug
+API on or off.
 
 ## Cartridge
 

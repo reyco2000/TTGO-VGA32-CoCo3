@@ -164,7 +164,7 @@ dw_port=65504
 dw_rom=standard
 ```
 
-Add those lines to `network.cfg`, or set them in **F3 > Setup > Network > DriveWire**, then
+Add those lines to `network.cfg`, or set them in **F3 > Network > DriveWire**, then
 restart. While DriveWire is on, HDB-DOS takes Disk BASIC's place in the slot.
 
 ➡️ **[Full DriveWire & FujiNet guide](docs/drivewire.md)** covers the HDB-DOS ROMs, every
@@ -195,15 +195,16 @@ starts it, and what the boot does with a bad file.
 | **F12** | Soft reset |
 | **Ctrl+F12** | Hard reset (power cycle) |
 
-The menu opens on eight tiles: **Disks**, **Cartridge**, **Setup**, **Machine**, **Reset**,
+The menu opens on eight tiles: **Disks**, **Cartridge**, **Setup**, **Network**, **Reset**,
 **Debug**, **About** and **Resume**. The arrows move, Left/Right change a value, Enter opens or
 applies, Esc goes back one level, and F3 closes from anywhere. The CoCo stays paused while the
 menu is open.
 
 - **Disks:** mount `.dsk` floppies in drives 0-1 and `.vhd` hard disks 0-1, eject, make a blank disk.
 - **Setup:** the mouse and keyboard joysticks, the perf overlay, and the Keyboard (mode,
-  language, Key Mapper) and Network (WiFi, DriveWire, debug server) screens.
-- **Machine:** 512K or 2 MB, MC6809 or HD6309, RGB or composite monitor, artifact colours.
+  language, Key Mapper) and Machine (512K or 2 MB, MC6809 or HD6309, RGB or composite
+  monitor, artifact colours) screens.
+- **Network:** Network on or off, WiFi, DriveWire and the debug server.
 - **Debug:** CPU and GIME registers, a memory hex dump, and a RAM dump to the card.
 
 ➡️ **[Menu user guide](docs/menu-guide.md)** walks through every screen and setting.

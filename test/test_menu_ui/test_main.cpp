@@ -156,14 +156,14 @@ static void checkIcon(const MenuIcon& ic, const char* name, int w, int h, bool l
 
 static void test_generated_icons()
 {
-    TEST_ASSERT_EQUAL(9, kMenuIconsLargeCount);
+    TEST_ASSERT_EQUAL(10, kMenuIconsLargeCount);
     TEST_ASSERT_EQUAL(20, kMenuIconsSmallCount);
     TEST_ASSERT_EQUAL(kMenuIconsLargeCount, int(sizeof kMenuIconsLarge / sizeof kMenuIconsLarge[0]));
     TEST_ASSERT_EQUAL(kMenuIconsSmallCount, int(sizeof kMenuIconsSmall / sizeof kMenuIconsSmall[0]));
     for (int i = 0; i < kMenuIconsLargeCount; i++) checkIcon(*kMenuIconsLarge[i], kMenuIconLargeNames[i], 34, 28, true);
     for (int i = 0; i < kMenuIconsSmallCount; i++) checkIcon(*kMenuIconsSmall[i], kMenuIconSmallNames[i], 16, 12, false);
     // the ones the screens need by name, and their data sizes (4 bpp)
-    for (const MenuIcon* ic : {&ICON_DISKS, &ICON_CART, &ICON_SETUP, &ICON_MACHINE, &ICON_RESET, &ICON_DEBUG,
+    for (const MenuIcon* ic : {&ICON_DISKS, &ICON_CART, &ICON_SETUP, &ICON_NETWORK, &ICON_MACHINE, &ICON_RESET, &ICON_DEBUG,
                                &ICON_ABOUT, &ICON_RESUME, &ICON_WARNING})
         TEST_ASSERT_EQUAL(34, ic->w);
     for (const MenuIcon* ic : {&RICON_MONITOR, &RICON_KEYBOARD, &RICON_JOYSTICK, &RICON_WIFI, &RICON_CHIP,

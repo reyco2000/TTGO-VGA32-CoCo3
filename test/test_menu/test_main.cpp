@@ -368,12 +368,20 @@ static void openDisksRow(MenuModel& m, DisksRow r)
     openTile(m, MenuTile::Disks);
     toRow(m, int(r));
 }
+// Setup -> Machine (Task 67), onto the Machine screen's first row.
+static void openMachine(MenuModel& m)
+{
+    openTile(m, MenuTile::Setup);
+    toRow(m, int(SetupRow::Machine));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Machine);
+}
 static void openMachineRow(MenuModel& m, MachineRow r)
 {
-    openTile(m, MenuTile::Machine);
+    openMachine(m);
     toRow(m, int(r));
 }
-// Setup -> Keyboard or Setup -> Network (Task 47), onto this row.
+// Setup -> Keyboard (Task 47), or the Network tile (Task 67), onto this row.
 static void openKeyboardRow(MenuModel& m, KeyboardRow r)
 {
     openTile(m, MenuTile::Setup);
@@ -384,9 +392,7 @@ static void openKeyboardRow(MenuModel& m, KeyboardRow r)
 }
 static void openNetworkRow(MenuModel& m, NetworkRow r)
 {
-    openTile(m, MenuTile::Setup);
-    toRow(m, int(SetupRow::Network));
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    openTile(m, MenuTile::Network);
     TEST_ASSERT_TRUE(m.screen() == MenuScreen::Network);
     toRow(m, int(r));
 }
@@ -912,7 +918,7 @@ void test_blank_name_skips_what_exists()
 
 // --- the main menu -------------------------------------------------------------
 
-// sv_menu.cpp's 4x2 grid and order, Machine in the source's WiFi place (Task 54).
+// sv_menu.cpp's 4x2 grid and order, Network in the source's WiFi place (Task 67).
 void test_main_menu_shows_eight_tiles_on_disks()
 {
     MenuModel m;
@@ -922,7 +928,7 @@ void test_main_menu_shows_eight_tiles_on_disks()
     render(m);
     TEST_ASSERT_TRUE(shown("MENU"));
     for (const char* k : {"\x18\x19\x1b\x1a", "Move", "ENTER", "Open", "ESC", "Close", "F3"}) TEST_ASSERT_TRUE_MESSAGE(shown(k), k);
-    const char* const labels[] = {"Disks", "Cartridge", "Setup", "Machine", "Reset", "Debug", "About", "Resume"};
+    const char* const labels[] = {"Disks", "Cartridge", "Setup", "Network", "Reset", "Debug", "About", "Resume"};
     // STYLE_GUIDE 7.1: 136x66 cards from (36,30), gaps 8 and 6.
     TEST_ASSERT_EQUAL_INT(36, tileX(0));
     TEST_ASSERT_EQUAL_INT(30, tileY(0));
@@ -975,7 +981,7 @@ void test_grid_moves_stop_at_the_edges()
 }
 void test_enter_on_each_tile()
 {
-    const MenuScreen screens[] = {MenuScreen::Disks, MenuScreen::Cartridge, MenuScreen::Setup, MenuScreen::Machine,
+    const MenuScreen screens[] = {MenuScreen::Disks, MenuScreen::Cartridge, MenuScreen::Setup, MenuScreen::Network,
                                   MenuScreen::Main,  MenuScreen::Debug,     MenuScreen::About};
     for (int t = 0; t < 7; t++) {
         MenuModel m;
@@ -991,7 +997,7 @@ void test_enter_on_each_tile()
 }
 void test_esc_goes_back_to_the_tile_that_opened_the_screen()
 {
-    const MenuTile tiles[] = {MenuTile::Disks, MenuTile::Cartridge, MenuTile::Setup, MenuTile::Machine,
+    const MenuTile tiles[] = {MenuTile::Disks, MenuTile::Cartridge, MenuTile::Setup, MenuTile::Network,
                               MenuTile::Debug, MenuTile::About};
     for (MenuTile t : tiles) {
         MenuModel m;
@@ -1022,7 +1028,7 @@ void test_f3_closes_from_every_state()
         case 11: openNetworkRow(m, NetworkRow::Network); break;
         case 1: openTile(m, MenuTile::Disks); break;
         case 2: openTile(m, MenuTile::Disks); browse(m, "/"); break;
-        case 3: openTile(m, MenuTile::Machine); break;
+        case 3: openMachine(m); break;
         case 4: openTile(m, MenuTile::Setup); break;
         case 5: openTile(m, MenuTile::About); break;
         case 6: openTile(m, MenuTile::Reset); break;
@@ -1248,7 +1254,7 @@ void test_machine_rows_show_the_machine()
     MenuModel m;
     m.setRam2M(true);
     m.setCpu6309(true);
-    openTile(m, MenuTile::Machine);
+    openMachine(m);
     render(m);
     // Segmented controls (STYLE_GUIDE 7.3), the current option filled.
     TEST_ASSERT_EQUAL_STRING("2048K", segmentAt(m.rowY(int(MachineRow::Memory))).c_str());
@@ -1361,24 +1367,26 @@ void test_setup_rows_toggle_live()
     TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
     TEST_ASSERT_TRUE(m.screen() == MenuScreen::Setup);
     m.key(MenuKey::Down, true);                     // the last row: no wrap
-    TEST_ASSERT_EQUAL_INT(int(SetupRow::Network), m.row());
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Machine), m.row());
     render(m);
-    TEST_ASSERT_TRUE(highlighted("Network"));
+    TEST_ASSERT_TRUE(highlighted("Machine"));
 }
 
 // Task 47: Joystick, Keyboard, Perf overlay, Network, all shown, centred as the other lists.
 // Task 66: Joystick is now Mouse stick, and Key stick comes after it.
+// Task 67: Network is a main tile; Machine is Setup's last row.
 void test_setup_has_five_rows_in_order()
 {
     MenuModel m;
     openTile(m, MenuTile::Setup);
     TEST_ASSERT_EQUAL_INT(5, int(SetupRow::Count));
     render(m);
-    const char* const labels[] = {"Mouse stick", "Key stick", "Keyboard", "Perf overlay", "Network"};
+    const char* const labels[] = {"Mouse stick", "Key stick", "Keyboard", "Perf overlay", "Machine"};
     for (int i = 0; i < 5; i++) TEST_ASSERT_TRUE_MESSAGE(onRow(labels[i], m.rowY(i)), labels[i]);
     TEST_ASSERT_FALSE(shown("Joystick"));
     // The moved rows are not on Setup any more.
-    for (const char* t : {"Keyboard Mode", "Keyboard Language", "Key Mapper", "WiFi", "DriveWire", "Debug Server"})
+    for (const char* t : {"Keyboard Mode", "Keyboard Language", "Key Mapper", "Network", "WiFi", "DriveWire", "Debug Server",
+                          "Memory", "CPU", "Monitor"})
         TEST_ASSERT_FALSE_MESSAGE(shown(t), t);
     // STYLE_GUIDE 5.3: from the top of the body at pitch 17, the help panel under them.
     TEST_ASSERT_EQUAL_INT(UI_BODY_Y, m.rowY(0));
@@ -1387,7 +1395,7 @@ void test_setup_has_five_rows_in_order()
     // Five rows fit (no list scrolls): the cursor stops on the last, and a move repaints two
     // rows (with their rings) and the help panel only.
     for (int i = 0; i < 7; i++) m.key(MenuKey::Down, true);
-    TEST_ASSERT_EQUAL_INT(int(SetupRow::Network), m.row());
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Machine), m.row());
     render(m);
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::Up, true);
@@ -1395,7 +1403,7 @@ void test_setup_has_five_rows_in_order()
     assertChangesOnlyIn({r4(ui_row_rect(m.rowY(3))), r4(ui_row_rect(m.rowY(4))), r4(ui_help_rect(5))}, "move");
 }
 
-void test_keyboard_and_network_screens_open_and_esc_back()
+void test_keyboard_machine_and_network_screens_open_and_esc_back()
 {
     MenuModel m;
     openKeyboardRow(m, KeyboardRow::Mode);
@@ -1429,12 +1437,39 @@ void test_keyboard_and_network_screens_open_and_esc_back()
     TEST_ASSERT_FALSE(shown("Joystick"));
     for (int i = 0; i < 5; i++) n.key(MenuKey::Down, true);     // no wrap
     TEST_ASSERT_EQUAL_INT(int(NetworkRow::Debug), n.row());
-    TEST_ASSERT_TRUE(n.key(MenuKey::Esc, true) == MenuAct::None);
-    TEST_ASSERT_TRUE(n.screen() == MenuScreen::Setup);
-    TEST_ASSERT_EQUAL_INT(int(SetupRow::Network), n.row());
+    // Task 67: Network is a main tile, and Esc goes back to it.
     TEST_ASSERT_TRUE(n.key(MenuKey::Esc, true) == MenuAct::None);
     TEST_ASSERT_TRUE(n.screen() == MenuScreen::Main);
-    TEST_ASSERT_EQUAL_INT(int(MenuTile::Setup), n.tile());
+    TEST_ASSERT_EQUAL_INT(int(MenuTile::Network), n.tile());
+    render(n);
+    TEST_ASSERT_TRUE(highlighted("Network"));
+
+    // Task 67: Machine is under Setup, and Esc goes back to its row there.
+    MenuModel k;
+    openMachine(k);
+    TEST_ASSERT_EQUAL_INT(4, int(MachineRow::Count));
+    render(k);
+    TEST_ASSERT_TRUE(shown("Machine"));                         // the title
+    const char* const mach[] = {"Memory", "CPU", "Monitor", "COMPOSITE-RGB Artifact"};
+    for (int i = 0; i < 4; i++) TEST_ASSERT_TRUE_MESSAGE(onRow(mach[i], k.rowY(i)), mach[i]);
+    for (int i = 0; i < 5; i++) k.key(MenuKey::Down, true);     // no wrap
+    TEST_ASSERT_EQUAL_INT(int(MachineRow::Artifact), k.row());
+    TEST_ASSERT_TRUE(k.key(MenuKey::Esc, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(k.screen() == MenuScreen::Setup);
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Machine), k.row());
+    render(k);
+    TEST_ASSERT_TRUE(highlighted("Machine"));
+    TEST_ASSERT_TRUE(k.key(MenuKey::Esc, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(k.screen() == MenuScreen::Main);
+    TEST_ASSERT_EQUAL_INT(int(MenuTile::Setup), k.tile());
+    // Left and Right on the Machine row do nothing; only Enter opens it.
+    openTile(k, MenuTile::Setup);
+    toRow(k, int(SetupRow::Machine));
+    const MenuSettings before = k.settings();
+    TEST_ASSERT_TRUE(k.key(MenuKey::Left, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(k.key(MenuKey::Right, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(k.screen() == MenuScreen::Setup);
+    TEST_ASSERT_EQUAL_MEMORY(&before, &k.settings(), sizeof before);
 }
 
 // Task 66: the menu takes the keyboard stick the input task has (menuOpen), as it takes the
@@ -1462,38 +1497,57 @@ void test_setup_key_stick_seeded_from_outside()
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Perf);
     m.key(MenuKey::Down, true);
     m.key(MenuKey::Enter, true);
-    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Network);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Machine);
 }
 
-void test_keyboard_and_network_rows_show_a_summary()
+void test_keyboard_and_machine_rows_show_a_summary()
 {
     MenuModel m;
     m.setLanguage(uint8_t(emu::KbdLang::EsLatam));
     m.setNetwork(true, true);
     openTile(m, MenuTile::Setup);
     TEST_ASSERT_EQUAL_STRING("Symbol, Spanish Latam", rowValue(m, int(SetupRow::Keyboard), "Keyboard").c_str());
-    TEST_ASSERT_EQUAL_STRING("On", rowValue(m, int(SetupRow::Network), "Network").c_str());
-    // Connected: the IP after On; a new IP repaints the Network row alone.
+    TEST_ASSERT_EQUAL_STRING("512K 6809 RGB", rowValue(m, int(SetupRow::Machine), "Machine").c_str());
+    // The WiFi state is the Network screen's now: on Setup it lights the header's glyph alone.
     memcpy(g_before, g_fb, sizeof g_fb);
     TEST_ASSERT_TRUE(m.setWifi("192.168.8.190", WifiState::Connected));
     renderChanges(m);
-    // and the header's WiFi glyph, which lights up.
-    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(int(SetupRow::Network)))), kHeaderWifi}, "network summary");
-    TEST_ASSERT_TRUE(onRow("On 192.168.8.190", m.rowY(int(SetupRow::Network))));
-    // Not connected: no IP (the state says so, not the text).
-    const std::pair<const char*, WifiState> notUp[] = {{"No SSID", WifiState::NoConfig}, {"Disconnected", WifiState::Stopped}};
-    for (const auto& w : notUp) {
-        m.setWifi(w.first, w.second);
-        TEST_ASSERT_EQUAL_STRING_MESSAGE("On", rowValue(m, int(SetupRow::Network), "Network").c_str(), w.first);
-    }
-    m.setNetwork(true, true);
-    m.setWifi("255.255.255.255", WifiState::Connected);
-    TEST_ASSERT_EQUAL_STRING("On 255.255.255.255", rowValue(m, int(SetupRow::Network), "Network").c_str());
+    assertChangesOnlyIn({kHeaderWifi}, "wifi on setup");
+    TEST_ASSERT_FALSE(shown("192.168.8.190"));
+    // The RAM or the CPU set from outside while Setup shows: the Machine row repaints (and the
+    // header's chips).
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setRam2M(true);
+    renderChanges(m);
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(int(SetupRow::Machine)))), {UI_WX, UI_WY, UI_WW, 21}}, "machine summary");
+    TEST_ASSERT_TRUE(onRow("2048K 6809 RGB", m.rowY(int(SetupRow::Machine))));
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setCpu6309(true);
+    renderChanges(m);
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(int(SetupRow::Machine)))), {UI_WX, UI_WY, UI_WW, 21}}, "machine summary cpu");
+    TEST_ASSERT_TRUE(onRow("2048K 6309 RGB", m.rowY(int(SetupRow::Machine))));
+    // Changed on the Machine screen: Setup's row shows it on the way back.
+    toRow(m, int(SetupRow::Machine));
+    m.key(MenuKey::Enter, true);
+    toRow(m, int(MachineRow::Monitor));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Monitor);
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Setup);
+    TEST_ASSERT_EQUAL_STRING("2048K 6309 Composite", rowValue(m, int(SetupRow::Machine), "Machine").c_str());
+    // The Memory picker's Yes: the same on the way back.
+    m.key(MenuKey::Enter, true);
+    toRow(m, int(MachineRow::Memory));
+    m.key(MenuKey::Enter, true);
+    m.key(MenuKey::Up, true);                       // 512K
+    m.key(MenuKey::Enter, true);
+    TEST_ASSERT_TRUE(m.confirming());
+    m.key(MenuKey::Down, true);                     // Yes
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Memory);
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_EQUAL_STRING("512K 6309 Composite", rowValue(m, int(SetupRow::Machine), "Machine").c_str());
+    m.setRam2M(true);
     // Changed on the Keyboard screen: Setup's row shows it on the way back.
-    m.key(MenuKey::Up, true);
-    m.key(MenuKey::Up, true);
-    m.key(MenuKey::Down, true);
-    m.key(MenuKey::Down, true);
+    toRow(m, int(SetupRow::Keyboard));
     TEST_ASSERT_EQUAL_INT(int(SetupRow::Keyboard), m.row());
     m.key(MenuKey::Enter, true);
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Keyboard);
@@ -1510,7 +1564,9 @@ void test_keyboard_and_network_rows_show_a_summary()
     // The widest summaries stay right of their labels.
     m.setLanguage(uint8_t(emu::KbdLang::PtBr));
     render(m);
-    for (int r : {int(SetupRow::Keyboard), int(SetupRow::Network)}) {
+    // The widest Machine summary, "2048K 6309 Composite", too.
+    TEST_ASSERT_EQUAL_STRING("2048K 6309 Composite", valueAt(m.rowY(int(SetupRow::Machine)), "Machine").c_str());
+    for (int r : {int(SetupRow::Keyboard), int(SetupRow::Machine)}) {
         const Text* label = nullptr;
         const Text* value = nullptr;
         for (const Text& t : g_canvas.texts)
@@ -2018,7 +2074,7 @@ void test_every_screen_and_popup_paints_inside_the_box()
             m.key(MenuKey::End, true);
             break;
         }
-        case 3: openTile(m, MenuTile::Machine); break;
+        case 3: openMachine(m); break;
         case 4: openTile(m, MenuTile::Setup); break;
         case 5: openTile(m, MenuTile::About); break;
         case 6: openTile(m, MenuTile::Reset); break;
@@ -2119,7 +2175,7 @@ void test_main_menu_frame_badges_and_strip()
     TEST_ASSERT_TRUE(two);                              // Disks: two drives mounted
     int on = 0;
     for (const Text& t : g_canvas.texts) on += t.s == "ON";
-    TEST_ASSERT_EQUAL_INT(2, on);                       // Cartridge and Setup
+    TEST_ASSERT_EQUAL_INT(2, on);                       // Cartridge and Network
     // A long name is cut to its strip column with a ~.
     const Text* hd1 = find("VVVV");
     TEST_ASSERT_NOT_NULL(hd1);
@@ -2313,7 +2369,7 @@ void test_a_file_list_move_repaints_two_rows_and_the_position()
 void test_a_popup_paints_over_and_closing_repaints_underneath()
 {
     MenuModel m;
-    openTile(m, MenuTile::Machine);
+    openMachine(m);
     render(m);
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::Enter, true);
@@ -3153,17 +3209,17 @@ void test_wifi_row_shows_the_state_and_repaints_alone()
     TEST_ASSERT_FALSE(m.setWifi("Connecting", WifiState::Connecting));
     renderChanges(m);
     TEST_ASSERT_EQUAL_MEMORY(g_before, g_fb, sizeof g_fb);
-    // Off the Network and Setup screens the text is kept for the next time it shows. On the
-    // main menu connecting repaints the header's WiFi glyph and Setup's ON badge alone; a new
-    // IP while connected paints nothing.
-    m.key(MenuKey::Esc, true);
+    // Off the Network screen the text is kept for the next time it shows. On the main menu
+    // connecting repaints the header's WiFi glyph and the Network tile's ON badge alone (Task
+    // 67: the badge was Setup's); a new IP while connected paints nothing.
     m.key(MenuKey::Esc, true);
     TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
+    TEST_ASSERT_EQUAL_INT(int(MenuTile::Network), m.tile());
     render(m);
     memcpy(g_before, g_fb, sizeof g_fb);
     TEST_ASSERT_TRUE(m.setWifi("192.168.1.50", WifiState::Connected));
     renderChanges(m);
-    const UiRect badge = ui_tile_badge_rect(int(MenuTile::Setup));
+    const UiRect badge = ui_tile_badge_rect(int(MenuTile::Network));
     assertChangesOnlyIn({{UI_WX + UI_WW - 42, UI_WY + 5, 32, 12}, {badge.x, badge.y, badge.w, badge.h}}, "connected");
     TEST_ASSERT_TRUE(shown("ON"));
     memcpy(g_before, g_fb, sizeof g_fb);
@@ -3176,73 +3232,59 @@ void test_wifi_row_shows_the_state_and_repaints_alone()
     TEST_ASSERT_TRUE(onRow("192.168.1.50", m.rowY(int(NetworkRow::Wifi))));
 }
 
-// Task 50: Setup's Network summary says what runs, with " (restart)" when the saved setting
-// differs; the station's state, not its text, says connected.
-void test_setup_network_summary_shows_what_runs()
+// Task 67: the ON badge of a connected WiFi is the Network tile's; Setup has none.
+void test_network_tile_has_the_wifi_badge_setup_none()
 {
     MenuModel m;
-    openTile(m, MenuTile::Setup);
-    auto value = [&] { return rowValue(m, int(SetupRow::Network), "Network"); };
-    // Saved == running.
-    m.setNetwork(false, false);
-    TEST_ASSERT_EQUAL_STRING("Off", value().c_str());
     m.setNetwork(true, true);
-    TEST_ASSERT_EQUAL_STRING("On", value().c_str());
-    m.setWifi("Connecting", WifiState::Connecting);
-    TEST_ASSERT_EQUAL_STRING("On (connecting)", value().c_str());
-    m.setWifi("Failed (201)", WifiState::Failed);       // a retry to come
-    TEST_ASSERT_EQUAL_STRING("On (connecting)", value().c_str());
     m.setWifi("192.168.8.190", WifiState::Connected);
-    TEST_ASSERT_EQUAL_STRING("On 192.168.8.190", value().c_str());
-    // A text that starts with a digit is not an IP unless the state says Connected.
-    m.setWifi("1 2 3", WifiState::NoConfig);
-    TEST_ASSERT_EQUAL_STRING("On", value().c_str());
-    // Saved Off, running On: what runs, and the mark.
-    m.setWifi("192.168.8.190", WifiState::Connected);
-    m.setNetwork(false, true);
-    TEST_ASSERT_EQUAL_STRING("On 192.168.8.190 (restart)", value().c_str());
-    m.setWifi("Connecting", WifiState::Connecting);
-    TEST_ASSERT_EQUAL_STRING("On (connecting) (restart)", value().c_str());
-    // Saved On, running Off: no station (its state is Off then anyway).
-    m.setWifi("Off", WifiState::Off);
-    m.setNetwork(true, false);
-    TEST_ASSERT_EQUAL_STRING("Off (restart)", value().c_str());
-    m.setWifi("192.168.8.190", WifiState::Connected);  // can't be, but the layout rules
-    TEST_ASSERT_EQUAL_STRING("Off (restart)", value().c_str());
-    // A state change alone (the same text) repaints the summary row only.
-    m.setNetwork(true, true);
-    m.setWifi("Failed (201)", WifiState::Failed);
     render(m);
-    memcpy(g_before, g_fb, sizeof g_fb);
-    TEST_ASSERT_TRUE(m.setWifi("Failed (201)", WifiState::Stopped));
-    renderChanges(m);
-    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(int(SetupRow::Network))))}, "network summary");
-    TEST_ASSERT_TRUE(onRow("On", m.rowY(int(SetupRow::Network))));
-    TEST_ASSERT_FALSE(m.setWifi("Failed (201)", WifiState::Stopped));
+    const UiRect net = ui_tile_badge_rect(int(MenuTile::Network)), setup = ui_tile_badge_rect(int(MenuTile::Setup));
+    int on = 0;
+    for (const Text& t : g_canvas.texts)
+        if (t.s == "ON") {
+            on++;
+            TEST_ASSERT_TRUE(t.x >= net.x && t.x < net.x + net.w && t.y >= net.y && t.y < net.y + net.h);
+        }
+    TEST_ASSERT_EQUAL_INT(1, on);
+    // Setup's badge slot is its card's face, as is Network's with the WiFi down.
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().card), px(setup.x + setup.w - 2, setup.y + 5));
+    TEST_ASSERT_TRUE(m.setWifi("Disconnected", WifiState::Stopped));
+    render(m);
+    TEST_ASSERT_FALSE(shown("ON"));
+    TEST_ASSERT_EQUAL_HEX8(raw(theme().card), px(net.x + net.w - 2, net.y + 5));
 }
 
-// Task 50: the widest summaries fit the row in font 2 (8 px a character), right of the label
-// with a 16 px gap and inside the row's right margin.
-void test_setup_network_summary_widest_fits_the_row()
+// Task 67: Setup's Machine summary, every combination of its three settings, fits the row in
+// font 2 (8 px a character): right of the label with a 16 px gap (the pill's box 5 px left of
+// its text), and the pill's ► inside the row's right margin.
+void test_setup_machine_summary_widest_fits_the_row()
 {
-    MenuModel m;
-    openTile(m, MenuTile::Setup);
-    m.setNetwork(false, true);
-    for (const auto& w : {std::make_pair("255.255.255.255", WifiState::Connected), std::make_pair("Connecting", WifiState::Connecting)}) {
-        m.setWifi(w.first, w.second);
-        const std::string v = rowValue(m, int(SetupRow::Network), "Network");
-        TEST_ASSERT_TRUE(v == "On 255.255.255.255 (restart)" || v == "On (connecting) (restart)");
-        const int y = m.rowY(int(SetupRow::Network));
+    for (int k = 0; k < 8; k++) {
+        MenuModel m;
+        m.setRam2M(k & 1);
+        m.setCpu6309(k & 2);
+        openTile(m, MenuTile::Setup);
+        if (k & 4) {
+            toRow(m, int(SetupRow::Machine));
+            m.key(MenuKey::Enter, true);
+            toRow(m, int(MachineRow::Monitor));
+            TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Monitor);
+            m.key(MenuKey::Esc, true);
+        }
+        const std::string v = rowValue(m, int(SetupRow::Machine), "Machine");
+        const std::string want = std::string(k & 1 ? "2048K" : "512K") + (k & 2 ? " 6309" : " 6809") + (k & 4 ? " Composite" : " RGB");
+        TEST_ASSERT_EQUAL_STRING(want.c_str(), v.c_str());
+        const int y = m.rowY(int(SetupRow::Machine));
         const Text* label = nullptr;
         const Text* value = nullptr;
         for (const Text& t : g_canvas.texts)
-            if (onRowBand(t, y) && (t.s == "Network" || t.s == v)) (t.s == "Network" ? label : value) = &t;
+            if (onRowBand(t, y) && (t.s == "Machine" || t.s == v)) (t.s == "Machine" ? label : value) = &t;
         TEST_ASSERT_NOT_NULL(label);
         TEST_ASSERT_NOT_NULL(value);
         TEST_ASSERT_EQUAL_INT(8 * int(v.size()), g_canvas.textWidth(value->s.c_str()));
-        // The status dot is 10 px left of the text; the ► after it ends at the right edge.
-        TEST_ASSERT_TRUE(label->x + g_canvas.textWidth(label->s.c_str()) + 16 <= value->x - 10);
-        TEST_ASSERT_TRUE(value->x + g_canvas.textWidth(value->s.c_str()) <= UI_ROW_RX - 8);
+        TEST_ASSERT_TRUE(label->x + g_canvas.textWidth(label->s.c_str()) + 16 <= value->x - 5);
+        TEST_ASSERT_TRUE(value->x + g_canvas.textWidth(value->s.c_str()) + 8 <= UI_ROW_RX);
     }
 }
 
@@ -5391,8 +5433,8 @@ void test_setup_reaches_the_drivewire_row_and_its_values()
     TEST_ASSERT_TRUE(m.screen() == MenuScreen::Network);
     TEST_ASSERT_EQUAL_INT(int(NetworkRow::DriveWire), m.row());
     TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);
-    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Setup);
-    TEST_ASSERT_EQUAL_INT(int(SetupRow::Network), m.row());
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Main);
+    TEST_ASSERT_EQUAL_INT(int(MenuTile::Network), m.tile());
 }
 
 void test_dw_screen_rows_and_toggle()
@@ -6952,7 +6994,7 @@ static void openList(MenuModel& m, ListScr s)
 {
     switch (s) {
     case ListScr::Setup:     openTile(m, MenuTile::Setup); break;
-    case ListScr::Machine:   openTile(m, MenuTile::Machine); break;
+    case ListScr::Machine:   openMachine(m); break;
     case ListScr::Keyboard:  openKeyboardRow(m, KeyboardRow::Mode); break;
     case ListScr::Network:   openNetworkRow(m, NetworkRow::Network); break;
     case ListScr::Cartridge: openTile(m, MenuTile::Cartridge); break;
@@ -7159,7 +7201,7 @@ void test_each_row_has_the_control_the_style_guide_gives_it()
     static const Want kWant[] = {
         {ListScr::Setup, "Mouse stick", Kind::Seg},      {ListScr::Setup, "Key stick", Kind::Seg},
         {ListScr::Setup, "Keyboard", Kind::Pill},
-        {ListScr::Setup, "Perf overlay", Kind::Toggle},  {ListScr::Setup, "Network", Kind::Status},
+        {ListScr::Setup, "Perf overlay", Kind::Toggle},  {ListScr::Setup, "Machine", Kind::Pill},
         {ListScr::Machine, "Memory", Kind::Seg},         {ListScr::Machine, "CPU", Kind::Seg},
         {ListScr::Machine, "Monitor", Kind::Seg},        {ListScr::Machine, "COMPOSITE-RGB Artifact", Kind::Seg},
         {ListScr::Keyboard, "Keyboard Mode", Kind::Pill}, {ListScr::Keyboard, "Keyboard Language", Kind::Pill},
@@ -7188,7 +7230,7 @@ void test_each_row_has_the_control_the_style_guide_gives_it()
     }
     // The segment of the row with the focus is YELLOW, the others accent.
     MenuModel m;
-    openTile(m, MenuTile::Machine);
+    openMachine(m);
     render(m);
     const int seg = UI_ROW_RX - (int(strlen("2048K")) * 8 + 12) + 2;     // 512K is current: left of 2048K
     TEST_ASSERT_EQUAL_HEX8(raw(MC_YELLOW), px(seg - (4 * 8 + 12), m.rowY(0) + 3));
@@ -7821,7 +7863,7 @@ static void openScr(MenuModel& m, emu::KeyRemap& remap, Scr s)
         break;
     case Scr::Cartridge: openTile(m, MenuTile::Cartridge); break;
     case Scr::Setup:     openTile(m, MenuTile::Setup); break;
-    case Scr::Machine:   openTile(m, MenuTile::Machine); break;
+    case Scr::Machine:   openMachine(m); break;
     case Scr::Keyboard:  openKeyboardRow(m, KeyboardRow::Mode); break;
     case Scr::Network:   openNetworkRow(m, NetworkRow::Network); break;
     case Scr::Wifi:      openWifiScreen(m); break;
@@ -8120,11 +8162,11 @@ int main(int, char**)
     RUN_TEST(test_machine_artifact_label);
     RUN_TEST(test_setup_rows_toggle_live);
     RUN_TEST(test_setup_has_five_rows_in_order);
-    RUN_TEST(test_keyboard_and_network_screens_open_and_esc_back);
+    RUN_TEST(test_keyboard_machine_and_network_screens_open_and_esc_back);
     RUN_TEST(test_setup_key_stick_seeded_from_outside);
-    RUN_TEST(test_keyboard_and_network_rows_show_a_summary);
-    RUN_TEST(test_setup_network_summary_shows_what_runs);
-    RUN_TEST(test_setup_network_summary_widest_fits_the_row);
+    RUN_TEST(test_keyboard_and_machine_rows_show_a_summary);
+    RUN_TEST(test_network_tile_has_the_wifi_badge_setup_none);
+    RUN_TEST(test_setup_machine_summary_widest_fits_the_row);
     RUN_TEST(test_setup_debug_row);
     RUN_TEST(test_language_cycles_both_ways_and_wraps);
     RUN_TEST(test_language_in_positional_mode_says_so);

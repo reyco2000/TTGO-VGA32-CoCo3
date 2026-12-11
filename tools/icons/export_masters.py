@@ -6,8 +6,9 @@ PNGs at logical size:
     tools/icons/large/<name>.png   34x28, the tiles and the dialog glyph
     tools/icons/small/<name>.png   16x12, the row icons
 
-Most masters come unchanged from the approved mockups' renderer, tools/gui_poc/icons.py.
-The ones this menu has and the source does not (the Machine tile; the language, keycap,
+Most masters come unchanged from the approved mockups' renderer, tools/gui_poc/icons.py
+(the Network tile is its WiFi tile). The ones this menu has and the source does not (machine,
+the Machine tile's until Task 67, now only on the icon sheet; the language, keycap,
 stop, cross and speedometer rows) are drawn here with the same Icon API and the same rules:
 light from the top-left, a K outline, NAVY only as the large icons' (+1,+1) shadow.
 
@@ -31,7 +32,7 @@ if 'FABGL_FONTS' not in os.environ and os.path.isdir(_fabgl_fonts):
 sys.dont_write_bytecode = True     # leave no __pycache__ in tools/gui_poc
 sys.path.insert(0, POC)
 import icons as poc                # noqa: E402  (tools/gui_poc/icons.py)
-from lib import (Icon, K, D, G, W, NAVY, SKY, GREEN, MGREEN, MRED, RED)  # noqa: E402
+from lib import (Icon, K, D, G, W, NAVY, SKY, CYAN, GREEN, MGREEN, MRED, RED)  # noqa: E402
 
 LW, LH = poc.LW, poc.LH
 SW, SH = poc.SW, poc.SH
@@ -64,6 +65,18 @@ def machine():
     for k, col in enumerate((MRED, GREEN, SKY)):
         i.rect(26, 12 + k * 2, 4, 1, col)
     i.rect(26, 19, 4, 2, K)                     # cartridge slot
+    i.shadow(NAVY, 1, 1)
+    return i
+
+
+def network():
+    """The Network tile in the small WiFi icon's style (plain arcs, 4 colours): SKY outer
+    arcs, a CYAN inner arc and a W dot, NAVY shadow. Owner 2026-12-10."""
+    i = Icon(LW, LH)
+    cx, cy = 17, 21
+    for r, col in ((15, SKY), (10, SKY), (5, CYAN)):
+        i.arc([cx - r * 1.2, cy - r, cx + r * 1.2, cy + r], 222, 318, col, 3)
+    i.rect(cx - 2, cy - 1, 4, 3, W)
     i.shadow(NAVY, 1, 1)
     return i
 
@@ -137,6 +150,7 @@ LARGE = {
     'cart': poc.cartridge,
     'setup': poc.gear,
     'machine': machine,
+    'network': network,
     'reset': poc.reset,
     'debug': poc.debug,
     'about': poc.about,

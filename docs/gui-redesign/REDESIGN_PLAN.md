@@ -21,6 +21,7 @@ every phase shippable: it builds, the host tests pass, and the menu works on the
 | (cost) write-less painting | a4704b9, f7d5205 | Every pixel written once per paint; a paced-write variant (c6f11e0) doubled the overruns and was reverted (de25c5b). See `docs/perf.md`, Task 63 |
 | 4: Disks, Browser | 9823f26, 494225d, 55914fa | Cards 30 high at pitch 34, Browser page stays 10 rows, no SIZE column (no sizes in the list); mounted LED GREEN (owner) |
 | 5: About, Key Mapper, Debug | 12796a8, 39e0356, a194eab, 5dcef80 | Old frame code deleted. Debug's Memory and Status pages drawn as outlined tables (owner's request). Items 2 (dimmed snapshot) and 3 (Phosphor): **not done**, the owner chose black and Midnight only |
+| Task 67: menu reshuffle | a60c729, 8489633 | Network is a main tile in Machine's slot (the source's WiFi tile, `ICON_NETWORK`, plain arcs in the small WiFi icon's style (8489633)), with the WiFi `ON` badge; Machine is Setup's last row, its summary `512K 6809 RGB` |
 
 Board (VGA_STATS, menu open, moving around): Phase 3 had 39 overruns in about 2.5 minutes;
 Phase 5 had 13 in 376 one-second samples (peak 33689), none visible on the screen.
