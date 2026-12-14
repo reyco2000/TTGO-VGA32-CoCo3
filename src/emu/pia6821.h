@@ -20,6 +20,7 @@ class Pia6821 {
   void write(int reg, uint8_t v);
   void setPaInput(uint8_t v) { inA_ = v; }
   void setPbInput(uint8_t v) { inB_ = v; }
+  uint8_t pbInput() const { return inB_; }
   void setCa1(bool level);
   void setCb1(bool level);
   void setCa2(bool level);            // CA2 as input
