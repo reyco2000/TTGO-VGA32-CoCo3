@@ -192,6 +192,70 @@ void test_decoder_ignores_a_glitch()
     TEST_ASSERT_EQUAL_UINT32(0, g_b.framingErrors());
 }
 
+// The glitch rule's boundary: the line back high just before the start bit's middle, or exactly
+// at it (a sample on an edge takes the new level), is a glitch; just after, it is a start bit, and
+// a line left high reads as 0xFF.
+void test_decoder_glitch_boundary_at_mid_start()
+{
+    g_b.setBaud(600);
+    const uint32_t half = g_b.cell() >> 1, t0 = 0x10000000u;
+    const int32_t offs[] = {-1, 0, 1};
+    const char* want[] = {"", "", "\xFF"};
+    for (int i = 0; i < 3; i++) {
+        const uint32_t t = t0 + uint32_t(i) * 0x01000000u;
+        g_b.txEdge(t, false);
+        g_b.txEdge(t + half + uint32_t(offs[i]), true);
+        g_b.txPoll(t + 11 * g_b.cell());
+        TEST_ASSERT_FALSE(g_b.txBusy());
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(want[i], drainTx(g_b).c_str(), i == 0 ? "before" : i == 1 ? "at" : "after");
+    }
+    TEST_ASSERT_EQUAL_UINT32(0, g_b.framingErrors());
+}
+
+// An edge to the level the line already has is no edge: it can't start a frame.
+void test_decoder_ignores_a_non_edge()
+{
+    g_b.setBaud(600);
+    g_b.txEdge(1000u << 16, true);
+    TEST_ASSERT_FALSE(g_b.txBusy());
+    g_b.txEdge(2000u << 16, false);
+    TEST_ASSERT_TRUE(g_b.txBusy());
+    const uint32_t next = (2000u << 16) + (g_b.cell() >> 1);
+    g_b.txEdge(next - 10, false);               // a repeat of the low level: the frame goes on
+    TEST_ASSERT_TRUE(g_b.txBusy());
+}
+
+// A frame takes its cell when it starts: a baud change in the middle of one, on either side,
+// finishes it at the old rate, and the next one is at the new rate.
+void test_baud_change_mid_frame()
+{
+    g_b.setBaud(600);
+    Sender s{g_b, 16};
+    const double c600 = double(Bitbanger::kEClockHz) / 600, c1200 = c600 / 2;
+    // TX: the edges of 'A' at 600, the rate moved to 1200 after the start bit.
+    s.edge(s.t, false);
+    g_b.setBaud(1200);
+    for (int k = 1; k < 10; k++) s.edge(s.t + k * c600, k == 9 ? true : bool(('A' >> (k - 1)) & 1));
+    s.t += 10 * c600;
+    s.frame('B', c1200);
+    s.flush();
+    TEST_ASSERT_EQUAL_STRING("AB", drainTx(g_b).c_str());
+    TEST_ASSERT_EQUAL_UINT32(0, g_b.framingErrors());
+    // RX: a frame started at 600 keeps 600's cells after the change.
+    g_b.setBaud(600);
+    const uint8_t v = 0x0F;
+    g_b.rxPush(&v, 1);
+    TEST_ASSERT_TRUE(g_b.rxStart(0));
+    const uint32_t c = g_b.cell();
+    g_b.setBaud(1200);
+    for (int k = 1; k < 10; k++) {
+        g_b.rxStep(c * uint32_t(k) + c / 2);
+        TEST_ASSERT_EQUAL(k == 9 ? true : bool((v >> (k - 1)) & 1), g_b.rxLevel());
+    }
+    TEST_ASSERT_TRUE(g_b.rxBusy());
+    TEST_ASSERT_FALSE(g_b.rxStep(10 * c));
+}
+
 // A frame whose last edge comes long before its stop sample is done by txPoll alone.
 void test_decoder_poll_finishes_a_frame_with_no_more_edges()
 {
@@ -567,6 +631,40 @@ void test_reset_drops_the_frame_keeps_the_ring()
     TEST_ASSERT_FALSE(g_m.serial.rxBusy());
 }
 
+// Terminal -> Off with a frame in flight each way: both stop at once, PB0 reads 0, nothing is
+// decoded or counted, and the rx ring keeps what is waiting; back to Terminal, it is sent.
+void test_terminal_to_off_mid_frame()
+{
+    const uint8_t two[] = {0x41, 0x42};
+    g_m.setSerial(SerialMode::Terminal, 300);
+    // A TX frame too: TXD low through PA (DDR $FE, data register, PA1 = 0).
+    g_m.write(0xFF20, 0xFE);
+    g_m.write(0xFF21, 0x04);
+    g_m.write(0xFF20, 0x02);
+    g_m.runFrame();
+    g_m.write(0xFF20, 0x00);
+    g_m.serial.rxPush(two, 2);
+    g_m.runFrame();                             // a 300-baud frame is ~2 frames long
+    TEST_ASSERT_TRUE(g_m.serial.rxBusy());
+    TEST_ASSERT_TRUE(g_m.serial.txBusy());
+    TEST_ASSERT_EQUAL_UINT32(1, rxCount());
+    g_m.setSerial(SerialMode::Off, 300);
+    TEST_ASSERT_FALSE(g_m.serial.rxBusy());
+    TEST_ASSERT_FALSE(g_m.serial.txBusy());
+    TEST_ASSERT_EQUAL_HEX8(0x00, pia1Pb() & 0x01);
+    for (int f = 0; f < 6; f++) g_m.runFrame();
+    TEST_ASSERT_EQUAL_HEX8(0x00, pia1Pb() & 0x01);
+    TEST_ASSERT_EQUAL_UINT32(1, rxCount());
+    TEST_ASSERT_EQUAL_UINT32(0, txCount());
+    TEST_ASSERT_EQUAL_UINT32(0, feCount());
+    TEST_ASSERT_TRUE(g_m.serial.rxWaiting());
+    g_m.setSerial(SerialMode::Terminal, 300);
+    for (int f = 0; f < 6; f++) g_m.runFrame();
+    TEST_ASSERT_EQUAL_UINT32(2, rxCount());
+    TEST_ASSERT_FALSE(g_m.serial.rxBusy());
+    TEST_ASSERT_FALSE(g_m.serial.rxWaiting());
+}
+
 // The sound note's cycle counts from the line's start while rxPieces runs the line in pieces: a
 // DAC square wave keeps its edges' place inside the line (test_coco3's
 // test_sound_edges_keep_their_place_inside_a_line) with rx frames in flight all along.
@@ -759,6 +857,9 @@ int main(int, char**)
     RUN_TEST(test_decoder_jitter_of_a_tenth_of_a_cell);
     RUN_TEST(test_decoder_framing_error_drops_the_byte_and_recovers);
     RUN_TEST(test_decoder_ignores_a_glitch);
+    RUN_TEST(test_decoder_glitch_boundary_at_mid_start);
+    RUN_TEST(test_decoder_ignores_a_non_edge);
+    RUN_TEST(test_baud_change_mid_frame);
     RUN_TEST(test_decoder_poll_finishes_a_frame_with_no_more_edges);
     RUN_TEST(test_decoder_full_tx_ring_drops_and_counts);
     RUN_TEST(test_decoder_time_wraps);
@@ -773,6 +874,7 @@ int main(int, char**)
     RUN_TEST(test_rx_program_600);
     RUN_TEST(test_rx_program_2400);
     RUN_TEST(test_reset_drops_the_frame_keeps_the_ring);
+    RUN_TEST(test_terminal_to_off_mid_frame);
     RUN_TEST(test_sound_edges_keep_their_place_while_rx_splits_lines);
     RUN_TEST(test_basic_print_to_the_printer);
     RUN_TEST(test_basic_llist);

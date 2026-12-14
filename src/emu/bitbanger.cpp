@@ -33,6 +33,7 @@ void Bitbanger::lineReset(bool txd)
 
 void Bitbanger::txEdge(uint32_t t, bool level)
 {
+    if (level == txLevel_) return;      // no change: two PA writes noted as one, say
     if (txBit_ >= 0) txPoll(t);         // the samples before this edge see the old level
     txLevel_ = level;
     if (txBit_ < 0 && !level) {         // a start bit

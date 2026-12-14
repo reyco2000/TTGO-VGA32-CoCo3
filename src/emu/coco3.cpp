@@ -521,6 +521,14 @@ void Coco3::onSerialNote(void* self, int cycle)
 // starts at the line's end.
 int Coco3::serialLine(int budget)
 {
+    // A $FFD8/$FFD9 write mid-line reaches the decoder at the next line, as it reaches the CPU:
+    // the line's budget is fixed in cycles at the rate the line started with, so this stamping
+    // matches the machine's own model (video, sound, timer). Against real hardware the rest of
+    // that one line is at the wrong scale: at most ~57 cycles, so at most ~28.5 E of error, once
+    // per switch. At 9600 baud (a cell is 93.2 E) that moves one sample by under 31% of a cell,
+    // inside the 50% margin; only at 19200 can the one byte that spans a switch be lost. Doing
+    // better needs a hook on the GIME write in IRAM (writeHigh) and would put the decoder out of
+    // step with the CPU's line, so it isn't done.
     lineShift_ = gime.fastClock() ? 15 : 16;
     int used = 0;
     if (hold_) used = holdLine(budget);
@@ -528,6 +536,10 @@ int Coco3::serialLine(int budget)
     else used = rxPieces(budget);
     lineT_ += uint32_t(used) << lineShift_;
     if (serial.txBusy()) serial.txPoll(lineT_);
+    // A byte after an idle gap starts at a line's end: up to a line (57 E, ~64 us) after core 0
+    // pushed it. That push isn't tied to emulated time anyway (it comes from the host over USB,
+    // ms of jitter), so the line adds nothing a receiver could see: it syncs on the falling
+    // edge. Inside a burst, rxStep chains the next byte at the exact end of the stop bit.
     if (rxOn_ && (rxBusy_ || (serial.rxWaiting() && serial.rxStart(lineT_)))) {
         rxBusy_ = serial.rxStep(lineT_);
         setRxLevel(serial.rxLevel());
