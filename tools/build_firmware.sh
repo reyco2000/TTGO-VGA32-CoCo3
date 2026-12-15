@@ -20,14 +20,19 @@
 #               (https://github.com/ESP-WORKS/ESP32_Bootloader).
 #               ->  dist/sdcard/CoCo3/{firmware.bin,version.txt}
 #
-# The two differ only by that define: no source is edited, and env:ttgo is the
-# same build as `pio run -e ttgo`. See docs/esp32-bootloader.md.
+# The two differ only by that define: no source is edited. Both are release builds, so the
+# script adds -DNO_PERF_LOG (no once-a-second `perf frames=...` line on Serial); env:ttgo is
+# otherwise the same build as `pio run -e ttgo`, which keeps the line. See
+# docs/esp32-bootloader.md.
 #
 # Usage:  tools/build_firmware.sh [both|standalone|bootloader]      (default both)
 #
 #   VERSION_STRING=...     replaces what version.txt says (by default
 #                          <FIRMWARE_VERSION>-<git short sha>, -dirty if the tree is).
 #   PLATFORMIO_BUILD_DIR   honoured, as pio itself does (default .pio/build).
+#   PLATFORMIO_BUILD_FLAGS honoured: what the caller passes is kept, and -DNO_PERF_LOG is
+#                          appended to it.
+#   PERF_LOG=1             keep the perf line in this script's build (no -DNO_PERF_LOG).
 #
 # The script only builds and stages files under dist/. It never uploads, never
 # opens a serial port and never writes to an SD card: it prints the commands.
@@ -68,6 +73,15 @@ if [[ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
     DIRTY="-dirty"
 fi
 
+# The release flags, exported once for every pio call below. The envdump in flash_params
+# must see the same flags as the build: pio re-checks the config, and a different one wipes
+# the build directory.
+PLATFORMIO_BUILD_FLAGS="${PLATFORMIO_BUILD_FLAGS:-}"
+if [[ "${PERF_LOG:-0}" != "1" ]]; then
+    PLATFORMIO_BUILD_FLAGS="${PLATFORMIO_BUILD_FLAGS:+$PLATFORMIO_BUILD_FLAGS }-DNO_PERF_LOG"
+fi
+export PLATFORMIO_BUILD_FLAGS
+
 PIO="${PIO:-pio}"
 command -v "$PIO" >/dev/null || PIO="$HOME/.platformio/penv/bin/pio"
 BUILD_ROOT="${PLATFORMIO_BUILD_DIR:-$PROJECT_DIR/.pio/build}"
@@ -86,7 +100,7 @@ fi
 
 # pio_build <env>: build it, in BUILD_ROOT/<env>.
 pio_build() {
-    echo "==> [$1] pio run -e $1"
+    echo "==> [$1] PLATFORMIO_BUILD_FLAGS='$PLATFORMIO_BUILD_FLAGS' pio run -e $1"
     "$PIO" run -e "$1"
 }
 

@@ -106,6 +106,7 @@ PerfStats perfSnapshot()
     }
 }
 
+#ifndef NO_PERF_LOG
 void perfPrint()
 {
     const PerfStats p = perfSnapshot();
@@ -113,6 +114,7 @@ void perfPrint()
                   unsigned(p.frames), unsigned(p.frameUs), unsigned(p.emuUsPerFrame),
                   unsigned(p.idlePct), p.emuMhz);
 }
+#endif
 
 #ifdef VGA_STATS
 void perfNoteFill(size_t fill)

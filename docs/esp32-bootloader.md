@@ -40,6 +40,10 @@ tools/build_firmware.sh standalone   # the merged USB image only
 tools/build_firmware.sh bootloader   # the SD-card package only
 ```
 
+Both builds are release builds: the script adds `-DNO_PERF_LOG` to `PLATFORMIO_BUILD_FLAGS`
+(keeping what you pass), so the images do not print the once-a-second `perf frames=...` line
+that `pio run -e ttgo` does. `PERF_LOG=1 tools/build_firmware.sh` keeps it.
+
 It runs `pio run -e ttgo` and/or `pio run -e ttgo_bootloader` (honouring
 `PLATFORMIO_BUILD_DIR`), checks the results, and writes to `dist/` (git ignores it):
 

@@ -80,6 +80,14 @@ core 0 should expect the same.
 updated about once a second from core 0: wall us/frame (`FRM`) and emulation us/frame
 (`EMU`). Task 18 wires it to F11.
 
+### The serial perf line
+
+Dev builds (`pio run -e ttgo`) also print once a second on Serial:
+`perf frames=34440 frameUs=16683 emuUsPerFrame=5024 idlePct=69 emuMhz=0.893`. Release images
+built by `tools/build_firmware.sh` define `NO_PERF_LOG` and do not print it (`PERF_LOG=1
+tools/build_firmware.sh` keeps it). The overlay, `/api/video` and the `VGA_STATS` lines are
+unaffected. To turn it off by hand: `PLATFORMIO_BUILD_FLAGS="-DNO_PERF_LOG" pio run -e ttgo`.
+
 ## With audio (Task 19)
 
 Every number here comes from a scratch build: the committed `VGA_STATS` counters, plus a

@@ -342,7 +342,9 @@ void sysTask(void*)
         // The pump again between the steps that can wait (debugTick on the server's lock, which
         // a menu toggle holds across a card write; dwTick and wifiTick on their tasks), so one
         // slow step doesn't add to the others: at 9600 baud the CoCo's 256-byte ring lasts 266 ms.
+#ifndef NO_PERF_LOG
         perfPrint();
+#endif
         printReset();
         wifiTick();
         serialPump();
