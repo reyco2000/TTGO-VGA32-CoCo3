@@ -14,22 +14,25 @@ CPU core must replay them register for register and cycle for cycle.
 
 ## MAME used
 
-- Binary: `/home/reyco/proyectos/mame/mame`, built Oct 13 2026 13:50. `-version` reports `0.289 (mame0289-1423-g8087a62cc00-dirty)`.
-- Source: `git -C /home/reyco/proyectos/mame log -1` gives `8087a62cc00b50aaf2e3567b00d9deca8a707147` (Fri Oct 9 19:26:51 2026 +0300, "New software list items marked not working ..."). The working copy is dirty: `src/mame/apple/mac128.cpp` is modified and `mac128.cpp.bak` is untracked. Neither touches the 6309 or the CoCo.
+- Binary: MAME built from source on Oct 13 2026. `-version` reports `0.289 (mame0289-1423-g8087a62cc00-dirty)`.
+- Source: commit `8087a62cc00b50aaf2e3567b00d9deca8a707147` (Fri Oct 9 19:26:51 2026 +0300, "New software list items marked not working ..."). The local changes behind `-dirty` do not touch the 6309 or the CoCo.
 - Machine: `coco3h` (`src/mame/trs/coco3.cpp:498`). CPU: `src/devices/cpu/m6809/hd6309.{cpp,lst}` and `base6x09.lst`.
-- The MAME tree is a person's working copy, so it is only read and run, never built or written.
+- `regen.py` only runs the MAME binary: it never builds or writes in the MAME tree.
 
 ## Regenerating
 
 ```
+export MAME=<path-to-mame>/mame COCO_ROMS=<path-to-roms>
 python3 tools/mame6309/regen.py            # all programs; under a second here
 python3 tools/mame6309/regen.py --verbose  # also list operand spelling differences
 python3 tools/mame6309/regen.py --keep     # keep the /tmp scratch dir (raw .trace/.meta, mame.out)
 python3 tools/mame6309/regen.py --from /tmp/mame6309.XXXX   # re-convert a kept run
 ```
 
-Options `--mame PATH` and `--roms DIR` are also accepted. The ROM directory
-defaults to `$COCO_ROMS`, else `/home/reyco/roms`. Output is deterministic:
+Options `--mame PATH` and `--roms DIR` are also accepted. The MAME binary
+defaults to `$MAME`, else `mame` on the `PATH`. The ROM directory defaults to
+`$COCO_ROMS`; with neither that nor `--roms`, the script stops with an error.
+Output is deterministic:
 two fresh runs gave byte-identical reference files. Any change to a program
 shifts the emulated time of all later programs, so the point at which
 GIME-timed interrupts land can move. Check the `tfmirq_*` and `int_md*`
