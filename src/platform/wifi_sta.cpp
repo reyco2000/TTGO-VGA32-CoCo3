@@ -106,14 +106,14 @@ void onEvent(void*, esp_event_base_t base, int32_t id, void* data)
 bool ok(esp_err_t e, const char* what)
 {
     if (e == ESP_OK) return true;
-    Serial.printf("wifi: %s failed: %s, WiFi off\n", what, esp_err_to_name(e));
+    logPrintf("wifi: %s failed: %s, WiFi off\n", what, esp_err_to_name(e));
     return false;
 }
 
 void printHeap(const char* when)
 {
     constexpr uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-    Serial.printf("wifi: heap %s: internal free=%u low-water=%u largest=%u\n", when,
+    logPrintf("wifi: heap %s: internal free=%u low-water=%u largest=%u\n", when,
                   unsigned(heap_caps_get_free_size(caps)), unsigned(heap_caps_get_minimum_free_size(caps)),
                   unsigned(heap_caps_get_largest_free_block(caps)));
 }
@@ -121,8 +121,8 @@ void printHeap(const char* when)
 void printTaskCore(const char* name)
 {
     const TaskHandle_t t = xTaskGetHandle(name);
-    if (t) Serial.printf("wifi: task '%s' affinity core %d\n", name, int(xTaskGetAffinity(t)));
-    else Serial.printf("wifi: task '%s' not found\n", name);
+    if (t) logPrintf("wifi: task '%s' affinity core %d\n", name, int(xTaskGetAffinity(t)));
+    else logPrintf("wifi: task '%s' not found\n", name);
 }
 
 // Every step in order; false at the first that fails. Past esp_wifi_init the driver is
@@ -138,12 +138,12 @@ bool start(const NetWifi& cfg)
     const esp_err_t loop = esp_event_loop_create_default();
     if (loop != ESP_ERR_INVALID_STATE && !ok(loop, "esp_event_loop_create_default")) return false;
     if (!esp_netif_create_default_wifi_sta()) {
-        Serial.println("wifi: esp_netif_create_default_wifi_sta failed, WiFi off");
+        logPrintln("wifi: esp_netif_create_default_wifi_sta failed, WiFi off");
         return false;
     }
     s_staStart = xSemaphoreCreateBinary();
     if (!s_staStart) {
-        Serial.println("wifi: no memory for the start semaphore, WiFi off");
+        logPrintln("wifi: no memory for the start semaphore, WiFi off");
         return false;
     }
     if (!ok(esp_event_handler_instance_register(WIFI_EVENT, WIFI_EVENT_STA_START, onEvent, nullptr, nullptr),
@@ -207,11 +207,11 @@ bool startDriver(const NetWifi& cfg)
     // after esp_wifi_start returns: wait for it here, before the VGA starts.
     const uint32_t t0 = millis();
     if (xSemaphoreTake(s_staStart, pdMS_TO_TICKS(kStartWaitMs)) != pdTRUE) {
-        Serial.printf("wifi: no STA_START in %u ms, WiFi off\n", unsigned(kStartWaitMs));
+        logPrintf("wifi: no STA_START in %u ms, WiFi off\n", unsigned(kStartWaitMs));
         esp_wifi_stop();
         return false;
     }
-    Serial.printf("wifi: STA_START after %u ms\n", unsigned(millis() - t0));
+    logPrintf("wifi: STA_START after %u ms\n", unsigned(millis() - t0));
     // Latency for DriveWire: TTGO-VGA32-COCO does setSleep(false).
     ok(esp_wifi_set_ps(WIFI_PS_NONE), "esp_wifi_set_ps");
     printHeap("after esp_wifi_start");
@@ -233,7 +233,7 @@ void wifiBegin(bool network, WifiCfg cfg, const NetWifi& wifi)
     s_api = xSemaphoreCreateMutex();
     if (!s_lock || !s_api) {
         s_link.startFailed();
-        Serial.println("wifi: no memory for its lock, WiFi off");
+        logPrintln("wifi: no memory for its lock, WiFi off");
         return;
     }
     // No network to join: the driver is started all the same, for the menu's scan.
@@ -247,7 +247,7 @@ void wifiBegin(bool network, WifiCfg cfg, const NetWifi& wifi)
     if (cfg != WifiCfg::Ok) {
         Lock lock;
         s_link.noConfig(cfg != WifiCfg::None);
-        Serial.println(cfg == WifiCfg::None ? "wifi: no ssid in network.cfg, not connecting"
+        logPrintln(cfg == WifiCfg::None ? "wifi: no ssid in network.cfg, not connecting"
                                             : "wifi: bad network.cfg, not connecting");
         return;
     }
@@ -255,14 +255,14 @@ void wifiBegin(bool network, WifiCfg cfg, const NetWifi& wifi)
         Lock lock;
         strcpy(s_ssid, wifi.ssid);
     }
-    Serial.printf("wifi: connecting to \"%s\"\n", wifi.ssid);
+    logPrintf("wifi: connecting to \"%s\"\n", wifi.ssid);
     {
         Lock lock;
         s_link.connecting();
     }
     const esp_err_t e = esp_wifi_connect();
     if (e != ESP_OK) {
-        Serial.printf("wifi: esp_wifi_connect: %s\n", esp_err_to_name(e));
+        logPrintf("wifi: esp_wifi_connect: %s\n", esp_err_to_name(e));
         Lock lock;
         s_link.disconnected(0, millis());
     }
@@ -304,24 +304,24 @@ void wifiTick()
         switch (link.state()) {
         case WifiState::Connected:
             link.ip(ip, sizeof ip);
-            Serial.printf("wifi: connected to \"%s\", ip %s\n", ssid, ip);
+            logPrintf("wifi: connected to \"%s\", ip %s\n", ssid, ip);
             break;
         case WifiState::Failed:
             if (link.retrying())
-                Serial.printf("wifi: disconnected, reason %u, retry in %u s\n", unsigned(link.reason()),
+                logPrintf("wifi: disconnected, reason %u, retry in %u s\n", unsigned(link.reason()),
                               unsigned(link.lastRetryDelayMs() / 1000));
             break;
         case WifiState::Connecting:
-            if (retry) Serial.printf("wifi: reconnecting to \"%s\"\n", ssid);
+            if (retry) logPrintf("wifi: reconnecting to \"%s\"\n", ssid);
             break;
         case WifiState::Stopped:
-            Serial.println("wifi: stopped, no retries");
+            logPrintln("wifi: stopped, no retries");
             break;
         default:
             break;
         }
     }
-    if (connectErr != ESP_OK) Serial.printf("wifi: esp_wifi_connect: %s\n", esp_err_to_name(connectErr));
+    if (connectErr != ESP_OK) logPrintf("wifi: esp_wifi_connect: %s\n", esp_err_to_name(connectErr));
     if (report) printHeap("10 s after connecting");
 }
 
@@ -378,14 +378,14 @@ bool wifiScanStart()
         vTaskDelay(pdMS_TO_TICKS(50));
     }
     if (e != ESP_OK) {
-        Serial.printf("wifi: esp_wifi_scan_start: %s\n", esp_err_to_name(e));
+        logPrintf("wifi: esp_wifi_scan_start: %s\n", esp_err_to_name(e));
         return false;
     }
     {
         Lock lock;
         s_scansStarted++;
     }
-    Serial.println("wifi: scanning");
+    logPrintln("wifi: scanning");
     return true;
 }
 
@@ -408,7 +408,7 @@ int wifiScanTake(WifiNet* out, int max)
     auto* rec = static_cast<wifi_ap_record_t*>(
         n ? heap_caps_malloc(n * sizeof(wifi_ap_record_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : nullptr);
     if (n && !rec) {
-        Serial.println("wifi: no memory for the scan records");
+        logPrintln("wifi: no memory for the scan records");
         esp_wifi_clear_ap_list();
         return -1;
     }
@@ -423,10 +423,10 @@ int wifiScanTake(WifiNet* out, int max)
             wifiNetAdd(out, count, max, rec[i].ssid, sizeof rec[i].ssid, rec[i].rssi, rec[i].authmode != WIFI_AUTH_OPEN);
     heap_caps_free(rec);
     if (e != ESP_OK) {
-        Serial.printf("wifi: esp_wifi_scan_get_ap_records: %s\n", esp_err_to_name(e));
+        logPrintf("wifi: esp_wifi_scan_get_ap_records: %s\n", esp_err_to_name(e));
         return -1;
     }
-    Serial.printf("wifi: scan found %u, listed %d\n", unsigned(found), count);
+    logPrintf("wifi: scan found %u, listed %d\n", unsigned(found), count);
     return count;
 }
 
@@ -461,7 +461,7 @@ bool wifiConnectTo(const NetWifi& w)
     const esp_err_t set = setConfig(w);
     if (set != ESP_OK) {
         // Only this connect failed: the driver is still up, Stopped.
-        Serial.printf("wifi: esp_wifi_set_config: %s, not connecting\n", esp_err_to_name(set));
+        logPrintf("wifi: esp_wifi_set_config: %s, not connecting\n", esp_err_to_name(set));
         return false;
     }
     {
@@ -469,10 +469,10 @@ bool wifiConnectTo(const NetWifi& w)
         strcpy(s_ssid, w.ssid);
         s_link.userConnect();
     }
-    Serial.printf("wifi: connecting to \"%s\" (menu)\n", w.ssid);
+    logPrintf("wifi: connecting to \"%s\" (menu)\n", w.ssid);
     const esp_err_t e = esp_wifi_connect();
     if (e != ESP_OK) {
-        Serial.printf("wifi: esp_wifi_connect: %s\n", esp_err_to_name(e));
+        logPrintf("wifi: esp_wifi_connect: %s\n", esp_err_to_name(e));
         Lock lock;
         s_link.disconnected(0, millis());
     }
@@ -488,7 +488,7 @@ void wifiDisconnect()
         s_link.stop(millis());
     }
     esp_wifi_disconnect();
-    Serial.println("wifi: disconnected from the menu");
+    logPrintln("wifi: disconnected from the menu");
 }
 
 void wifiForgetDriver()
@@ -504,6 +504,6 @@ void wifiForgetDriver()
     // The driver's copy of the old SSID and password goes too (storage RAM: no flash).
     wifi_config_t wc = {};
     const esp_err_t e = esp_wifi_set_config(WIFI_IF_STA, &wc);
-    if (e != ESP_OK) Serial.printf("wifi: esp_wifi_set_config (forget): %s\n", esp_err_to_name(e));
-    Serial.println("wifi: network forgotten, disconnected");
+    if (e != ESP_OK) logPrintf("wifi: esp_wifi_set_config (forget): %s\n", esp_err_to_name(e));
+    logPrintln("wifi: network forgotten, disconnected");
 }

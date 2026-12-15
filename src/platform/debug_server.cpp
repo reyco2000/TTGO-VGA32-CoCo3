@@ -47,7 +47,7 @@ constexpr uint16_t kMaxSockets = 1;
 // Clients that wait to be accepted while the one socket is busy (or its LRU purge is under
 // way): a bigger listen queue costs no RAM until it is used (Task 45 final review, M1).
 constexpr int kBacklog = 3;
-// 45b's 12 routes, 45d's screenshot, key, disk and bus (6), 45e's becker and 56a's video, with room.
+// 45b's 12 routes, 45d's screenshot, key, disk and bus (6), 45e's becker, 56a's video and 70's log, with room.
 constexpr uint16_t kMaxUriHandlers = 24;
 constexpr uint32_t kCore1TimeoutMs = 1000;      // then 504, as TTGO's
 // A reset's reply waits for it to be done, a hard reset's paced RAM clear included (2 MB,
@@ -313,8 +313,28 @@ esp_err_t hStatus(httpd_req_t* req)
     j.key("joy").open('{').key("axis").open('[');
     for (int i = 0; i < 4; i++) j.u(g_machine.joy.axis[i]);
     j.close(']').key("buttons").u(g_machine.joy.buttons).close('}');
+    // The bitbanger port (Task 70): the settings, and the counters core 1 and the pump keep
+    // (emu/bitbanger.h; each read once, a moment stale at worst).
+    const SerialCfg sc = serialConfig();
+    const Bitbanger& sb = g_machine.serial;
+    j.key("serial").open('{').key("port").s(sc.console ? "console" : "off");
+    j.key("mode").s(sc.terminal ? "terminal" : "printer").key("baud").u(sc.baud);
+    j.key("tx").u(sb.txBytes()).key("rx").u(serialRxBytes()).key("ferr").u(sb.framingErrors());
+    j.key("tx_drops").u(sb.txDropped()).key("rx_drops").u(sb.rxDropped()).close('}');
     j.close('}');
     return sendOut(req, j);
+}
+
+// GET /api/log (Task 70): the last log lines (log.h's ring, 4 KB), plain text, oldest first.
+// With serial.cfg port=console they no longer reach the console, so this is where they are.
+esp_err_t hLog(httpd_req_t* req)
+{
+    static_assert(kOutMax >= kLogRingSize, "the whole ring fits the reply buffer");
+    const size_t n = logRingRead(s_work->out, kOutMax);
+    NOTE_STATUS(HTTPD_200);
+    httpd_resp_set_status(req, HTTPD_200);
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    return httpd_resp_send(req, s_work->out, ssize_t(n));
 }
 
 esp_err_t hPause(httpd_req_t* req)
@@ -756,7 +776,7 @@ esp_err_t hScreenshot(httpd_req_t* req)
 #ifdef VGA_STATS
     if (!logged) {
         logged = true;
-        Serial.printf("debug: screenshot %s, %u bytes%s: int8 free before %u, during %u (lowest), after %u, low-water %u\n",
+        logPrintf("debug: screenshot %s, %u bytes%s: int8 free before %u, during %u (lowest), after %u, low-water %u\n",
                       sent ? "sent" : "cut short", unsigned(size), frame ? "" : " (row by row)", unsigned(before),
                       unsigned(sink.int8Low), unsigned(heap_caps_get_free_size(k8)),
                       unsigned(heap_caps_get_minimum_free_size(k8)));
@@ -1078,8 +1098,8 @@ esp_err_t hPostBus(httpd_req_t* req)
     vTaskDelay(pdMS_TO_TICKS(200));
     diskFlushAll();
     dwShutdown(1000);
-    Serial.println("debug: DriveWire settings saved, restarting");
-    Serial.flush();
+    logPrintln("debug: DriveWire settings saved, restarting");
+    logFlush();
     esp_restart();
 }
 
@@ -1139,7 +1159,7 @@ esp_err_t hPostVideo(httpd_req_t* req)
     if (r == DbgArg::Absent) return sendErr(req, HTTPD_400, "missing exp (0-3)");
     if (r == DbgArg::Bad || exp > 3) return sendErr(req, HTTPD_400, "bad exp (0-3)");
     if (!vgaSetExperiment(exp)) return sendErr(req, HTTPD_500, "no internal RAM for exp=1");
-    Serial.printf("debug: VGA experiment %u\n", unsigned(exp));
+    logPrintf("debug: VGA experiment %u\n", unsigned(exp));
     char b[32];
     DbgJson j(b, sizeof b);
     j.open('{').key("exp").u(vgaExperiment()).close('}');
@@ -1152,7 +1172,7 @@ esp_err_t hNotFound(httpd_req_t* req, httpd_err_code_t)
 {
     sendErr(req, HTTPD_404, "not found");
 #ifdef VGA_STATS
-    Serial.printf("debug: %s %.96s 404\n", req->method == HTTP_POST ? "POST" : "GET", req->uri);
+    logPrintf("debug: %s %.96s 404\n", req->method == HTTP_POST ? "POST" : "GET", req->uri);
 #endif
     return ESP_OK;
 }
@@ -1175,7 +1195,7 @@ esp_err_t hLogged(httpd_req_t* req)
     const uint32_t ms = millis() - t0;
     // Only the code ("200 OK" is "200"); a stream cut after its headers says so.
     const char* const st = s_reqStatus ? s_reqStatus : "---";
-    Serial.printf("debug: %s %.96s %.3s%s %u ms\n", r.method == HTTP_POST ? "POST" : "GET", req->uri, st,
+    logPrintf("debug: %s %.96s %.3s%s %u ms\n", r.method == HTTP_POST ? "POST" : "GET", req->uri, st,
                   e == ESP_OK ? "" : " (cut)", unsigned(ms));
     return e;
 }
@@ -1202,6 +1222,7 @@ const Route kRoutes[] = {
     {"/api/bus", HTTP_POST, hPostBus},
     {"/api/becker", HTTP_GET, hGetBecker},
     {"/api/video", HTTP_GET, hGetVideo},
+    {"/api/log", HTTP_GET, hLog},
 #ifdef VGA_STATS
     {"/api/video", HTTP_POST, hPostVideo},
 #endif
@@ -1218,14 +1239,14 @@ void logUrl()
     snprintf(url, sizeof url, "http://%s/", ip);
     if (strcmp(url, s_url) == 0) return;
     strcpy(s_url, url);
-    Serial.printf("debug: %s\n", s_url);
+    logPrintf("debug: %s\n", s_url);
 }
 
 bool start()
 {
     s_work = static_cast<Work*>(heap_caps_malloc(sizeof(Work), MALLOC_CAP_SPIRAM));
     if (!s_work) {
-        Serial.printf("debug: no memory for the server (%u bytes PSRAM): not started\n", unsigned(sizeof(Work)));
+        logPrintf("debug: no memory for the server (%u bytes PSRAM): not started\n", unsigned(sizeof(Work)));
         return false;
     }
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
@@ -1243,7 +1264,7 @@ bool start()
         s_server = nullptr;
         heap_caps_free(s_work);
         s_work = nullptr;
-        Serial.printf("debug: server start failed: %s\n", esp_err_to_name(e));
+        logPrintf("debug: server start failed: %s\n", esp_err_to_name(e));
         return false;
     }
     for (const Route& r : kRoutes) {
@@ -1257,14 +1278,14 @@ bool start()
         u.handler = r.fn;
 #endif
         const esp_err_t er = httpd_register_uri_handler(s_server, &u);
-        if (er != ESP_OK) Serial.printf("debug: route %s not registered: %s\n", r.uri, esp_err_to_name(er));
+        if (er != ESP_OK) logPrintf("debug: route %s not registered: %s\n", r.uri, esp_err_to_name(er));
     }
     httpd_register_err_handler(s_server, HTTPD_404_NOT_FOUND, hNotFound);
     httpd_register_err_handler(s_server, HTTPD_405_METHOD_NOT_ALLOWED, hNotFound);
     s_url[0] = 0;
     logUrl();
     // The Becker trace (/api/becker) lives as long as the server, with the port on.
-    if (dwEnabled() && !dwTraceEnable(true)) Serial.println("debug: Becker trace off (no memory)");
+    if (dwEnabled() && !dwTraceEnable(true)) logPrintln("debug: Becker trace off (no memory)");
     return true;
 }
 
@@ -1283,7 +1304,7 @@ void stop(const char* why)
     // No client is left to resume it.
     const bool held = pauseHeld(PauseOwner::Api);
     if (held) apiResume();
-    Serial.printf("debug: stopped (%s)%s\n", why, held ? ", API pause dropped" : "");
+    logPrintf("debug: stopped (%s)%s\n", why, held ? ", API pause dropped" : "");
 }
 
 // Brings the server to what the setting and WiFi say.
@@ -1307,7 +1328,7 @@ void debugBegin(bool network, bool savedOn)
     s_lock = xSemaphoreCreateMutex();
     s_network = network;
     s_enabled.store(savedOn, std::memory_order_relaxed);
-    if (savedOn && !network) Serial.println("debug: on in network.cfg, but network off: not started");
+    if (savedOn && !network) logPrintln("debug: on in network.cfg, but network off: not started");
 }
 
 void debugTick()

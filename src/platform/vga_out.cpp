@@ -633,30 +633,30 @@ void vgaPrintStats()
     n.seq = (seq + 2) / 2;
     s_snapSeq.store(seq + 2, std::memory_order_release);
 
-    Serial.printf("vga core=%d calls=%u avgCycles=%u maxCallback=%u late=%u overrun=%u cacheOff=%u core0Pct=%u\n", core,
+    logPrintf("vga core=%d calls=%u avgCycles=%u maxCallback=%u late=%u overrun=%u cacheOff=%u core0Pct=%u\n", core,
                   unsigned(calls), unsigned(avg), unsigned(max), unsigned(late), unsigned(overrun), unsigned(cacheOff),
                   unsigned(core0Pct));
     const uint32_t* const done = n.done;
-    Serial.printf("vga lines firstDone=%u@%d secondDone=%u@%d", unsigned(worst[0]), at[0], unsigned(worst[1]), at[1]);
+    logPrintf("vga lines firstDone=%u@%d secondDone=%u@%d", unsigned(worst[0]), at[0], unsigned(worst[1]), at[1]);
     // Lines that cost well over the average, cycles of their own.
     for (int i = 0; i < kVisibleLines; i++) {
         const uint32_t own = (i & 1) ? done[i] - done[i - 1] : done[i];
-        if (calls && done[i] && own < 1000000 && own > avg * 3 / 2) Serial.printf(" %d:%u", i, unsigned(own));
+        if (calls && done[i] && own < 1000000 && own > avg * 3 / 2) logPrintf(" %d:%u", i, unsigned(own));
     }
-    Serial.println();
-    Serial.print("vga entryDescs");
+    logPrintln();
+    logPrint("vga entryDescs");
     for (int i = 0; i < kEntryBins; i++)
-        if (n.entryHist[i]) Serial.printf(" %d:%u", i, unsigned(n.entryHist[i]));
-    Serial.println();
-    if (late) Serial.printf("vga late line=%d entryDescs=%u descs=%u cycles=%u\n", int(n.lateLine),
+        if (n.entryHist[i]) logPrintf(" %d:%u", i, unsigned(n.entryHist[i]));
+    logPrintln();
+    if (late) logPrintf("vga late line=%d entryDescs=%u descs=%u cycles=%u\n", int(n.lateLine),
                             unsigned(n.lateEntryDescs), unsigned(n.lateDescs), unsigned(n.lateCycles));
     // Task 56c: the switch, core 1's busy share, the interrupts, the 3 worst lines' fetch/pixel.
-    Serial.printf("vga exp=%u core1Busy=%u%% ints en=%08X aboveL1=%08X entryOr=%08X exitOr=%08X new=%u cost",
+    logPrintf("vga exp=%u core1Busy=%u%% ints en=%08X aboveL1=%08X entryOr=%08X exitOr=%08X new=%u cost",
                   unsigned(n.exp), unsigned(n.busyPct), unsigned(intEnable), unsigned(n.intAboveL1),
                   unsigned(entryOr), unsigned(exitOr), unsigned(newPending));
     for (int r = 0; r < n.costLines && r < 3; r++)
-        Serial.printf(" %d:%u/%u", int(n.costLine[r]), unsigned(n.costFetch[r]), unsigned(n.costPixel[r]));
-    Serial.println();
+        logPrintf(" %d:%u/%u", int(n.costLine[r]), unsigned(n.costFetch[r]), unsigned(n.costPixel[r]));
+    logPrintln();
 }
 
 // The HTTP task. A reader preempted by the writer, or reading while it writes, tries again.

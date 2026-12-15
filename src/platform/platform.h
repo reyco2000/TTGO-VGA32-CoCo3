@@ -19,8 +19,10 @@
 #include "platform/dw_logic.h"
 #include "platform/halt_logic.h"
 #include "platform/input_logic.h"
+#include "platform/log.h"
 #include "platform/menu_logic.h"
 #include "platform/net_config.h"
+#include "platform/serial_logic.h"
 #include "platform/wifi_logic.h"
 
 extern emu::Coco3 g_machine;
@@ -222,6 +224,29 @@ bool allocateCocoRam(emu::Coco3&, bool network, int* failedBlock = nullptr);
 // any failure. A failed rename keeps the .tmp, which the next read takes.
 int sdConfigRead(const char* name, char* buf, size_t max, bool* fromTmp);
 bool sdConfigWrite(const char* name, const char* text);
+
+// --- serial_port.cpp (Task 70) ----------------------------------------------
+// The CoCo's bitbanger port on the console (UART0), docs/serial.md. Load: once, from sysTask,
+// after network.cfg (the card mounted) and before emuTask starts: reads serial.cfg (missing or
+// bad: Off, Printer, 600), sets the machine directly, and with port=console mutes the log
+// lines (log.h) after one line saying so.
+void serialConfigLoad();
+// The settings now (the boot's, then each serialConfigApply's): a copy, any task.
+SerialCfg serialConfig();
+// From the menu (inputTask): core 1 takes the settings through the debug slot
+// (debugRunOnCore1, so it runs with the machine paused too) and drops the rx bytes still
+// waiting; the console's input so far is dropped too; then the log is muted or not. False:
+// core 1 did not take them in time, and nothing changed. Not saved: serialConfigSave writes
+// the settings now to serial.cfg, blocking the task on the card (the menu calls it once the
+// value has settled, not at each key).
+bool serialConfigApply(const SerialCfg& cfg);
+bool serialConfigSave();
+// The bytes the CoCo was sent since boot: Bitbanger's rxBytes less those a change dropped.
+uint32_t serialRxBytes();
+// sysTask, every few ms: with port=console, the CoCo's bytes to UART0 (no more than it takes
+// without waiting), and in Terminal mode the console's bytes into the CoCo (no more than the
+// rx ring takes). Port off: what core 1 decoded before the change is thrown away.
+void serialPump();
 
 // --- net_config.cpp ---------------------------------------------------------
 // /sdcard/coco/network.cfg, the Network setting (net_config.h). Load from sysTask at boot,

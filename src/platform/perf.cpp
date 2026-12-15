@@ -109,7 +109,7 @@ PerfStats perfSnapshot()
 void perfPrint()
 {
     const PerfStats p = perfSnapshot();
-    Serial.printf("perf frames=%u frameUs=%u emuUsPerFrame=%u idlePct=%u emuMhz=%.3f\n",
+    logPrintf("perf frames=%u frameUs=%u emuUsPerFrame=%u idlePct=%u emuMhz=%.3f\n",
                   unsigned(p.frames), unsigned(p.frameUs), unsigned(p.emuUsPerFrame),
                   unsigned(p.idlePct), p.emuMhz);
 }
@@ -139,7 +139,7 @@ void perfPrintStats()
     const uint32_t fillMin = s_fillMin.exchange(UINT32_MAX, std::memory_order_relaxed);
     const uint32_t fillMax = s_fillMax.exchange(0, std::memory_order_relaxed);
     const uint32_t loadTenths = total && idle < total ? uint32_t(uint64_t(total - idle) * 1000 / total) : 0;
-    Serial.printf("stats core0Load=%u.%u%% worstEmuUs=%u backlogCaps=%u\n", unsigned(loadTenths / 10),
+    logPrintf("stats core0Load=%u.%u%% worstEmuUs=%u backlogCaps=%u\n", unsigned(loadTenths / 10),
                   unsigned(loadTenths % 10), unsigned(s_worstEmuUs.exchange(0, std::memory_order_relaxed)),
                   unsigned(s_backlogCaps.load(std::memory_order_relaxed)));
     audioPrintStats(g_machine.audio, fillMin, fillMax);

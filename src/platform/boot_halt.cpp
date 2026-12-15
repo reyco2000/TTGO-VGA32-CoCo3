@@ -35,8 +35,8 @@ constexpr size_t kNeedInternal = 48 * 1024, kNeedLargest = 17 * 1024;
 
 void echo(const halt::Screen& s)
 {
-    for (int i = 0; i < s.serialCount; i++) Serial.println(s.serial[i]);
-    for (int i = 0; i < s.lineCount; i++) Serial.println(s.lines[i].text);
+    for (int i = 0; i < s.serialCount; i++) logPrintln(s.serial[i]);
+    for (int i = 0; i < s.lineCount; i++) logPrintln(s.lines[i].text);
 }
 
 uint32_t cell(uint8_t ch, halt::Colour fg, halt::Colour bg)
@@ -71,6 +71,8 @@ void paintIcons(const halt::Screen& s, const uint8_t* font, uint8_t* glyphs, uin
 
 void bootHalt(const halt::Screen& s)
 {
+    // The machine never runs: the console is the log's again (serial.cfg port=console muted it).
+    logSetMuted(false);
     echo(s);
 
     // Built here and not before, as fatalHalt's: the working path must not hold I2S1.
@@ -85,7 +87,7 @@ void bootHalt(const halt::Screen& s)
                       heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= kNeedInternal &&
                       heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) >= kNeedLargest;
     if (!fits) {
-        Serial.printf("halt: no room for the halt screen (internal free=%u largest=%u), plain text\n",
+        logPrintf("halt: no room for the halt screen (internal free=%u largest=%u), plain text\n",
                       unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
                       unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
         heap_caps_free(map);

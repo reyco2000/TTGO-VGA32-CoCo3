@@ -236,7 +236,7 @@ void flushOne(SdDiskBackend& b, uint8_t cacheDrive, const char* what, int n)
 #endif
     if (b.flushFailed()) {
         s_cache.invalidateDrive(cacheDrive);
-        Serial.printf("disk: flush failed on %s %d, recent writes may be lost\n", what, n);
+        logPrintf("disk: flush failed on %s %d, recent writes may be lost\n", what, n);
     }
 }
 
@@ -251,7 +251,7 @@ void closeDrive(int d)
 {
     s_images[d].unmount();      // before the backend goes
     s_backends[d].flush();
-    if (s_backends[d].flushFailed()) Serial.printf("disk: flush failed on drive %d, recent writes may be lost\n", d);
+    if (s_backends[d].flushFailed()) logPrintf("disk: flush failed on drive %d, recent writes may be lost\n", d);
     s_backends[d].close();
     s_cache.invalidateDrive(uint8_t(d));
     s_paths[d][0] = 0;
@@ -261,7 +261,7 @@ void closeVhd(int u)
 {
     SdDiskBackend& b = s_vhdBackends[u];
     b.flush();
-    if (b.flushFailed()) Serial.printf("disk: flush failed on hard disk %d, recent writes may be lost\n", u);
+    if (b.flushFailed()) logPrintf("disk: flush failed on hard disk %d, recent writes may be lost\n", u);
     b.close();
     s_cache.invalidateDrive(uint8_t(kVhdCacheDrive + u));
     s_vhdPaths[u][0] = 0;
@@ -460,7 +460,7 @@ void diskBegin(Coco3& machine)
     if (!s_callers || !s_ctlDone ||
         xTaskCreatePinnedToCore(diskTask, "disk", kDiskStack, nullptr, kDiskPriority, handle, kDiskCore) != pdPASS)
         fatalHalt("Cannot start disk task");
-    Serial.printf("disk: FATFS buffers %u bytes internal, %u PSRAM\n",
+    logPrintf("disk: FATFS buffers %u bytes internal, %u PSRAM\n",
                   unsigned(s_ffInternal.load(std::memory_order_relaxed)),
                   unsigned(s_ffFallback.load(std::memory_order_relaxed)));
     machine.fdc = &s_fdc;
@@ -582,20 +582,20 @@ static void printRange(const char* name, Range& r)
 {
     const uint32_t n = r.n.exchange(0, std::memory_order_relaxed), sum = r.sum.exchange(0, std::memory_order_relaxed);
     const uint32_t max = r.max.exchange(0, std::memory_order_relaxed), min = r.min.exchange(UINT32_MAX, std::memory_order_relaxed);
-    if (n) Serial.printf(" %s=%u:%u/%u/%u", name, unsigned(n), unsigned(min), unsigned(sum / n), unsigned(max));
-    else Serial.printf(" %s=0", name);
+    if (n) logPrintf(" %s=%u:%u/%u/%u", name, unsigned(n), unsigned(min), unsigned(sum / n), unsigned(max));
+    else logPrintf(" %s=0", name);
 }
 
 void diskPrintStats()
 {
-    Serial.print("disk");
+    logPrint("disk");
     printRange("hit", s_latHit);
     printRange("read", s_latRead);
     printRange("write", s_latWrite);
     printRange("seen", s_latSeen);
     printRange("flush", s_flushUs);
     // t: the printing task's windows stretch under load, so calls per window aren't a rate.
-    Serial.printf(" failed=%u refused=%u stackFree=%u t=%lld\n", unsigned(s_failed.load(std::memory_order_relaxed)),
+    logPrintf(" failed=%u refused=%u stackFree=%u t=%lld\n", unsigned(s_failed.load(std::memory_order_relaxed)),
                   unsigned(s_refused.load(std::memory_order_relaxed)),
                   s_diskHandle ? unsigned(uxTaskGetStackHighWaterMark(s_diskHandle)) : 0u, esp_timer_get_time());
 }

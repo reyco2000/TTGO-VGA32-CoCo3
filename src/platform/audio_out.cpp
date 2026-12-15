@@ -140,16 +140,16 @@ void audioBegin(AudioRing<kAudioRingSize>& ring)
     // By now VGA is running, so this is the proof: I2S1 is up and I2S0 is not.
     const uint32_t clocks = DPORT_REG_READ(DPORT_PERIP_CLK_EN_REG);
     const bool i2s0 = clocks & DPORT_I2S0_CLK_EN, i2s1 = clocks & DPORT_I2S1_CLK_EN;
-    Serial.printf("audio: before init I2S0 %s, I2S1 %s\n", i2s0 ? "on" : "off", i2s1 ? "on" : "off");
+    logPrintf("audio: before init I2S0 %s, I2S1 %s\n", i2s0 ? "on" : "off", i2s1 ? "on" : "off");
     if (i2s0) {
-        Serial.println("audio: I2S0 already in use, no sound");     // past fatalHalt: emulation goes on
+        logPrintln("audio: I2S0 already in use, no sound");     // past fatalHalt: emulation goes on
         return;
     }
 
     static AudioFeed<kAudioRingSize> feed(ring, kStartFill, kHighFill);
     s_feed = &feed;
     startDma();
-    Serial.printf("audio: GPIO25, %.1f Hz\n", 80e6 / kCyclesPerSample);
+    logPrintf("audio: GPIO25, %.1f Hz\n", 80e6 / kCyclesPerSample);
 
 #ifdef VGA_STATS
     TaskHandle_t* const handle = &s_audioHandle;
@@ -157,7 +157,7 @@ void audioBegin(AudioRing<kAudioRingSize>& ring)
     TaskHandle_t* const handle = nullptr;
 #endif
     if (xTaskCreatePinnedToCore(audioTask, "audio", kAudioStack, nullptr, kAudioPriority, handle, kAudioCore) != pdPASS)
-        Serial.println("audio: cannot start task");
+        logPrintln("audio: cannot start task");
 }
 
 void audioTask(void*)
@@ -200,7 +200,7 @@ void audioMute(bool on)
 #ifdef VGA_STATS
 void audioPrintStats(AudioRing<kAudioRingSize>& ring, uint32_t fillMin, uint32_t fillMax)
 {
-    Serial.printf("audio fill=%u..%u underruns=%u held=%u dropped=%u overflows=%u lateRefills=%u wraps=%u stackFree=%u\n",
+    logPrintf("audio fill=%u..%u underruns=%u held=%u dropped=%u overflows=%u lateRefills=%u wraps=%u stackFree=%u\n",
                   unsigned(fillMin), unsigned(fillMax), unsigned(s_feed ? s_feed->underruns() : 0),
                   unsigned(s_feed ? s_feed->heldSamples() : 0), unsigned(s_feed ? s_feed->dropped() : 0),
                   unsigned(ring.overflows()), unsigned(s_lateRefills.load(std::memory_order_relaxed)),

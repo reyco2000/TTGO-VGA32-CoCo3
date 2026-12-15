@@ -25,6 +25,7 @@
 #include "platform/menu_debug.h"
 #include "platform/menu_draw.h"
 #include "platform/menu_keys.h"
+#include "platform/serial_logic.h"
 #include "platform/build_target.h"
 #include "platform/version.h"
 #include "platform/wifi_logic.h"
@@ -250,7 +251,7 @@ enum class MenuAct : uint8_t { None, Close, ListDisks, ReadFolder, CloseList, Mo
                                WifiDisconnect, WifiForget, DebugToggle,
                                DwToggle, DwSave, DwRestart,
                                DebugRead, DebugPrint, DumpStart, DumpCancel,
-                               ListCarts, CartPick, CartSave, CartRestart, KeyJoystick };
+                               ListCarts, CartPick, CartSave, CartRestart, KeyJoystick, Serial };
 
 struct MenuSettings {
     bool joyLeft = false, positional = false, composite = false, perfOn = false;
@@ -260,6 +261,10 @@ struct MenuSettings {
     uint8_t lang = 0;           // a KbdLang
     uint8_t keyJoy = 0;         // the keyboard stick: kKeyJoyOff, kKeyJoyRight, kKeyJoyLeft
     bool network = false;       // the Network setting saved for the next boot
+    // The bitbanger port (Task 70, serial.cfg): port Console (else Off), mode Terminal (else
+    // Printer), the baud as an index into kSerialBauds.
+    bool serialConsole = false, serialTerminal = false;
+    uint8_t serialBaud = kSerialBaudDefault;
 };
 
 // The screens, as the supervisor of TTGO-VGA32-COCO has them: a grid of tiles, icon
@@ -269,7 +274,7 @@ struct MenuSettings {
 // Debug (Task 54) is menu_debug.h's. Cartridge (Task 55) is a list screen, its browser the
 // Disks one (Browser, with actDrive() kMenuCartSlot).
 enum class MenuScreen : uint8_t { Main, Disks, Browser, Machine, Setup, About, KeyMapper, Wifi, DriveWire, Keyboard, Network,
-                                  Debug, Cartridge };
+                                  Debug, Cartridge, Serial };
 // The WiFi screen (sv_wifi.cpp): the actions under the status panel, the scan, the network
 // list, and the name and password entry over that list.
 enum class WifiView : uint8_t { Main, Scanning, Nets, Ssid, Password };
@@ -297,7 +302,9 @@ enum class MachineRow : uint8_t { Memory, Cpu, Monitor, Artifact, Count };
 enum class CartRow : uint8_t { Name, Load, Unload, Count };
 // Setup's Keyboard and Machine rows open those screens, and show a summary of them.
 // Joystick is the mouse's stick ("Mouse stick"), KeyJoystick the keyboard's ("Key stick").
-enum class SetupRow : uint8_t { Joystick, KeyJoystick, Keyboard, Perf, Machine, Count };
+// Serial (Task 70) opens the Serial screen: the bitbanger port's Port, Mode and Baud.
+enum class SetupRow : uint8_t { Joystick, KeyJoystick, Keyboard, Perf, Machine, Serial, Count };
+enum class SerialRow : uint8_t { Port, Mode, Baud, Count };
 enum class KeyboardRow : uint8_t { Mode, Language, KeyMapper, Count };
 // Network is the setting saved for the next boot. Wifi shows the station's state
 // (wifi_logic.h); Enter opens the WiFi screen. DriveWire shows network.cfg's drivewire= (On,
@@ -306,11 +313,13 @@ enum class KeyboardRow : uint8_t { Mode, Language, KeyMapper, Count };
 enum class NetworkRow : uint8_t { Network, Wifi, DriveWire, Debug, Count };
 // Every list fits its window: none scrolls (the Setup scroll of Task 45c went with Task 47).
 static_assert(int(SetupRow::Count) <= 16 && int(KeyboardRow::Count) <= 16 && int(NetworkRow::Count) <= 16 &&
-              int(DisksRow::Count) <= 16 && int(MachineRow::Count) <= 16 && int(CartRow::Count) <= 16,
+              int(DisksRow::Count) <= 16 && int(MachineRow::Count) <= 16 && int(CartRow::Count) <= 16 &&
+                  int(SerialRow::Count) <= 16,
               "dirtyRows_ is 16 bits");
 static_assert(int(SetupRow::Count) <= menudraw::UI_LIST_ROWS_MAX && int(KeyboardRow::Count) <= menudraw::UI_LIST_ROWS_MAX &&
               int(NetworkRow::Count) <= menudraw::UI_LIST_ROWS_MAX && int(DisksRow::Count) <= menudraw::UI_LIST_ROWS_MAX &&
-              int(MachineRow::Count) <= menudraw::UI_LIST_ROWS_MAX && int(CartRow::Count) <= menudraw::UI_LIST_ROWS_MAX,
+              int(MachineRow::Count) <= menudraw::UI_LIST_ROWS_MAX && int(CartRow::Count) <= menudraw::UI_LIST_ROWS_MAX &&
+                  int(SerialRow::Count) <= menudraw::UI_LIST_ROWS_MAX,
               "every list and its help panel must fit the window");
 
 class MenuModel {
@@ -799,6 +808,26 @@ public:
         markMain(kMainHeader);
         markMachineRows();
     }
+    // The bitbanger port's settings now (serial.cfg's, then the last change's): a baud not in
+    // kSerialBauds shows as the default.
+    void setSerial(bool console, bool terminal, uint32_t baud)
+    {
+        const int b = serialBaudIndex(baud);
+        settings_.serialConsole = console;
+        settings_.serialTerminal = terminal;
+        settings_.serialBaud = uint8_t(b >= 0 ? b : kSerialBaudDefault);
+        markRow(MenuScreen::Setup, int(SetupRow::Serial));
+        for (int r = 0; r < int(SerialRow::Count); r++) markRow(MenuScreen::Serial, r);
+    }
+    // The settings as serial.cfg has them (dest stays the caller's).
+    SerialCfg serialCfg() const
+    {
+        SerialCfg c;
+        c.console = settings_.serialConsole;
+        c.terminal = settings_.serialTerminal;
+        c.baud = kSerialBauds[settings_.serialBaud % kSerialBaudCount];
+        return c;
+    }
     // The SD card is mounted: the main menu's header shows its glyph.
     void setSd(bool mounted)
     {
@@ -1002,6 +1031,7 @@ private:
         case MenuScreen::Cartridge: return int(CartRow::Count);
         case MenuScreen::Setup:   return int(SetupRow::Count);
         case MenuScreen::Keyboard: return int(KeyboardRow::Count);
+        case MenuScreen::Serial:  return int(SerialRow::Count);
         case MenuScreen::Network: return int(NetworkRow::Count);
         default:                  return 0;
         }
@@ -1021,6 +1051,7 @@ private:
         case MenuKey::Esc:
             if (screen_ == MenuScreen::Keyboard) backTo(MenuScreen::Setup, int(SetupRow::Keyboard));
             else if (screen_ == MenuScreen::Machine) backTo(MenuScreen::Setup, int(SetupRow::Machine));
+            else if (screen_ == MenuScreen::Serial) backTo(MenuScreen::Setup, int(SetupRow::Serial));
             else goScreen(MenuScreen::Main);
             return MenuAct::None;
         case MenuKey::Enter:
@@ -1036,6 +1067,7 @@ private:
         if (screen_ == MenuScreen::Cartridge) return cartRow(CartRow(row_), enter);
         if (screen_ == MenuScreen::Keyboard) return keyboardRow(KeyboardRow(row_), enter, forward);
         if (screen_ == MenuScreen::Network) return networkRow(NetworkRow(row_), enter);
+        if (screen_ == MenuScreen::Serial) return serialRow(SerialRow(row_), forward);
         return setupRow(SetupRow(row_), enter, forward);
     }
 
@@ -1163,10 +1195,36 @@ private:
         case SetupRow::Machine:
             if (enter) goScreen(MenuScreen::Machine);
             return MenuAct::None;
+        case SetupRow::Serial:
+            if (enter) goScreen(MenuScreen::Serial);
+            return MenuAct::None;
         default:
             settings_.perfOn = !settings_.perfOn;
             return MenuAct::Perf;
         }
+    }
+
+    // The Serial screen: Enter, Left or Right change the row's value; Port and Mode switch,
+    // Baud steps through kSerialBauds both ways and wraps. Each change applies at once and is
+    // saved (MenuAct::Serial; the platform calls setSerial back with what took).
+    MenuAct serialRow(SerialRow r, bool forward)
+    {
+        markRow(MenuScreen::Serial, int(r));
+        markRow(MenuScreen::Setup, int(SetupRow::Serial));
+        switch (r) {
+        case SerialRow::Port:
+            settings_.serialConsole = !settings_.serialConsole;
+            break;
+        case SerialRow::Mode:
+            settings_.serialTerminal = !settings_.serialTerminal;
+            break;
+        default: {
+            const unsigned n = kSerialBaudCount;
+            settings_.serialBaud = uint8_t((settings_.serialBaud % n + (forward ? 1 : n - 1)) % n);
+            break;
+        }
+        }
+        return MenuAct::Serial;
     }
 
     MenuAct keyboardRow(KeyboardRow r, bool enter, bool forward)
@@ -2664,6 +2722,7 @@ private:
         case MenuScreen::Machine:   return "Machine";
         case MenuScreen::Cartridge: return "Cartridge";
         case MenuScreen::Keyboard:  return "Keyboard";
+        case MenuScreen::Serial:    return "Serial port";
         case MenuScreen::Network:   return "Network";
         case MenuScreen::Wifi:      return !netRunning_ || wfView_ == WifiView::Main ? "WiFi" : "Config WiFi";
         case MenuScreen::DriveWire: return "DriveWire setup";
@@ -2908,6 +2967,32 @@ private:
                 v.value = buf;
                 break;
             }
+        } else if (screen_ == MenuScreen::Serial) {
+            static const char* const kLabel[] = {"Port", "Mode", "Baud"};
+            static const uint8_t kIcon[] = {ROW_ICON_CHIP, ROW_ICON_PAGE, ROW_ICON_SPEEDO};
+            static const char* const kHelp[][2] = {
+                {"The CoCo's serial port: Off, or on the TTGO's USB console.", "ENTER, LEFT or RIGHT switch it. Console mutes the log."},
+                {"Printer: LLIST and PRINT#-2 out. Terminal: input as well.", "ENTER, LEFT or RIGHT switch it. Applies at once."},
+                {"The CoCo side's speed, 8N1. The console is 115200.", "LEFT and RIGHT step through them. Saved on the card."},
+            };
+            static const char* const kPort[2] = {"Off", "Console"};
+            static const char* const kMode[2] = {"Printer", "Terminal"};
+            static_assert(sizeof kLabel / sizeof kLabel[0] == size_t(SerialRow::Count), "a label a row");
+            static_assert(sizeof kIcon == size_t(SerialRow::Count), "an icon a row");
+            static_assert(sizeof kHelp / sizeof kHelp[0] == size_t(SerialRow::Count), "a help a row");
+            v.label = kLabel[i];
+            v.icon = kIcon[i];
+            v.help[0] = kHelp[i][0];
+            v.help[1] = kHelp[i][1];
+            switch (SerialRow(i)) {
+            case SerialRow::Port: v.ctl = Ctl::Seg, v.opts = kPort, v.nopts = 2, v.cur = settings_.serialConsole; break;
+            case SerialRow::Mode: v.ctl = Ctl::Seg, v.opts = kMode, v.nopts = 2, v.cur = settings_.serialTerminal; break;
+            default:
+                snprintf(buf, n, "%u", unsigned(kSerialBauds[settings_.serialBaud % kSerialBaudCount]));
+                v.ctl = Ctl::Pill;
+                v.value = buf;
+                break;
+            }
         } else if (screen_ == MenuScreen::Network) {
             static const char* const kLabel[] = {"Network", "WiFi", "DriveWire", "Debug Server"};
             static const uint8_t kIcon[] = {ROW_ICON_WIFI, ROW_ICON_WIFI, ROW_ICON_HARDDISK, ROW_ICON_CHECK};
@@ -2952,15 +3037,17 @@ private:
                 break;
             }
         } else {
-            static const char* const kLabel[] = {"Mouse stick", "Key stick", "Keyboard", "Perf overlay", "Machine"};
+            static const char* const kLabel[] = {"Mouse stick", "Key stick", "Keyboard", "Perf overlay", "Machine",
+                                                 "Serial port"};
             static const uint8_t kIcon[] = {ROW_ICON_JOYSTICK, ROW_ICON_JOYSTICK, ROW_ICON_KEYBOARD, ROW_ICON_SPEEDO,
-                                            ROW_ICON_MACHINE};
+                                            ROW_ICON_MACHINE, ROW_ICON_CHIP};
             static const char* const kHelp[][2] = {
                 {"The mouse moves the CoCo's right or left joystick.", "ENTER, LEFT or RIGHT switch the side."},
                 {"Arrows move a CoCo joystick; Right Ctrl and Right Alt fire.", "ENTER, LEFT or RIGHT: Off, Right or Left."},
                 {"Keyboard mode, keyboard language and the Key Mapper.", "ENTER opens the Keyboard screen."},
                 {"The performance overlay over the CoCo's picture, as F11.", "ENTER, LEFT or RIGHT turn it on or off."},
                 {"Memory, CPU, monitor and artifact colours.", "ENTER opens the Machine screen."},
+                {"The CoCo's serial port (bitbanger): LLIST, PRINT#-2, terminals.", "ENTER opens the Serial screen."},
             };
             static const char* const kSide[2] = {"Right", "Left"};
             static const char* const kKeySide[3] = {"Off", "Right", "Left"};
@@ -2995,6 +3082,12 @@ private:
                 // Composite", fits right of the label: test_keyboard_and_machine_rows_show_a_summary.
                 snprintf(buf, n, "%s %s %s", settings_.ram2M ? "2048K" : "512K", settings_.cpu6309 ? "6309" : "6809",
                          settings_.composite ? "Composite" : "RGB");
+                v.ctl = Ctl::Pill;
+                v.value = buf;
+                break;
+            case SetupRow::Serial:
+                // A summary of the Serial screen: "Off", "Console 600 Prn", "Console 9600 Term".
+                serialSummary(serialCfg(), buf, n);
                 v.ctl = Ctl::Pill;
                 v.value = buf;
                 break;

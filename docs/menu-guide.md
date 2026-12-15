@@ -32,15 +32,16 @@ file list, `.dsk` or `.vhd`, with PgUp/PgDn/Home/End), Eject and New blank disk.
 
 ## Setup
 
-Setup has five rows: Mouse stick, Key stick, Keyboard, Perf overlay and Machine. Mouse stick
+Setup has six rows: Mouse stick, Key stick, Keyboard, Perf overlay, Machine and Serial port. Mouse stick
 picks the joystick the mouse moves (Right or Left). Key stick turns the keyboard joystick Off or
 puts it on the Right or Left stick: the arrows move it (back to centre on release), Right Ctrl
 is fire 1 and Right Alt fire 2, and while it is on those keys reach only the stick, not the
 CoCo (Left Alt is still ALT). It is saved as `kjoy=` in `/coco/keyboard.cfg`. The two can share
 a stick: it follows whichever moved last, and both press its buttons. On a non-US layout Right
-Alt is AltGr, and holding it as fire 2 can change what other keys type. Keyboard and Machine open
-menus of their own with Enter (Esc comes back to their row); Setup's row shows a summary of each
-(`Symbol, English (US)`; `512K 6809 RGB`: the RAM, the CPU and the monitor).
+Alt is AltGr, and holding it as fire 2 can change what other keys type. Keyboard, Machine and
+Serial port open menus of their own with Enter (Esc comes back to their row); Setup's row shows a
+summary of each (`Symbol, English (US)`; `512K 6809 RGB`: the RAM, the CPU and the monitor;
+`Off`, `Console 600 Prn` or `Console 9600 Term`).
 
 - **Setup > Keyboard**: Keyboard Mode (Symbol or Positional), Keyboard Language and Key
   Mapper. Key Mapper shows the CoCo 3 keyboard: Enter on a key binds a PC key to it (Delete
@@ -51,6 +52,11 @@ menus of their own with Enter (Esc comes back to their row); Setup's row shows a
   and COMPOSITE-RGB Artifact. Memory and CPU open a picker with the current choice marked;
   picking the other asks No/Yes and on Yes hard-resets the CoCo with it. The Artifact row picks
   the artifact colours (Off, A, B); changing Monitor sets it to what that monitor shows.
+- **Setup > Serial port**: Port (Off or Console), Mode (Printer or Terminal) and Baud (300 to
+  9600; Left and Right step through them). Each change applies at once and is saved in
+  `/coco/serial.cfg`. With Port on Console the CoCo's serial port is the TTGO's USB console,
+  and the firmware's log lines stop there (read them at `/api/log`). See
+  [serial.md](serial.md).
 
 ## Network
 

@@ -46,8 +46,8 @@ extern "C" BaseType_t __wrap_xTaskCreatePinnedToCore(TaskFunction_t code, const 
 
 void taskPinReport()
 {
-    Serial.printf("tasks asked for no core: %d\n", s_forcedCount);
+    logPrintf("tasks asked for no core: %d\n", s_forcedCount);
     for (int i = 0; i < s_forcedCount && i < kMaxListed; i++)
-        Serial.printf("  task %p '%s' affinity core %d\n", s_forced[i], pcTaskGetTaskName(s_forced[i]),
+        logPrintf("  task %p '%s' affinity core %d\n", s_forced[i], pcTaskGetTaskName(s_forced[i]),
                       int(xTaskGetAffinity(s_forced[i])));
 }

@@ -66,7 +66,7 @@ void show() { s_model.render(s_canvas); }
 
 void logHeap(const char* what)
 {
-    Serial.printf("menu: %s, internal free=%u low-water=%u largest=%u\n", what,
+    logPrintf("menu: %s, internal free=%u low-water=%u largest=%u\n", what,
                   unsigned(heap_caps_get_free_size(kIntCaps)),
                   unsigned(heap_caps_get_minimum_free_size(kIntCaps)),
                   unsigned(heap_caps_get_largest_free_block(kIntCaps)));
@@ -86,8 +86,24 @@ void freeNets() { heap_caps_free(s_model.takeNets()); }
 
 void dumpCancel(const char* why);
 
+// The Serial screen's changes apply at each key but are saved once: kSerialSaveMs after the
+// last, on leaving the screen, or as the menu closes (now). Stepping through the bauds is then
+// one card write, not one a step.
+constexpr uint32_t kSerialSaveMs = 1000;
+bool s_serialDirty;
+uint32_t s_serialChangedAt;
+
+void serialSaveIfSettled(bool now)
+{
+    if (!s_serialDirty) return;
+    if (!now && s_model.screen() == MenuScreen::Serial && millis() - s_serialChangedAt < kSerialSaveMs) return;
+    s_serialDirty = false;
+    if (!serialConfigSave()) s_model.setStatus("Cannot save serial.cfg");
+}
+
 void close()
 {
+    serialSaveIfSettled(true);
     dumpCancel(nullptr);    // F3 mid-dump: the files of the dump go
     freeList();
     if (s_model.wifiScanning()) wifiScanCancel();
@@ -101,7 +117,7 @@ void close()
     while (!g_pauseRequest.load(std::memory_order_acquire) && g_paused.load(std::memory_order_acquire))
         vTaskDelay(1);
     if (!pauseHeld(PauseOwner::Api)) audioMute(false);
-    Serial.printf("menu: closed after %u ms\n", unsigned(millis() - s_openedAt));
+    logPrintf("menu: closed after %u ms\n", unsigned(millis() - s_openedAt));
 }
 
 void reset(int kind)
@@ -153,7 +169,7 @@ void mountPath(int drive, const char* path, const char* name)
     } else {
         s_model.setDrive(drive, nullptr);
         s_model.setStatus(err);
-        Serial.printf("menu: %s: %s\n", path, err);
+        logPrintf("menu: %s: %s\n", path, err);
     }
 }
 
@@ -259,10 +275,10 @@ void newBlank(int drive)
     const uint32_t t0 = millis();
     if (!createBlank(full, err, sizeof err)) {
         s_model.setStatus(err);
-        Serial.printf("menu: %s: %s\n", path, err);
+        logPrintf("menu: %s: %s\n", path, err);
         return;
     }
-    Serial.printf("menu: made %s in %u ms\n", path, unsigned(millis() - t0));
+    logPrintf("menu: made %s in %u ms\n", path, unsigned(millis() - t0));
     mountPath(drive, path, name);
     if (!s_model.driveEmpty(drive)) {
         char msg[kMenuCols + 1];
@@ -331,8 +347,8 @@ void dwRestart()
     show();
     diskFlushAll();
     dwShutdown(1000);
-    Serial.println("menu: DriveWire screen, restarting");
-    Serial.flush();
+    logPrintln("menu: DriveWire screen, restarting");
+    logFlush();
     esp_restart();
 }
 
@@ -372,8 +388,8 @@ void cartRestart()
     show();
     diskFlushAll();
     dwShutdown(1000);
-    Serial.println("menu: Cartridge screen, restarting");
-    Serial.flush();
+    logPrintln("menu: Cartridge screen, restarting");
+    logFlush();
     esp_restart();
 }
 
@@ -581,35 +597,43 @@ void pollDebug()
 }
 
 // DebugPrint: the page, read again, to Serial (sv_debug.cpp's status_dump_to_serial and
-// dump_to_serial, in the same lines as the screen and the dump files).
+// dump_to_serial, in the same lines as the screen and the dump files). To the console only
+// (logConsolePrintf): a page is up to 1.2 KB, and in the log ring it would push out a third of
+// the real log lines. With the serial port on the console (Task 70) nothing is sent, and the
+// note says so: the page is the CoCo's line then, and the RAM dump to the card is the way out.
 void debugPrint()
 {
     DebugScreen& d = s_model.debug();
     char line[kDbgLineMax];
+    const bool muted = logMuted();
     if (d.page() == DebugPage::Status) {
         DebugState st;
         if (!readState(&st)) return;
         d.setState(st);
-        Serial.println("\n=== DEBUG STATUS ===");
-        for (int i = 0; i < kDbgStatusLines; i++) {
-            dbgStatusLine(st, i, line, sizeof line);
-            Serial.println(line);
+        if (!muted) {
+            logConsolePrintf("\n=== DEBUG STATUS ===\r\n");
+            for (int i = 0; i < kDbgStatusLines; i++) {
+                dbgStatusLine(st, i, line, sizeof line);
+                logConsolePrintf("%s\r\n", line);
+            }
+            logConsolePrintf("Palette:");
+            for (int i = 0; i < 16; i++) logConsolePrintf(" %02X", st.palette[i]);
+            logConsolePrintf("\n====================\r\n");
         }
-        Serial.print("Palette:");
-        for (int i = 0; i < 16; i++) Serial.printf(" %02X", st.palette[i]);
-        Serial.println("\n====================");
     } else {
         DebugWindow w;
         if (!readWindow(&w)) return;
         d.setWindow(w);
-        Serial.printf("\n=== HEX DUMP $%04X-$%04X ===\n", unsigned(w.addr), unsigned(uint16_t(w.addr + kDbgDumpBytes - 1)));
-        for (int r = 0; r < kDbgDumpRows; r++) {
-            dbgHexLine(line, uint16_t(w.addr + r * kDbgDumpCols), w.bytes + r * kDbgDumpCols, w.unread[r], 4);
-            Serial.print(line);
+        if (!muted) {
+            logConsolePrintf("\n=== HEX DUMP $%04X-$%04X ===\n", unsigned(w.addr), unsigned(uint16_t(w.addr + kDbgDumpBytes - 1)));
+            for (int r = 0; r < kDbgDumpRows; r++) {
+                dbgHexLine(line, uint16_t(w.addr + r * kDbgDumpCols), w.bytes + r * kDbgDumpCols, w.unread[r], 4);
+                logConsolePrintf("%s", line);
+            }
+            logConsolePrintf("============================\r\n");
         }
-        Serial.println("============================");
     }
-    d.setNote("Sent to Serial");
+    d.setNote(muted ? "Not sent: the serial port has the console" : "Sent to Serial");
 }
 
 // Dump RAM to SD: the CPU's 64K, then the RAM, as hex text (perform_dump), a step of 8K of
@@ -648,7 +672,7 @@ void dumpEnd(DumpPhase phase, const char* why)
     s_dump.view.phase = phase;
     snprintf(s_dump.view.error, sizeof s_dump.view.error, "%s", why ? why : "");
     s_model.debug().setDump(s_dump.view);
-    Serial.printf("menu: dump %s %s%s%s\n", s_dump.view.name,
+    logPrintf("menu: dump %s %s%s%s\n", s_dump.view.name,
                   phase == DumpPhase::Done ? "saved" : phase == DumpPhase::Cancelled ? "cancelled" : "failed",
                   why ? ": " : "", why ? why : "");
 }
@@ -706,7 +730,7 @@ void dumpStart()
     s_dump.view.done = 0;
     s_dump.view.total = 0x10000 + s_dump.blocks * 0x2000;
     s_dump.active = true;
-    Serial.printf("menu: dump %s to %s, %u KB of RAM, write buffer in %s\n", s_dump.view.name, kDbgDumpDir,
+    logPrintf("menu: dump %s to %s, %u KB of RAM, write buffer in %s\n", s_dump.view.name, kDbgDumpDir,
                   unsigned(s_dump.blocks * 8), internal ? "internal RAM" : "PSRAM");
     if (dumpOpen(0)) s_model.debug().setDump(s_dump.view);
 }
@@ -787,7 +811,7 @@ void menuOpen()
     if (!s_pixels) {
         s_pixels = vgaPixelBuffer();
         if (!s_pixels) {
-            Serial.println("menu: no pixel overlay buffer (PSRAM allocation failed), menu not opened");
+            logPrintln("menu: no pixel overlay buffer (PSRAM allocation failed), menu not opened");
             return;
         }
         s_canvas = MenuCanvas(s_pixels, vgaRawMap());
@@ -802,7 +826,7 @@ void menuOpen()
     // kFlushWaitMs. The mount goes on by itself, the writes still flush 500 ms after the
     // first, and syncDrives shows the drives once the layer is free (s_syncPending).
     if (!diskFlushAll(kFlushWaitMs))
-        Serial.printf("menu: disk layer busy for %u ms (a mount in progress?), opened without the flush\n",
+        logPrintf("menu: disk layer busy for %u ms (a mount in progress?), opened without the flush\n",
                       unsigned(kFlushWaitMs));
     syncDrives(kSyncWaitMs);
     perfOverlaySuspend(true);
@@ -812,6 +836,10 @@ void menuOpen()
     s_model.setCpu6309(g_cpuModel.load(std::memory_order_relaxed) == CpuModel::HD6309);
     s_model.setLanguage(uint8_t(inputLanguage()));
     s_model.setKeyJoy(inputKeyJoystick());
+    {
+        const SerialCfg sc = serialConfig();
+        s_model.setSerial(sc.console, sc.terminal, sc.baud);
+    }
     s_model.setNetwork(networkSaved(), networkRunning());
     s_model.setCart(cartSaved(), cartBoot(), cartBootOk());
     {
@@ -832,7 +860,7 @@ void menuOpen()
     show();     // the whole screen, before it goes up
     vgaSetPixelOverlay(s_pixels, true);
     s_active = true;
-    Serial.printf("menu: open in %u ms\n", unsigned(millis() - s_openedAt));
+    logPrintf("menu: open in %u ms\n", unsigned(millis() - s_openedAt));
 }
 
 void menuKey(MenuKey key, bool first)
@@ -930,12 +958,27 @@ static void apply(MenuAct act)
         // to the machine at the hard reset, and the reset request's release store publishes them.
         g_ramBlocks.store(set.ram2M ? kMaxBlockCount : kBlockCount, std::memory_order_relaxed);
         g_cpuModel.store(set.cpu6309 ? CpuModel::HD6309 : CpuModel::MC6809, std::memory_order_relaxed);
-        Serial.printf("menu: memory %s, CPU %s, hard reset\n", set.ram2M ? "2M" : "512K", set.cpu6309 ? "6309" : "6809");
+        logPrintf("menu: memory %s, CPU %s, hard reset\n", set.ram2M ? "2M" : "512K", set.cpu6309 ? "6309" : "6809");
         reset(kResetHard);
         return;
     case MenuAct::KeymapChanged:
         keymapChanged();
         break;
+    case MenuAct::Serial: {
+        // Core 1 takes it at its next pause tick (the menu holds the pause) at once; the save
+        // waits for the value to settle (serialSaveIfSettled). dest= (Task 71) is kept as it was.
+        SerialCfg c = s_model.serialCfg();
+        c.dest = serialConfig().dest;
+        if (serialConfigApply(c)) {
+            s_serialDirty = true;
+            s_serialChangedAt = millis();
+        } else {
+            s_model.setStatus("Cannot change the serial port now");
+        }
+        const SerialCfg now = serialConfig();
+        s_model.setSerial(now.console, now.terminal, now.baud);
+        break;
+    }
     case MenuAct::Network:
         // For the next boot only: the layout stays as this boot made it.
         s_model.networkSaveResult(networkConfigSave(set.network));
@@ -1006,6 +1049,10 @@ static void apply(MenuAct act)
 void menuPoll()
 {
     if (!s_active) return;
+    if (s_serialDirty) {
+        serialSaveIfSettled(false);
+        if (!s_serialDirty) show();        // a failure's status line, if any
+    }
     if (s_dump.active) {
         dumpStep();     // a step a pass of inputTask: the keys go on between steps
         show();

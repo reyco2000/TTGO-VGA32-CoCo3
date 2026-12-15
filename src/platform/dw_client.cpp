@@ -585,7 +585,7 @@ void dwBegin(bool network, DwCfg cfg, const NetDw& dw)
     s_rxBuf = static_cast<uint8_t*>(heap_caps_malloc(kBufSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     s_replayBuf = static_cast<uint8_t*>(heap_caps_malloc(kBufSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     if (!s_txBuf || !s_rxBuf || !s_replayBuf) {
-        Serial.println("dw: no memory for the socket buffers, DriveWire off");
+        logPrintln("dw: no memory for the socket buffers, DriveWire off");
         heap_caps_free(s_txBuf);
         heap_caps_free(s_rxBuf);
         heap_caps_free(s_replayBuf);
@@ -597,7 +597,7 @@ void dwBegin(bool network, DwCfg cfg, const NetDw& dw)
     s_replay.attach(s_replayBuf, kBufSize);
     s_chunk.attach(s_txBuf, kBufSize);
     if (xTaskCreatePinnedToCore(dwTask, "dw", kStack, nullptr, kPriority, &s_task, 0) != pdPASS) {
-        Serial.println("dw: cannot start the client task, DriveWire off");
+        logPrintln("dw: cannot start the client task, DriveWire off");
         Lock lock;
         s_link.failed(ENOMEM, now());
         s_task = nullptr;
@@ -663,19 +663,19 @@ void dwTick()
         const int e = s_keepaliveErr.load(std::memory_order_relaxed);
         if (e) {
             keepaliveLogged = true;
-            Serial.printf("dw: TCP keepalive not set (%d), a lost server goes unnoticed\n", e);
+            logPrintf("dw: TCP keepalive not set (%d), a lost server goes unnoticed\n", e);
         }
     }
     const uint32_t fallbacks = s_portFallbacks.load(std::memory_order_relaxed);
     if (fallbacks != fallbacksLogged) {
         fallbacksLogged = fallbacks;
-        Serial.printf("dw: local port %u not usable (%d), the try went from an ephemeral port (portFallbacks=%u)\n",
+        logPrintf("dw: local port %u not usable (%d), the try went from an ephemeral port (portFallbacks=%u)\n",
                       unsigned(DwLocalPort::kPort), s_portFallbackErr.load(std::memory_order_relaxed), unsigned(fallbacks));
     }
     const uint32_t returns = s_portReturns.load(std::memory_order_relaxed);
     if (returns != returnsLogged) {
         returnsLogged = returns;
-        Serial.printf("dw: local port %u free again, the link idle: reconnecting from it (portReturns=%u)\n",
+        logPrintf("dw: local port %u free again, the link idle: reconnecting from it (portReturns=%u)\n",
                       unsigned(DwLocalPort::kPort), unsigned(returns));
     }
     char text[80];
@@ -692,15 +692,15 @@ void dwTick()
     const bool changed = changes != logged;
     logged = changes;
     if (changed) {
-        if (st == DwState::Failed) Serial.printf("dw: %s, retry in %u s\n", text, unsigned(delay / 1000));
-        else Serial.printf("dw: %s\n", text);
+        if (st == DwState::Failed) logPrintf("dw: %s, retry in %u s\n", text, unsigned(delay / 1000));
+        else logPrintf("dw: %s\n", text);
     }
 #ifndef VGA_STATS
     if (!changed) return;
 #endif
     DwStats d;
     dwStats(&d);
-    Serial.printf("dw: to server=%u from server=%u coco read=%u wrote=%u txDropped=%u underruns=%u connects=%u lost=%u "
+    logPrintf("dw: to server=%u from server=%u coco read=%u wrote=%u txDropped=%u underruns=%u connects=%u lost=%u "
                   "maxReplyMs=%u slow=%u resets=%u discarded=%u replays=%u replayOverflows=%u replaySkipped=%u portFallbacks=%u portReturns=%u",
                   unsigned(d.toServer), unsigned(d.fromServer), unsigned(d.cocoRead), unsigned(d.cocoWrote),
                   unsigned(d.txDropped), unsigned(d.underruns), unsigned(d.connects), unsigned(d.lost), unsigned(d.maxReplyMs),
@@ -709,9 +709,9 @@ void dwTick()
                   unsigned(d.replaySkipped), unsigned(d.portFallbacks), unsigned(d.portReturns));
 #ifdef VGA_STATS
     // Only here: uxTaskGetStackHighWaterMark is IRAM code the plain build otherwise doesn't link.
-    Serial.printf(" stackFree=%u", s_task ? unsigned(uxTaskGetStackHighWaterMark(s_task)) : 0u);
+    logPrintf(" stackFree=%u", s_task ? unsigned(uxTaskGetStackHighWaterMark(s_task)) : 0u);
 #endif
-    Serial.println();
+    logPrintln();
 }
 
 // --- the trace --------------------------------------------------------------------------
@@ -726,7 +726,7 @@ bool dwTraceEnable(bool on)
         // Core 1 may be inside a push: a frame boundary (or a pause tick) on core 1 after the
         // detach means it is out. Without that answer, keep the buffers (detached).
         if (!debugRunOnCore1(barrierOnCore1, nullptr, 1000)) {
-            Serial.println("dw: core 1 did not answer, the Becker trace stays allocated (detached)");
+            logPrintln("dw: core 1 did not answer, the Becker trace stays allocated (detached)");
             return false;
         }
         emu::BeckerEvent* const port = s_portBuf;
@@ -752,7 +752,7 @@ bool dwTraceEnable(bool on)
     if (!port || !net) {
         if (port != s_portBuf) heap_caps_free(port);
         if (net != s_netBuf) heap_caps_free(net);
-        Serial.println("dw: no PSRAM for the Becker trace");
+        logPrintln("dw: no PSRAM for the Becker trace");
         return false;
     }
     // The port ring is not attached to the port yet (or was detached), so core 1 is not

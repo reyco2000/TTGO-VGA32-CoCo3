@@ -55,15 +55,15 @@ void logDw(const char* used, DwCfg cfg, const NetDw& dw)
     switch (cfg) {
     case DwCfg::Off: break;
     case DwCfg::Ok:
-        Serial.printf("%s: drivewire on, server %s:%u, rom %s%s\n", used, dw.host, unsigned(dw.port), rom,
+        logPrintf("%s: drivewire on, server %s:%u, rom %s%s\n", used, dw.host, unsigned(dw.port), rom,
                       s_running ? "" : " (network off: DriveWire off)");
         break;
-    case DwCfg::NoHost: Serial.printf("%s: drivewire on, no dw_host: DriveWire off\n", used); break;
+    case DwCfg::NoHost: logPrintf("%s: drivewire on, no dw_host: DriveWire off\n", used); break;
     case DwCfg::BadHost:
-        Serial.printf("%s: drivewire on, dw_host not a name or IPv4 address of 1 to %u bytes: DriveWire off\n", used,
+        logPrintf("%s: drivewire on, dw_host not a name or IPv4 address of 1 to %u bytes: DriveWire off\n", used,
                       unsigned(kDwHostMax));
         break;
-    case DwCfg::BadPort: Serial.printf("%s: drivewire on, dw_port not 1 to 65535: DriveWire off\n", used); break;
+    case DwCfg::BadPort: logPrintf("%s: drivewire on, dw_port not 1 to 65535: DriveWire off\n", used); break;
     }
 }
 
@@ -78,19 +78,19 @@ bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg, NetDw* dw, DwCfg* dwCfg)
     netCfgDwFile(nullptr, &s_dwBoot);
     s_dwSaved = s_dwBoot;
     if (!sdMount()) {
-        Serial.println("network.cfg: no card, network off");
+        logPrintln("network.cfg: no card, network off");
         return false;
     }
     char* const buf = static_cast<char*>(malloc(kNetCfgMax + 1));
     if (!buf) {
-        Serial.println("network.cfg: no memory to read it, network off");
+        logPrintln("network.cfg: no memory to read it, network off");
         return false;
     }
     bool fromTmp;
     const int n = sdConfigRead("network.cfg", buf, kNetCfgMax, &fromTmp);
     const char* used = fromTmp ? "network.cfg.tmp" : "network.cfg";
-    if (n == 0) Serial.println("network.cfg: not found, network off");
-    else if (n < 0) Serial.printf("%s: unreadable, network off\n", used);
+    if (n == 0) logPrintln("network.cfg: not found, network off");
+    else if (n < 0) logPrintf("%s: unreadable, network off\n", used);
     else {
         s_running = s_saved = netCfgParse(buf);
         s_debug = netCfgDebug(buf);
@@ -99,19 +99,19 @@ bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg, NetDw* dw, DwCfg* dwCfg)
         // The SSID may be shown; the password only as set or not.
         switch (*cfg) {
         case WifiCfg::Ok:
-            Serial.printf("%s: network %s, ssid \"%s\", %s\n", used, s_running ? "on" : "off", wifi->ssid,
+            logPrintf("%s: network %s, ssid \"%s\", %s\n", used, s_running ? "on" : "off", wifi->ssid,
                           wifi->password[0] ? "password set" : "no password (open network)");
             break;
         case WifiCfg::SsidTooLong:
-            Serial.printf("%s: network %s, ssid longer than %u bytes: WiFi not configured\n", used,
+            logPrintf("%s: network %s, ssid longer than %u bytes: WiFi not configured\n", used,
                           s_running ? "on" : "off", unsigned(kWifiSsidMax));
             break;
         case WifiCfg::BadPassword:
-            Serial.printf("%s: network %s, password not %u to %u bytes: WiFi not configured\n", used,
+            logPrintf("%s: network %s, password not %u to %u bytes: WiFi not configured\n", used,
                           s_running ? "on" : "off", unsigned(kWifiPassMin), unsigned(kWifiPassMax));
             break;
         default:
-            Serial.printf("%s: network %s, no ssid\n", used, s_running ? "on" : "off");
+            logPrintf("%s: network %s, no ssid\n", used, s_running ? "on" : "off");
             break;
         }
         *dwCfg = netCfgDw(buf, dw);
@@ -140,7 +140,7 @@ bool networkConfigSave(bool on)
     wipeFree(old, kNetCfgMax + 1);      // both held the password
     wipeFree(out, kNetCfgMax + kNetCfgSlack);
     if (ok) s_saved = on;
-    Serial.printf("network.cfg: network %s for the next boot%s\n", on ? "on" : "off", ok ? "" : ": save FAILED");
+    logPrintf("network.cfg: network %s for the next boot%s\n", on ? "on" : "off", ok ? "" : ": save FAILED");
     return ok;
 }
 
@@ -168,8 +168,8 @@ bool networkConfigSaveWifi(const char* ssid, const char* pass, char* why, size_t
     wipeFree(out, kNetCfgMax + kNetCfgWifiSlack);
     if (ok) snprintf(s_savedSsid, sizeof s_savedSsid, "%s", set ? ssid : "");
     // The SSID may be shown; the password never.
-    if (!set) Serial.printf("network.cfg: wifi forgotten%s%s\n", ok ? "" : ": save FAILED, ", why);
-    else Serial.printf("network.cfg: wifi ssid \"%s\", %s%s%s\n", ssid, pass && pass[0] ? "password set" : "open network",
+    if (!set) logPrintf("network.cfg: wifi forgotten%s%s\n", ok ? "" : ": save FAILED, ", why);
+    else logPrintf("network.cfg: wifi ssid \"%s\", %s%s%s\n", ssid, pass && pass[0] ? "password set" : "open network",
                        ok ? "" : ": save FAILED, ", why);
     return ok;
 }
@@ -189,7 +189,7 @@ bool networkConfigSaveDebug(bool on)
     wipeFree(old, kNetCfgMax + 1);      // both held the password
     wipeFree(out, kNetCfgMax + kNetCfgDebugSlack);
     if (ok) s_debug = on;
-    Serial.printf("network.cfg: debug %s%s\n", on ? "on" : "off", ok ? "" : ": save FAILED");
+    logPrintf("network.cfg: debug %s%s\n", on ? "on" : "off", ok ? "" : ": save FAILED");
     return ok;
 }
 
@@ -225,7 +225,7 @@ bool networkConfigSaveDw(uint8_t fields, bool on, const NetDw& dw, char* why, si
         w += snprintf(what + w, sizeof what - w, " server %s,", dw.host[0] ? dw.host : "(none)");
     if ((fields & kDwFieldPort) && w < sizeof what) w += snprintf(what + w, sizeof what - w, " port %u,", unsigned(dw.port));
     if ((fields & kDwFieldRom) && w < sizeof what) snprintf(what + w, sizeof what - w, " rom %s,", dwRomFile(dw.romTimeout));
-    Serial.printf("network.cfg:%s for the next boot%s%s\n", what, ok ? "" : ": save FAILED, ", why);
+    logPrintf("network.cfg:%s for the next boot%s%s\n", what, ok ? "" : ": save FAILED, ", why);
     return ok;
 }
 
