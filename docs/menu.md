@@ -127,7 +127,7 @@ then repaints:
 | `Serial` | The Serial screen's Port, Mode or Baud: `serialConfigApply` (serial_port.cpp) gives them to core 1 through the debug slot, drops the rx bytes waiting, mutes or unmutes the log; the row shows what took. `serial.cfg` is saved once the value settles (1 s), on leaving the screen or on close |
 | `Perf` | Toggles the F11 overlay |
 | `SoftReset`, `HardReset` | `menuRequestReset`, then `close()` |
-| `DebugRead`, `DebugPrint` | Reads the CPU, GIME and MMU state or a memory window **on core 1** (`debugRunOnCore1`, up to 500 ms), shows it or prints it to Serial |
+| `DebugRead`, `DebugPrint` | Reads the CPU, GIME and MMU state or a memory window **on core 1** (`debugRunOnCore1`, up to 500 ms), shows it or prints it to Serial (not sent while the serial port has the console, see [serial.md](serial.md)) |
 | `DumpStart`, `DumpCancel` | The RAM dump to `/coco/dumps/` |
 
 Nothing in the menu touches the machine directly. Settings that need core 1 go through
@@ -352,7 +352,7 @@ of outlined cells under its address line: a header row (`+0`..`+F`) and an addre
 both `dim`, and 16 byte cells a row, 1-px rules `card` for the box, the header, the address column
 and every 4 bytes, `panel` for the light grid between the rest; the rules are painted with the page,
 after that a digit repaints the field, the addresses and the cells' text, and a new read at the same
-address only the cells that changed (or had accent). The note (`Sent to Serial`)
+address only the cells that changed (or had accent). The note (`Sent to Serial`, or `Not sent: the serial port has the console`)
 is on the status line in `warn`, `The machine did not answer` in RED. To repaint only what changed
 and to colour the changes, `DebugScreen` keeps a copy of the snapshot and the memory window on
 show (`drawnState_`, `drawnWindow_`): about 240 bytes of internal RAM (`.dram0.data`).
