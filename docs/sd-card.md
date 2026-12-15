@@ -15,6 +15,7 @@ What goes on the microSD card, what the board does when something is missing, an
 /coco/carts/            a good place for ROM paks (.ccc, .rom); the cartridge browser opens here
 /coco/network.cfg       the Network setting and the WiFi network (optional)
 /coco/machine.cfg       the ROM pak in the slot, cart=<path> (optional; the menu writes it)
+/coco/serial.cfg        the serial port: port=, mode=, baud=, dest= (optional; the menu writes it, docs/serial.md)
 ```
 
 ## When the board stops at boot

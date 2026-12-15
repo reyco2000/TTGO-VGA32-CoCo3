@@ -89,6 +89,9 @@ constexpr int64_t kTickUs = 1000000 / configTICK_RATE_HZ;
 constexpr int64_t kMaxBacklogUs = 2 * int64_t(kFramePeriodUs);
 
 constexpr int kSysCore = 0, kEmuCore = 1;
+// sysTask's wake: the serial pump's period. UART0's 128-byte FIFO drains in 11 ms at 115200,
+// and the CoCo's fastest rate (9600, 960 B/s) fills the 256-byte tx ring in 266 ms.
+constexpr int kPumpMs = 10, kWakesPerSecond = 1000 / kPumpMs;
 constexpr uint32_t kSysStack = 8192, kEmuStack = 4096;
 constexpr UBaseType_t kSysPriority = 1, kEmuPriority = configMAX_PRIORITIES - 1;
 
@@ -101,7 +104,7 @@ void printReset()
 {
     const uint32_t blocks = s_resetBlocks.exchange(0, std::memory_order_acquire);
     if (blocks)
-        Serial.printf("reset: %uK RAM, %s, %u us\n", unsigned(blocks * 8), s_reset6309.load(std::memory_order_relaxed) ? "6309" : "6809",
+        logPrintf("reset: %uK RAM, %s, %u us\n", unsigned(blocks * 8), s_reset6309.load(std::memory_order_relaxed) ? "6309" : "6809",
                       unsigned(s_resetUs.load(std::memory_order_relaxed)));
 }
 
@@ -111,7 +114,7 @@ TaskHandle_t s_emuHandle;
 // Read from core 0; emuTask's loop is not touched.
 void taskPrintStats()
 {
-    Serial.printf("tasks emuStackFree=%u sysStackFree=%u\n",
+    logPrintf("tasks emuStackFree=%u sysStackFree=%u\n",
                   s_emuHandle ? unsigned(uxTaskGetStackHighWaterMark(s_emuHandle)) : 0u,
                   unsigned(uxTaskGetStackHighWaterMark(nullptr)));
 }
@@ -122,7 +125,7 @@ void taskPrintStats()
 // the serial port, a line per entry. Serial blocks sysTask, never core 1: what doesn't fit
 // in the ring is dropped and counted. No task of its own: its stack would come out of the
 // internal RAM the SD file browser needs.
-constexpr int kTraceWakeMs = 20, kTraceWakesPerSecond = 1000 / kTraceWakeMs, kTraceBatch = 64;
+constexpr int kTraceWakeMs = 20, kTraceBatch = 64;
 
 void traceDrain()
 {
@@ -131,20 +134,20 @@ void traceDrain()
     char line[160];
     for (int i = 0; i < kTraceBatch && g_machine.trace.pop(e); i++) {
         const int n = printer.format(e, line, sizeof line);
-        if (n > 0) Serial.write(reinterpret_cast<const uint8_t*>(line), size_t(n));
+        if (n > 0) logWrite(reinterpret_cast<const uint8_t*>(line), size_t(n));
     }
 }
 
 void tracePrintCounters()
 {
-    Serial.printf("C writes=%u suppressed=%u dropped=%u\n", unsigned(g_machine.trace.writes()),
+    logPrintf("C writes=%u suppressed=%u dropped=%u\n", unsigned(g_machine.trace.writes()),
                   unsigned(g_machine.trace.suppressed()), unsigned(g_machine.trace.dropped()));
 }
 #endif
 
 void printHeap(const char* when)
 {
-    Serial.printf("heap %s: internal free=%u largest=%u dma free=%u psram free=%u\n", when,
+    logPrintf("heap %s: internal free=%u largest=%u dma free=%u psram free=%u\n", when,
                   unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
                   unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
                   unsigned(heap_caps_get_free_size(MALLOC_CAP_DMA)),
@@ -180,13 +183,14 @@ void printHeap(const char* when)
 // installed it.
 void sysTask(void*)
 {
+    logInit();
     Serial.begin(115200);
-    Serial.println("coco3 boot");
+    logPrintln("coco3 boot");
     // GPIO15 is VSYNC and can silence the ROM's boot text, so this is the only record.
-    Serial.printf("reset reason %d\n", int(esp_reset_reason()));
-    Serial.printf("chip %s rev %u, %u MHz, flash %u bytes\n", ESP.getChipModel(), unsigned(ESP.getChipRevision()),
+    logPrintf("reset reason %d\n", int(esp_reset_reason()));
+    logPrintf("chip %s rev %u, %u MHz, flash %u bytes\n", ESP.getChipModel(), unsigned(ESP.getChipRevision()),
                   unsigned(ESP.getCpuFreqMHz()), unsigned(ESP.getFlashChipSize()));
-    Serial.printf("psram %u bytes\n", unsigned(ESP.getPsramSize()));
+    logPrintf("psram %u bytes\n", unsigned(ESP.getPsramSize()));
     printHeap("at boot");
 
     char msg[96];
@@ -203,6 +207,8 @@ void sysTask(void*)
     NetDw dw;
     DwCfg dwCfg;
     const bool network = networkConfigLoad(&wifi, &wifiCfg, &dw, &dwCfg);
+    // The bitbanger port: with port=console the log lines are muted from here on (log.h).
+    serialConfigLoad();
     // The Becker port and HDB-DOS in place of Disk BASIC: Network On, drivewire=on, a dw_host.
     const bool drivewire = network && dwCfg == DwCfg::Ok;
     const char* const mode = network ? "network on" : "network off";
@@ -217,7 +223,7 @@ void sysTask(void*)
         snprintf(msg, sizeof msg, "Out of memory: CoCo RAM block 0x%02X (%s)", failedBlock, mode);
         fatalHalt(msg);
     }
-    Serial.printf("memory layout: %s, internal free=%u largest=%u dma free=%u psram free=%u\n", mode,
+    logPrintf("memory layout: %s, internal free=%u largest=%u dma free=%u psram free=%u\n", mode,
                   unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
                   unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
                   unsigned(heap_caps_get_free_size(MALLOC_CAP_DMA)),
@@ -245,10 +251,10 @@ void sysTask(void*)
                  roms.pakKind == emu::PakKind::Banked ? "banked 16K at $FF40" : "plain");
     else if (cartBoot()[0])
         snprintf(pakNote, sizeof pakNote, " (ROM pak not loaded: see the rom: line)");
-    Serial.printf("ROMs loaded: coco3.rom, cartridge %s%s%s\n", roms.cartName, pakNote,
+    logPrintf("ROMs loaded: coco3.rom, cartridge %s%s%s\n", roms.cartName, pakNote,
                   drivewire ? ", Becker port on ($FF41/$FF42)" : "");
     if (drivewire)
-        Serial.printf("rom: %s %s, %s %s\n", kDwRomStandard, dwRomPresent(false) ? "present" : "missing or not 8 KB",
+        logPrintf("rom: %s %s, %s %s\n", kDwRomStandard, dwRomPresent(false) ? "present" : "missing or not 8 KB",
                       kDwRomTimeout, dwRomPresent(true) ? "present" : "missing or not 8 KB");
     g_machine.setBeckerEnabled(drivewire);
 
@@ -259,19 +265,19 @@ void sysTask(void*)
     // After diskBegin: a pak is the one slot, and lets go of the FD-502 diskBegin attached.
     if (roms.pak) {
         g_machine.attachPak(roms.pak, roms.pakSize, roms.pakKind);
-        Serial.printf("cartridge: %u bytes of PSRAM for the pak, psram free=%u\n", unsigned(roms.pakSize),
+        logPrintf("cartridge: %u bytes of PSRAM for the pak, psram free=%u\n", unsigned(roms.pakSize),
                       unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
     }
     const int64_t r0 = esp_timer_get_time();
     g_machine.reset(true);
     const uint32_t resetUs = uint32_t(esp_timer_get_time() - r0);
-    Serial.printf("reset: %uK RAM, %s, %u us\n", unsigned(g_machine.mem.blockCount() * 8),
+    logPrintf("reset: %uK RAM, %s, %u us\n", unsigned(g_machine.mem.blockCount() * 8),
                   g_machine.cpu.model() == CpuModel::HD6309 ? "6309" : "6809", unsigned(resetUs));
     s_runBlocks.store(g_machine.mem.blockCount(), std::memory_order_relaxed);
     s_run6309.store(g_machine.cpu.model() == CpuModel::HD6309, std::memory_order_relaxed);
 
 #ifdef GIME_TRACE
-    Serial.println("GIME_TRACE on: pc=instruction start, SAM on bit change, F=state at frame start");
+    logPrintln("GIME_TRACE on: pc=instruction start, SAM on bit change, F=state at frame start");
 #endif
 
     // WiFi here: past the memory and the ROMs, before emuTask and vgaBegin, as starting it
@@ -289,7 +295,7 @@ void sysTask(void*)
     // Arduino sdkconfig does not subscribe it, which reads as INVALID_ARG here;
     // ESP_OK would mean a different sdkconfig and is just as good.
     const esp_err_t wdt = esp_task_wdt_delete(xTaskGetIdleTaskHandleForCPU(kEmuCore));
-    Serial.printf("core 1 idle watchdog: %s\n", esp_err_to_name(wdt));
+    logPrintf("core 1 idle watchdog: %s\n", esp_err_to_name(wdt));
 
 #ifdef VGA_STATS
     TaskHandle_t* const emuHandle = &s_emuHandle;
@@ -320,17 +326,18 @@ void sysTask(void*)
     taskPinReport();
     printHeap("input up");
 
-#ifdef GIME_TRACE
-    // Wakes every 20 ms to drain the trace; the once-a-second work runs every 50th wake.
+    // Wakes every kPumpMs for the serial pump (and the trace); the once-a-second work runs
+    // every kWakesPerSecond-th wake.
     for (int wake = 1;; wake++) {
-        vTaskDelay(pdMS_TO_TICKS(kTraceWakeMs));
-        traceDrain();
-        if (wake < kTraceWakesPerSecond) continue;
+        vTaskDelay(pdMS_TO_TICKS(kPumpMs));
+        serialPump();
+#ifdef GIME_TRACE
+        if (wake % (kTraceWakeMs / kPumpMs) == 0) traceDrain();
+#endif
+        if (wake < kWakesPerSecond) continue;
         wake = 0;
+#ifdef GIME_TRACE
         tracePrintCounters();
-#else
-    for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
 #endif
         perfPrint();
         printReset();

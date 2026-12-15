@@ -390,6 +390,15 @@ static void openKeyboardRow(MenuModel& m, KeyboardRow r)
     TEST_ASSERT_TRUE(m.screen() == MenuScreen::Keyboard);
     toRow(m, int(r));
 }
+// Setup -> Serial port (Task 70), onto this row.
+static void openSerialRow(MenuModel& m, SerialRow r)
+{
+    openTile(m, MenuTile::Setup);
+    toRow(m, int(SetupRow::Serial));
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Serial);
+    toRow(m, int(r));
+}
 static void openNetworkRow(MenuModel& m, NetworkRow r)
 {
     openTile(m, MenuTile::Network);
@@ -1366,23 +1375,30 @@ void test_setup_rows_toggle_live()
     TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::None);
     TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
     TEST_ASSERT_TRUE(m.screen() == MenuScreen::Setup);
+    // Serial port (Task 70): as Machine, only Enter opens it.
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Serial), m.row());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::None);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Setup);
     m.key(MenuKey::Down, true);                     // the last row: no wrap
-    TEST_ASSERT_EQUAL_INT(int(SetupRow::Machine), m.row());
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Serial), m.row());
     render(m);
-    TEST_ASSERT_TRUE(highlighted("Machine"));
+    TEST_ASSERT_TRUE(highlighted("Serial port"));
 }
 
 // Task 47: Joystick, Keyboard, Perf overlay, Network, all shown, centred as the other lists.
 // Task 66: Joystick is now Mouse stick, and Key stick comes after it.
 // Task 67: Network is a main tile; Machine is Setup's last row.
-void test_setup_has_five_rows_in_order()
+// Task 70: Serial port after Machine, the sixth and last row.
+void test_setup_has_six_rows_in_order()
 {
     MenuModel m;
     openTile(m, MenuTile::Setup);
-    TEST_ASSERT_EQUAL_INT(5, int(SetupRow::Count));
+    TEST_ASSERT_EQUAL_INT(6, int(SetupRow::Count));
     render(m);
-    const char* const labels[] = {"Mouse stick", "Key stick", "Keyboard", "Perf overlay", "Machine"};
-    for (int i = 0; i < 5; i++) TEST_ASSERT_TRUE_MESSAGE(onRow(labels[i], m.rowY(i)), labels[i]);
+    const char* const labels[] = {"Mouse stick", "Key stick", "Keyboard", "Perf overlay", "Machine", "Serial port"};
+    for (int i = 0; i < 6; i++) TEST_ASSERT_TRUE_MESSAGE(onRow(labels[i], m.rowY(i)), labels[i]);
     TEST_ASSERT_FALSE(shown("Joystick"));
     // The moved rows are not on Setup any more.
     for (const char* t : {"Keyboard Mode", "Keyboard Language", "Key Mapper", "Network", "WiFi", "DriveWire", "Debug Server",
@@ -1390,17 +1406,17 @@ void test_setup_has_five_rows_in_order()
         TEST_ASSERT_FALSE_MESSAGE(shown(t), t);
     // STYLE_GUIDE 5.3: from the top of the body at pitch 17, the help panel under them.
     TEST_ASSERT_EQUAL_INT(UI_BODY_Y, m.rowY(0));
-    TEST_ASSERT_EQUAL_INT(UI_BODY_Y + 4 * UI_ROW_PITCH, m.rowY(4));
-    TEST_ASSERT_TRUE(ui_help_rect(5).y + UI_HELP_H < ui_status_line_rect().y);
-    // Five rows fit (no list scrolls): the cursor stops on the last, and a move repaints two
+    TEST_ASSERT_EQUAL_INT(UI_BODY_Y + 5 * UI_ROW_PITCH, m.rowY(5));
+    TEST_ASSERT_TRUE(ui_help_rect(6).y + UI_HELP_H < ui_status_line_rect().y);
+    // Six rows fit (no list scrolls): the cursor stops on the last, and a move repaints two
     // rows (with their rings) and the help panel only.
-    for (int i = 0; i < 7; i++) m.key(MenuKey::Down, true);
-    TEST_ASSERT_EQUAL_INT(int(SetupRow::Machine), m.row());
+    for (int i = 0; i < 8; i++) m.key(MenuKey::Down, true);
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Serial), m.row());
     render(m);
     memcpy(g_before, g_fb, sizeof g_fb);
     m.key(MenuKey::Up, true);
     renderChanges(m);
-    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(3))), r4(ui_row_rect(m.rowY(4))), r4(ui_help_rect(5))}, "move");
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(4))), r4(ui_row_rect(m.rowY(5))), r4(ui_help_rect(6))}, "move");
 }
 
 void test_keyboard_machine_and_network_screens_open_and_esc_back()
@@ -3263,6 +3279,106 @@ void test_network_tile_has_the_wifi_badge_setup_none()
 // Task 67: Setup's Machine summary, every combination of its three settings, fits the row in
 // font 2 (8 px a character): right of the label with a 16 px gap (the pill's box 5 px left of
 // its text), and the pill's ► inside the row's right margin.
+// Task 70: the Serial screen, its three rows and what each key does to them.
+void test_serial_screen_rows_and_keys()
+{
+    MenuModel m;
+    openSerialRow(m, SerialRow::Port);
+    render(m);
+    TEST_ASSERT_TRUE(shown("Serial port"));                     // the title
+    const char* const labels[] = {"Port", "Mode", "Baud"};
+    for (int i = 0; i < 3; i++) TEST_ASSERT_TRUE_MESSAGE(onRow(labels[i], m.rowY(i)), labels[i]);
+    // The defaults: Off, Printer, 600.
+    TEST_ASSERT_EQUAL_STRING("Off", segmentAt(m.rowY(int(SerialRow::Port))).c_str());
+    TEST_ASSERT_EQUAL_STRING("Printer", segmentAt(m.rowY(int(SerialRow::Mode))).c_str());
+    TEST_ASSERT_EQUAL_STRING("600", valueAt(m.rowY(int(SerialRow::Baud)), "Baud").c_str());
+    // Port: Enter, Left and Right each switch it, and ask for the change to be applied.
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Serial);
+    TEST_ASSERT_TRUE(m.settings().serialConsole);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::Serial);
+    TEST_ASSERT_FALSE(m.settings().serialConsole);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Serial);
+    TEST_ASSERT_TRUE(m.settings().serialConsole);
+    render(m);
+    TEST_ASSERT_EQUAL_STRING("Console", segmentAt(m.rowY(int(SerialRow::Port))).c_str());
+    // Mode.
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Serial);
+    TEST_ASSERT_TRUE(m.settings().serialTerminal);
+    render(m);
+    TEST_ASSERT_EQUAL_STRING("Terminal", segmentAt(m.rowY(int(SerialRow::Mode))).c_str());
+    // Baud: Right and Enter forward, Left back, wrapping both ways.
+    m.key(MenuKey::Down, true);
+    m.key(MenuKey::Down, true);                                 // the last row: no wrap
+    TEST_ASSERT_EQUAL_INT(int(SerialRow::Baud), m.row());
+    static const uint32_t fwd[] = {1200, 2400, 4800, 9600, 300, 600};
+    for (uint32_t b : fwd) {
+        TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Serial);
+        TEST_ASSERT_EQUAL_UINT32(b, m.serialCfg().baud);
+    }
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::Serial);
+    TEST_ASSERT_EQUAL_UINT32(300, m.serialCfg().baud);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::Serial);
+    TEST_ASSERT_EQUAL_UINT32(9600, m.serialCfg().baud);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Serial);
+    TEST_ASSERT_EQUAL_UINT32(300, m.serialCfg().baud);
+    render(m);
+    TEST_ASSERT_EQUAL_STRING("300", valueAt(m.rowY(int(SerialRow::Baud)), "Baud").c_str());
+    const SerialCfg c = m.serialCfg();
+    TEST_ASSERT_TRUE(c.console && c.terminal && c.dest == SerialDest::Console);
+    // Esc: back to Setup, on the Serial port row, which shows the summary.
+    m.key(MenuKey::Esc, true);
+    TEST_ASSERT_TRUE(m.screen() == MenuScreen::Setup);
+    TEST_ASSERT_EQUAL_INT(int(SetupRow::Serial), m.row());
+    TEST_ASSERT_EQUAL_STRING("Console 300 Term", rowValue(m, int(SetupRow::Serial), "Serial port").c_str());
+}
+
+// The settings from outside (serial.cfg at the menu's open, or what core 1 took): Setup's row
+// and the Serial screen show them; only the Serial row repaints on Setup.
+void test_serial_settings_seeded_from_outside()
+{
+    MenuModel m;
+    openTile(m, MenuTile::Setup);
+    TEST_ASSERT_EQUAL_STRING("Off", rowValue(m, int(SetupRow::Serial), "Serial port").c_str());
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setSerial(true, false, 600);
+    renderChanges(m);
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(int(SetupRow::Serial))))}, "serial summary");
+    TEST_ASSERT_TRUE(onRow("Console 600 Prn", m.rowY(int(SetupRow::Serial))));
+    m.setSerial(true, true, 9600);
+    TEST_ASSERT_EQUAL_STRING("Console 9600 Term", rowValue(m, int(SetupRow::Serial), "Serial port").c_str());
+    // Off shows Off whatever the mode and the baud.
+    m.setSerial(false, true, 2400);
+    TEST_ASSERT_EQUAL_STRING("Off", rowValue(m, int(SetupRow::Serial), "Serial port").c_str());
+    // A baud the menu has no step for shows as the default.
+    m.setSerial(true, false, 1234);
+    TEST_ASSERT_EQUAL_UINT32(600, m.serialCfg().baud);
+    toRow(m, int(SetupRow::Serial));
+    m.key(MenuKey::Enter, true);
+    render(m);
+    TEST_ASSERT_EQUAL_STRING("Console", segmentAt(m.rowY(int(SerialRow::Port))).c_str());
+    TEST_ASSERT_EQUAL_STRING("600", valueAt(m.rowY(int(SerialRow::Baud)), "Baud").c_str());
+}
+
+// The widest summary, "Console 9600 Term", fits right of the label.
+void test_setup_serial_summary_widest_fits_the_row()
+{
+    MenuModel m;
+    m.setSerial(true, true, 9600);
+    openTile(m, MenuTile::Setup);
+    const std::string v = rowValue(m, int(SetupRow::Serial), "Serial port");
+    TEST_ASSERT_EQUAL_STRING("Console 9600 Term", v.c_str());
+    const int y = m.rowY(int(SetupRow::Serial));
+    const Text* label = nullptr;
+    const Text* value = nullptr;
+    for (const Text& t : g_canvas.texts)
+        if (onRowBand(t, y) && (t.s == "Serial port" || t.s == v)) (t.s == "Serial port" ? label : value) = &t;
+    TEST_ASSERT_NOT_NULL(label);
+    TEST_ASSERT_NOT_NULL(value);
+    TEST_ASSERT_EQUAL_INT(8 * int(v.size()), g_canvas.textWidth(value->s.c_str()));
+    TEST_ASSERT_TRUE(label->x + g_canvas.textWidth(label->s.c_str()) + 16 <= value->x - 5);
+}
+
 void test_setup_machine_summary_widest_fits_the_row()
 {
     for (int k = 0; k < 8; k++) {
@@ -6994,7 +7110,7 @@ void test_debug_and_cartridge_paint_inside_the_box()
 // --- Phase 3: the list screens in the Midnight style ------------------------------------
 
 // Each list screen in scope, opened on a fresh model, with its cursor on row `row`.
-enum class ListScr { Setup, Machine, Keyboard, Network, Cartridge, Disks, Count };
+enum class ListScr { Setup, Machine, Keyboard, Network, Serial, Cartridge, Disks, Count };
 static void openList(MenuModel& m, ListScr s)
 {
     switch (s) {
@@ -7002,6 +7118,7 @@ static void openList(MenuModel& m, ListScr s)
     case ListScr::Machine:   openMachine(m); break;
     case ListScr::Keyboard:  openKeyboardRow(m, KeyboardRow::Mode); break;
     case ListScr::Network:   openNetworkRow(m, NetworkRow::Network); break;
+    case ListScr::Serial:    openSerialRow(m, SerialRow::Port); break;
     case ListScr::Cartridge: openTile(m, MenuTile::Cartridge); break;
     default:                 openTile(m, MenuTile::Disks); break;
     }
@@ -7009,7 +7126,8 @@ static void openList(MenuModel& m, ListScr s)
 static int listRows(ListScr s)
 {
     static const int kRows[] = {int(SetupRow::Count), int(MachineRow::Count), int(KeyboardRow::Count),
-                                int(NetworkRow::Count), int(CartRow::Count), int(DisksRow::Count)};
+                                int(NetworkRow::Count), int(SerialRow::Count), int(CartRow::Count), int(DisksRow::Count)};
+    static_assert(sizeof kRows / sizeof kRows[0] == size_t(ListScr::Count), "a count a screen");
     return kRows[int(s)];
 }
 // A model with values in every row: two drives, a pak, the WiFi connected, the debug server.
@@ -7207,6 +7325,9 @@ void test_each_row_has_the_control_the_style_guide_gives_it()
         {ListScr::Setup, "Mouse stick", Kind::Seg},      {ListScr::Setup, "Key stick", Kind::Seg},
         {ListScr::Setup, "Keyboard", Kind::Pill},
         {ListScr::Setup, "Perf overlay", Kind::Toggle},  {ListScr::Setup, "Machine", Kind::Pill},
+        {ListScr::Setup, "Serial port", Kind::Pill},
+        {ListScr::Serial, "Port", Kind::Seg},            {ListScr::Serial, "Mode", Kind::Seg},
+        {ListScr::Serial, "Baud", Kind::Pill},
         {ListScr::Machine, "Memory", Kind::Seg},         {ListScr::Machine, "CPU", Kind::Seg},
         {ListScr::Machine, "Monitor", Kind::Seg},        {ListScr::Machine, "COMPOSITE-RGB Artifact", Kind::Seg},
         {ListScr::Keyboard, "Keyboard Mode", Kind::Pill}, {ListScr::Keyboard, "Keyboard Language", Kind::Pill},
@@ -8166,12 +8287,15 @@ int main(int, char**)
     RUN_TEST(test_artifact_cycles_both_ways);
     RUN_TEST(test_machine_artifact_label);
     RUN_TEST(test_setup_rows_toggle_live);
-    RUN_TEST(test_setup_has_five_rows_in_order);
+    RUN_TEST(test_setup_has_six_rows_in_order);
     RUN_TEST(test_keyboard_machine_and_network_screens_open_and_esc_back);
     RUN_TEST(test_setup_key_stick_seeded_from_outside);
     RUN_TEST(test_keyboard_and_machine_rows_show_a_summary);
     RUN_TEST(test_network_tile_has_the_wifi_badge_setup_none);
     RUN_TEST(test_setup_machine_summary_widest_fits_the_row);
+    RUN_TEST(test_serial_screen_rows_and_keys);
+    RUN_TEST(test_serial_settings_seeded_from_outside);
+    RUN_TEST(test_setup_serial_summary_widest_fits_the_row);
     RUN_TEST(test_setup_debug_row);
     RUN_TEST(test_language_cycles_both_ways_and_wraps);
     RUN_TEST(test_language_in_positional_mode_says_so);

@@ -67,6 +67,9 @@ the VGA output, sound, keyboard, SD card and the F3 menu.
 - **Mouse joystick:** the PS/2 mouse as the right or left stick.
 - **Keyboard joystick:** the arrows plus Right Ctrl and Right Alt as fire, on the right or
   left stick. Turn it on in Setup > Key stick.
+- **Serial port (bitbanger)** on the TTGO's USB console: `LLIST` and `PRINT#-2` go out to a
+  terminal on the PC (Printer mode), and in Terminal mode the PC's keys come back in. 300 to
+  9600 baud on the CoCo side ([docs/serial.md](docs/serial.md)).
 
 ### The F3 menu and tools
 - **A full on-screen menu** in the Midnight style: icon tiles, drive cards, a file browser, and
@@ -76,7 +79,7 @@ the VGA output, sound, keyboard, SD card and the F3 menu.
 - **HTTP debug API over WiFi:** registers, memory, key presses, disk mounts, screenshots and a
   DriveWire trace, from curl or an MCP bridge ([docs/debug-api.md](docs/debug-api.md)).
 
-**Not emulated:** the cassette and serial ports, save states, real joysticks, the hi-res
+**Not emulated:** the cassette port, the RS-232 Pak, save states, real joysticks, the hi-res
 joystick interface, and cartridges other than ROM paks. There is no Multi-Pak, so a pak and
 the disk controller are never in the slot at the same time.
 
@@ -210,7 +213,8 @@ menu is open.
 - **Disks:** mount `.dsk` floppies in drives 0-1 and `.vhd` hard disks 0-1, eject, make a blank disk.
 - **Setup:** the mouse and keyboard joysticks, the perf overlay, and the Keyboard (mode,
   language, Key Mapper) and Machine (512K or 2 MB, MC6809 or HD6309, RGB or composite
-  monitor, artifact colours) screens.
+  monitor, artifact colours) screens, and the Serial port (Off or Console, Printer or Terminal,
+  the baud).
 - **Network:** Network on or off, WiFi, DriveWire and the debug server.
 - **Debug:** CPU and GIME registers, a memory hex dump, and a RAM dump to the card.
 
@@ -351,6 +355,7 @@ The short version is below; [docs/architecture.md](docs/architecture.md) has the
 | [docs/sd-card.md](docs/sd-card.md) | The SD card: files, boot error screens, network.cfg, the debug API setting |
 | [docs/esp32-bootloader.md](docs/esp32-bootloader.md) | Running under ESP32_Bootloader: the two builds, tools/build_firmware.sh, the SD-card folder |
 | [docs/rom-paks.md](docs/rom-paks.md) | ROM paks: plain and bank-switched, how BASIC starts them, boot behaviour |
+| [docs/serial.md](docs/serial.md) | The serial port (bitbanger) on the USB console: settings, serial.cfg, LLIST, a terminal on the PC, logs at /api/log |
 | [docs/menu-guide.md](docs/menu-guide.md) | User guide to the keys and every F3 menu screen |
 | [docs/menu.md](docs/menu.md) | How the F3 menu works: where it runs, keys, model and actions, painting, saved settings |
 | [docs/coco3-audio.md](docs/coco3-audio.md) | The sound path from the PIAs to the DAC, and the fixes that made it clean |

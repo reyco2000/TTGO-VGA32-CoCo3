@@ -62,7 +62,20 @@ see [esp32-bootloader.md](esp32-bootloader.md)), `api`, TTGO's bus summary (`bus
 `int8_largest`, `fps`, `srv_stack_free`, `osd_state` (1 while the menu is open), `key_joy`
 (Setup > Key stick: "off", "right" or "left"), `joy` (both sticks as the CoCo reads them:
 `axis` RX, RY, LX, LY, 0..63 with 31 centre, and `buttons`, bit 0 right fire 1, bit 1 left fire
-1, bit 2 right fire 2, bit 3 left fire 2).
+1, bit 2 right fire 2, bit 3 left fire 2), `serial` (the bitbanger port, [serial.md](serial.md):
+`port` "off"/"console", `mode` "printer"/"terminal", `baud`, and since boot `tx` bytes the CoCo
+sent, `rx` bytes it was sent, `ferr` framing errors in what it sent, `tx_drops` bytes it sent
+that found the ring full, `rx_drops` console bytes that found the ring full).
+
+### GET /api/log
+
+The firmware's last log lines, plain text, oldest first: a 4 KB ring in PSRAM that every log
+line goes into. With the serial port on the console (serial.cfg `port=console`) the lines no
+longer go out on the USB console, so this is where to read them.
+
+```
+curl $H/api/log
+```
 
 ### POST /api/pause, POST /api/resume
 
@@ -420,7 +433,7 @@ wait two seconds after a switch before reading.
 - `/api/nvram` returns `network.cfg`, not NVS.
 - Disks: two floppies, `hd0`/`hd1` (also `drive=2`/`drive=3`, never floppies 2 and 3), mounts
   not remembered at boot.
-- `/api/becker` and `/api/video` are new.
+- `/api/becker`, `/api/video` and `/api/log` are new.
 
 ## MCP bridge
 

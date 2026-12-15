@@ -141,7 +141,7 @@ RomError loadRoms(RomSet& roms, halt::RomReport* report, const char** noMemName,
     // is a line, and the slot as it would be without it.
     if (pakPath && pakPath[0]) {
         if (const char* why = loadPak(pakPath, roms)) {
-            Serial.printf("rom: cartridge %s %s, using %s\n", pakPath, why, cartRom ? cartRom : "disk11.rom");
+            logPrintf("rom: cartridge %s %s, using %s\n", pakPath, why, cartRom ? cartRom : "disk11.rom");
         } else {
             menuDisplayName(cartBaseName(pakPath), s_pakName);
             roms.cartName = s_pakName;
@@ -153,7 +153,7 @@ RomError loadRoms(RomSet& roms, halt::RomReport* report, const char** noMemName,
     if (cartRom) {
         const RomError e = loadOne(cartRom, kDiskRomSize, &roms.disk);
         if (e == RomError::Ok) roms.cartName = cartRom;
-        else Serial.printf("rom: %s%s %s, using disk11.rom (Disk BASIC)\n", kRomDir, cartRom, romErrorText(e));
+        else logPrintf("rom: %s%s %s, using disk11.rom (Disk BASIC)\n", kRomDir, cartRom, romErrorText(e));
     }
 
     // Every required ROM is tried, so that the halt screen names all that are wrong.
@@ -195,7 +195,7 @@ void freeRoms(RomSet& roms)
 
 void fatalHalt(const char* msg)
 {
-    Serial.println(msg);
+    logPrintln(msg);
 
     // Built here and not before: the working path must not hold I2S1, its DMA
     // memory or the CPU time this controller takes.
@@ -210,6 +210,6 @@ void fatalHalt(const char* msg)
     // Repeated for whoever opens the port late.
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(5000));
-        Serial.println(msg);
+        logPrintln(msg);
     }
 }

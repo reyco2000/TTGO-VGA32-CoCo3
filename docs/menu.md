@@ -124,6 +124,7 @@ then repaints:
 | `Memory`, `Cpu` | Stores the new RAM size and CPU in `g_ramBlocks` and `g_cpuModel`, then asks for a hard reset; core 1 applies them |
 | `Network`, `DebugToggle`, `DwToggle`, `DwSave`, `DwRestart` | Writes the key changed to `network.cfg`, every other line kept; restarts on request |
 | `WifiScan`, `WifiConnectNew`, `WifiConnectSaved`, `WifiDisconnect`, `WifiForget`, ... | WiFi station calls (`wifi_sta.cpp`) |
+| `Serial` | The Serial screen's Port, Mode or Baud: `serialConfigSet` (serial_port.cpp) gives them to core 1 through the debug slot, mutes or unmutes the log and saves `serial.cfg`; the row shows what took |
 | `Perf` | Toggles the F11 overlay |
 | `SoftReset`, `HardReset` | `menuRequestReset`, then `close()` |
 | `DebugRead`, `DebugPrint` | Reads the CPU, GIME and MMU state or a memory window **on core 1** (`debugRunOnCore1`, up to 500 ms), shows it or prints it to Serial |
@@ -419,6 +420,7 @@ A password typed on the WiFi screen is wiped from the model when the menu closes
 | `/coco/keyboard.cfg` | `lang=` keyboard language, `kjoy=` keyboard stick, Key Mapper bindings (`map`) |
 | `/coco/network.cfg` | `network=`, `ssid=`, `password=`, `debug=`, `drivewire=`, `dw_host=`, `dw_port=` |
 | `/coco/machine.cfg` | `cart=` |
+| `/coco/serial.cfg` | `port=`, `mode=`, `baud=`, `dest=` (the whole file: it is the Serial screen's alone) |
 | `/coco/dumps/` | `DUMPnnn-CPU.txt`, `DUMPnnn-RAM.txt` |
 
 Each save writes only the key changed and keeps every other line. RAM size, CPU, monitor,

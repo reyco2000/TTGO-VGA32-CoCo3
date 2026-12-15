@@ -32,17 +32,17 @@ void cartConfigLoad()
     if (!sdMount()) return;
     char* const buf = textBuffer(kMachineCfgMax + 1);
     if (!buf) {
-        Serial.println("machine.cfg: no memory to read it, no cartridge");
+        logPrintln("machine.cfg: no memory to read it, no cartridge");
         return;
     }
     bool fromTmp;
     const int n = sdConfigRead(kFile, buf, kMachineCfgMax, &fromTmp);
     const char* used = fromTmp ? "machine.cfg.tmp" : kFile;
     if (n < 0) {
-        Serial.printf("%s: unreadable, no cartridge\n", used);
+        logPrintf("%s: unreadable, no cartridge\n", used);
     } else if (n > 0) {
         cartCfgParse(buf, s_saved, sizeof s_saved);
-        Serial.printf("%s: cart %s\n", used, s_saved[0] ? s_saved : "none");
+        logPrintf("%s: cart %s\n", used, s_saved[0] ? s_saved : "none");
     }
     heap_caps_free(buf);
     memcpy(s_boot, s_saved, sizeof s_boot);
@@ -68,6 +68,6 @@ bool cartSave(const char* path)
     heap_caps_free(old);
     heap_caps_free(out);
     if (ok) snprintf(s_saved, sizeof s_saved, "%s", path);
-    Serial.printf("machine.cfg: cart %s for the next boot%s\n", path[0] ? path : "none", ok ? "" : ": save FAILED");
+    logPrintf("machine.cfg: cart %s for the next boot%s\n", path[0] ? path : "none", ok ? "" : ": save FAILED");
     return ok;
 }

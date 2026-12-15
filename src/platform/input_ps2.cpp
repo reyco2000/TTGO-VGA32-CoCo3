@@ -553,7 +553,7 @@ void inputBegin(Coco3& machine, KeyMapper& mapper)
     fabgl::PS2Controller::begin(fabgl::PS2Preset::KeyboardPort0_MousePort1);
     fabgl::Keyboard* const keyboard = fabgl::PS2Controller::keyboard();
     fabgl::Mouse* const mouse = fabgl::PS2Controller::mouse();
-    Serial.printf("ps2 keyboard: %s, mouse: %s (%u ms)\n", keyboard->isKeyboardAvailable() ? "found" : "not found",
+    logPrintf("ps2 keyboard: %s, mouse: %s (%u ms)\n", keyboard->isKeyboardAvailable() ? "found" : "not found",
                   mouse->isMouseAvailable() ? "found" : "not found", unsigned(millis() - t0));
 
 #ifdef VGA_STATS
@@ -561,7 +561,7 @@ void inputBegin(Coco3& machine, KeyMapper& mapper)
 #else
     if (xTaskCreatePinnedToCore(inputTask, "input", kInputStack, nullptr, kInputPriority, nullptr, kInputCore) != pdPASS)
 #endif
-        Serial.println("ps2: cannot start input task");    // past fatalHalt: emulation goes on without input
+        logPrintln("ps2: cannot start input task");    // past fatalHalt: emulation goes on without input
 }
 
 void inputSetMouseLeftJoystick(bool left)
@@ -614,7 +614,7 @@ void inputPrintStats()
 {
     const uint32_t busy = s_busyCycles.exchange(0, std::memory_order_relaxed);
     const uint32_t events = s_events.exchange(0, std::memory_order_relaxed);
-    Serial.printf("input core0Pct=%u.%02u events=%u stackFree=%u\n", unsigned(uint64_t(busy) / 240 / 10000),
+    logPrintf("input core0Pct=%u.%02u events=%u stackFree=%u\n", unsigned(uint64_t(busy) / 240 / 10000),
                   unsigned(uint64_t(busy) / 240 / 100 % 100), unsigned(events),
                   s_inputHandle ? unsigned(uxTaskGetStackHighWaterMark(s_inputHandle)) : 0u);
 }
