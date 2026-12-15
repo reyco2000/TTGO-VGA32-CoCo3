@@ -7,7 +7,6 @@
 ![ESP32](https://img.shields.io/badge/ESP32-PICO--D4-E7352C?logo=espressif&logoColor=white)
 ![PlatformIO](https://img.shields.io/badge/build-PlatformIO-F5822A?logo=platformio&logoColor=white)
 ![CPU](https://img.shields.io/badge/CPU-MC6809%20%7C%20HD6309-6E40C9)
-![Host tests](https://img.shields.io/badge/host%20tests-874%20passing-2EA44F)
 ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)
 
 ![CoCo 3 on the TTGO-VGA32](docs/images/TTGOVGACOCO.png)
