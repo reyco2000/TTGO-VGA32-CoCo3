@@ -5,6 +5,9 @@
 
   python3 tools/mame6309/regen.py [--mame PATH] [--roms DIR] [--keep]
 
+MAME defaults to $MAME, else `mame` on the PATH; the ROM directory defaults
+to $COCO_ROMS.
+
 Builds a throw-away rompath under /tmp from symlinks, runs MAME headless with
 runner.lua, converts each raw debugger trace into a reference file and checks
 it (end reached, cycles increasing, every executed mnemonic equal to the
@@ -235,13 +238,17 @@ def convert(p, scratch, problems, diffs, fcb_quirks, io_seen):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--mame", default="/home/reyco/proyectos/mame/mame")
-    ap.add_argument("--roms", default=os.environ.get("COCO_ROMS", "/home/reyco/roms"))
+    ap.add_argument("--mame", default=os.environ.get("MAME", "mame"),
+                    help="MAME binary (default: $MAME, else mame on the PATH)")
+    ap.add_argument("--roms", default=os.environ.get("COCO_ROMS"),
+                    help="CoCo ROM directory (default: $COCO_ROMS)")
     ap.add_argument("--keep", action="store_true", help="keep the /tmp scratch directory")
     ap.add_argument("--verbose", action="store_true", help="list operand spelling differences")
     ap.add_argument("--only", nargs="*", help="program names (default: all)")
     ap.add_argument("--from", dest="from_dir", help="convert the raw output kept in this scratch directory, don't run MAME")
     args = ap.parse_args()
+    if not args.from_dir and not args.roms:
+        ap.error("no ROM directory: set COCO_ROMS or pass --roms")
 
     plist = progs.programs()
     if args.only:
