@@ -585,7 +585,7 @@ extern PerfStats g_perf;        // written by core 1: read it through perfSnapsh
 // Core 1, once per frame. Averages over about a second, then publishes.
 void perfFrame(uint32_t emuUs, uint32_t waitUs, uint32_t cpuCycles);
 PerfStats perfSnapshot();
-void perfPrint();               // one line to Serial; not from core 1
+void perfPrint();               // one line to Serial; not from core 1; absent with -DNO_PERF_LOG
 // The overlay's top row: MHz, wall and emulation us per frame, idle %. Both from
 // core 0, as the formatting must stay off core 1. T18 calls the toggle on F11.
 void perfToggleOverlay();
