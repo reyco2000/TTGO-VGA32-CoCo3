@@ -265,6 +265,11 @@ tools/build_firmware.sh standalone     # the USB image only
 tools/build_firmware.sh bootloader     # the SD-card package only
 ```
 
+The script needs Linux, or WSL on Windows: it uses the GNU forms of `stat` and `sed`, so it
+does not run on macOS. On a fresh PlatformIO install, run `pio run -e ttgo` once first. The
+script checks for the ESP32 toolchain before it builds anything, and that first build is what
+downloads it.
+
 The script writes to `dist/` (git ignores it) and checks every image before it stages it:
 
 ```
