@@ -71,6 +71,10 @@ the VGA output, sound, keyboard, SD card and the F3 menu.
   terminal on the PC (Printer mode), and in Terminal mode the PC's keys come back in. 300 to
   9600 baud on the CoCo side. Or print to files on the card: one a job,
   `/coco/print/PRINT001.TXT` and on ([docs/serial.md](docs/serial.md)).
+  **The default is 600 baud**, BASIC's speed at power-on. If the CoCo software changes the
+  speed (for example `POKE 150,41` for 1200 in BASIC, or a terminal program's own setting),
+  set the same baud in Setup > Serial port (or `baud=` in `serial.cfg`). If the two differ,
+  the text comes out garbled and the `ferr` counter in `/api/status` goes up.
 
 ### The F3 menu and tools
 - **A full on-screen menu** in the Midnight style: icon tiles, drive cards, a file browser, and
