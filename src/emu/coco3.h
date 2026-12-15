@@ -12,6 +12,7 @@
 #include <cstdint>
 #include "emu/audio_ring.h"
 #include "emu/becker.h"
+#include "emu/bitbanger.h"
 #include "emu/config.h"
 #include "emu/cpu6809.h"
 #include "emu/gime.h"
@@ -75,6 +76,11 @@ public:
     // nothing changes. A machine setting, made once before the emulation task starts.
     void setBeckerEnabled(bool on) { beckerOn_ = on; }
     bool beckerEnabled() const { return beckerOn_; }
+    // The bitbanger port (emu/bitbanger.h, MAME coco.cpp pia1_pa_w / pia1_pb_r): mode and baud,
+    // on core 1 between frames or before the emulation task starts. Off is today's machine:
+    // TXD ignored, PB0 reads 0. Switching drops a frame under way either way; the rings stay.
+    void setSerial(SerialMode mode, uint32_t baud);
+    SerialMode serialMode() const { return serial.mode(); }
     // The Becker trace's stamp (becker.h setTrace): (frameCount << 16) | the scanline (0-261)
     // the CPU is running, set as each line starts; between frames, the last line's. It wraps
     // after 65536 frames (about 18 minutes at 60 Hz).
@@ -141,6 +147,12 @@ private:
     EMU_HOT uint8_t soundLevel();
     EMU_HOT void pushSample(int lineCycles);
     EMU_HOT void noteSound(int cycle);
+    // The bitbanger's paths, in flash (Becker's way, IRAM is tight): with the port off, all the
+    // IRAM code does is test serialOn_ once a line and txMask_ once a PA write.
+    static void onSerialNote(void* self, int cycle);
+    int serialLine(int budget);
+    int rxPieces(int budget);
+    void setRxLevel(bool level) { rxLevel_ = level ? 1 : 0; pia1.setPbInput(uint8_t((pia1.pbInput() & 0xFE) | rxLevel_)); }
     static EMU_HOT void onSoundNote(void* self, int cycle);
 
     static void onPia0Port(void* self, uint8_t);
@@ -173,6 +185,18 @@ private:
     bool    pakIn_ = false;             // a ROM pak in the slot: its CART line is Q
     bool    cartLine_ = false;          // the CART line's level, MAME coco_cartridge_line::line
     uint32_t traceStamp_ = 0;           // traceStamp()
+    // The bitbanger (setSerial). Off leaves them all 0/false, so onPia1Pa's one compare never
+    // differs and runFrame's one test (serialOn_) is never taken.
+    uint8_t txMask_ = 0;                // 0x02 with the port on: the PA bit that is TXD
+    uint8_t txBits_ = 0;                // PA & txMask_ as last seen
+    bool    txEdge_ = false;            // a TXD edge waits for its cycle note
+    bool    serialOn_ = false;
+    bool    rxOn_ = false;              // Terminal: RXD carries the rx ring
+    bool    rxBusy_ = false;            // an rx frame is in flight: rxPieces splits the line
+    uint8_t rxLevel_ = 0;               // PB0
+    uint8_t lineShift_ = 16;            // a CPU cycle in 16.16 E clocks: 1 << 16 normal, 1 << 15 fast
+    int     pieceBase_ = 0;             // cycles of this line run before the current run() call (rxPieces)
+    uint32_t lineT_ = 0;                // E-clock time (16.16, wrapping) at this line's start
 #ifdef GIME_TRACE
     uint16_t traceLine_ = 0;            // line of the frame the CPU is running
     void traceWrite(uint16_t a, uint8_t v);
@@ -183,6 +207,8 @@ public:
     // Its rings are shared with core 0's DriveWire client. Last, so its 2.5 KB don't push
     // the other members' offsets past the short load/store forms in the IRAM code.
     Becker becker;
+    // Its rings are shared with core 0's serial pump (Task 70). Last too, for the same reason.
+    Bitbanger serial;
 };
 
 // The interpreter's IRAM entry points (see the notes in cpu6809.h).

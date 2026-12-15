@@ -129,6 +129,13 @@ void Coco3::reset(bool hard, ClearMode clear)
     soundNow_ = soundLevel();
     soundAt_ = 0;
     soundSum_ = 0;
+    // The bitbanger: TXD is PA1, high now; a frame under way either side is dropped.
+    txBits_ = uint8_t(pia1.paOutput() & txMask_);
+    txEdge_ = false;
+    serial.lineReset(txBits_ != 0 || !serialOn_);
+    rxBusy_ = false;
+    rxLevel_ = rxOn_ ? 1 : 0;
+    pieceBase_ = 0;
     refreshPia0Inputs();
 
     // The pak's device_reset: bank 0 (coco_pak_banked), and the CART line set to Q.
@@ -192,8 +199,8 @@ EMU_HOT void Coco3::refreshPia0Inputs()
     pia0PaScan_ = scan.paIn;
     refreshComparator();
     pia0.setPbInput(scan.pbIn);
-    // MAME pia1_pb_r: RAMSZ, with more than 32K fitted, follows PIA0 PB6.
-    pia1.setPbInput((pb & 0x40) ? 0x04 : 0x00);
+    // MAME pia1_pb_r: RAMSZ, with more than 32K fitted, follows PIA0 PB6; PB0 is RXD.
+    pia1.setPbInput(uint8_t(((pb & 0x40) ? 0x04 : 0x00) | rxLevel_));
 
     if (scan.anyPressed != prevAnyPressed_) {
         prevAnyPressed_ = scan.anyPressed;
@@ -233,6 +240,30 @@ void Coco3::onPia1Pa(void* self, uint8_t v)
     m->dac_ = uint8_t(v >> 2);
     m->cpu.requestCycleNote();
     m->refreshComparator();
+    // MAME pia1_pa_w: PA1 is TXD. Its edge is timed by the cycle note just asked for (onSerialNote).
+    // With the port off txMask_ is 0 and this never differs.
+    const uint8_t tx = uint8_t(v & m->txMask_);
+    if (__builtin_expect(tx != m->txBits_, 0)) {
+        m->txBits_ = tx;
+        m->txEdge_ = true;
+    }
+}
+
+void Coco3::setSerial(SerialMode mode, uint32_t baud)
+{
+    serial.setMode(mode);
+    serial.setBaud(baud);
+    serialOn_ = mode != SerialMode::Off;
+    rxOn_ = mode == SerialMode::Terminal;
+    txMask_ = serialOn_ ? 0x02 : 0x00;
+    txBits_ = uint8_t(pia1.paOutput() & txMask_);
+    txEdge_ = false;
+    serial.lineReset(txBits_ != 0 || !serialOn_);
+    rxBusy_ = false;
+    lineShift_ = gime.fastClock() ? 15 : 16;
+    pieceBase_ = 0;
+    cpu.setCycleNoteHandler(serialOn_ ? onSerialNote : onSoundNote, this);
+    setRxLevel(rxOn_);
 }
 
 void Coco3::onPia1Pb(void* self, uint8_t v)
@@ -462,6 +493,81 @@ EMU_HOT void Coco3::noteSound(int cycle)
     soundNow_ = soundLevel();
 }
 
+// --------------------------------------------------------------------------
+//  The bitbanger (emu/bitbanger.h)
+// --------------------------------------------------------------------------
+
+// The cycle note's handler with the port on (setSerial swaps it in for onSoundNote): the cycle
+// made line-relative (serialLine may run a line in pieces), then a TXD edge onPia1Pa saw, at
+// the cycle its instruction ended, then the sound's note as with the port off. An edge left
+// pending at the end of a run() is noted at the start of the next, cycle 0 of the next piece or
+// line: the same instant, give or take the last instruction's overshoot.
+void Coco3::onSerialNote(void* self, int cycle)
+{
+    auto* m = static_cast<Coco3*>(self);
+    cycle += m->pieceBase_;
+    if (m->txEdge_) {
+        m->txEdge_ = false;
+        m->serial.txEdge(m->lineT_ + (uint32_t(cycle) << m->lineShift_), m->txBits_ != 0);
+    }
+    m->noteSound(cycle);
+}
+
+// A line's CPU run with the port on, in place of runFrame's own. The line's cycle size first,
+// from the rate its budget was taken at. While an rx frame is in flight the budget goes in
+// pieces that end at each cell edge, PB0 set before each; a held CPU reads nothing, so it gets
+// the line whole. Then the clock moves on by the cycles run, the TX decoder takes the samples
+// that fell in the line, and in Terminal mode the rx frame moves on, or the next waiting byte
+// starts at the line's end.
+int Coco3::serialLine(int budget)
+{
+    // A $FFD8/$FFD9 write mid-line reaches the decoder at the next line, as it reaches the CPU:
+    // the line's budget is fixed in cycles at the rate the line started with, so this stamping
+    // matches the machine's own model (video, sound, timer). Against real hardware the rest of
+    // that one line is at the wrong scale: at most ~57 cycles, so at most ~28.5 E of error, once
+    // per switch. At 9600 baud (a cell is 93.2 E) that moves one sample by under 31% of a cell,
+    // inside the 50% margin; only at 19200 can the one byte that spans a switch be lost. Doing
+    // better needs a hook on the GIME write in IRAM (writeHigh) and would put the decoder out of
+    // step with the CPU's line, so it isn't done.
+    lineShift_ = gime.fastClock() ? 15 : 16;
+    int used = 0;
+    if (hold_) used = holdLine(budget);
+    else if (!rxBusy_) used = runCoco3Cpu(cpu, budget);
+    else used = rxPieces(budget);
+    lineT_ += uint32_t(used) << lineShift_;
+    if (serial.txBusy()) serial.txPoll(lineT_);
+    // A byte after an idle gap starts at a line's end: up to a line (57 E, ~64 us) after core 0
+    // pushed it. That push isn't tied to emulated time anyway (it comes from the host over USB,
+    // ms of jitter), so the line adds nothing a receiver could see: it syncs on the falling
+    // edge. Inside a burst, rxStep chains the next byte at the exact end of the stop bit.
+    if (rxOn_ && (rxBusy_ || (serial.rxWaiting() && serial.rxStart(lineT_)))) {
+        rxBusy_ = serial.rxStep(lineT_);
+        setRxLevel(serial.rxLevel());
+    }
+    return used;
+}
+
+int Coco3::rxPieces(int budget)
+{
+    int used = 0;
+    while (used < budget) {
+        int piece = budget - used;
+        if (rxBusy_) {
+            const uint32_t now = lineT_ + (uint32_t(used) << lineShift_);
+            rxBusy_ = serial.rxStep(now);
+            setRxLevel(serial.rxLevel());
+            if (rxBusy_) {
+                const uint32_t toEdge = (serial.rxEdgeAt() - now + (1u << lineShift_) - 1) >> lineShift_;
+                if (toEdge < uint32_t(piece)) piece = int(toEdge);
+            }
+        }
+        pieceBase_ = used;
+        used += runCoco3Cpu(cpu, piece);
+    }
+    pieceBase_ = 0;
+    return used;
+}
+
 // One sample a line, the level averaged over the line. A point sample would move every
 // edge of a tone to a line boundary, 64 us of jitter that repeats and folds high harmonics
 // down as inharmonic tones, heard as steady tics. The average keeps where in the line the
@@ -491,7 +597,8 @@ EMU_HOT void Coco3::runFrame()
         const int budget = accum_ >> 16;
         int used = 0;
         if (budget > 0) {
-            used = __builtin_expect(hold_ != 0, 0) ? holdLine(budget) : runCoco3Cpu(cpu, budget);
+            if (__builtin_expect(serialOn_, 0)) used = serialLine(budget);
+            else used = __builtin_expect(hold_ != 0, 0) ? holdLine(budget) : runCoco3Cpu(cpu, budget);
             accum_ -= int32_t(used) * 0x10000;
             total += uint32_t(used);
         }
