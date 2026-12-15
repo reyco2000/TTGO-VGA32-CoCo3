@@ -154,6 +154,7 @@ bool serialConfigApply(const SerialCfg& cfg)
     // way when the file goes out of the output ends at the pump's next wake.
     s_pump.store(pumpOf(cfg), std::memory_order_release);
     xSemaphoreGive(s_pumpLock);
+    if (was.on != cfg.on || was.dest != cfg.dest) printFileSettingsChanged();
     const bool wasMuted = serialMutesLog(was), mute = serialMutesLog(cfg);
     if (!mute && wasMuted) logSetMuted(false);
     logCfg("serial", cfg);

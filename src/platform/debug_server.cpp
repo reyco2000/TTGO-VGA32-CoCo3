@@ -324,7 +324,7 @@ esp_err_t hStatus(httpd_req_t* req)
     j.key("tx").u(sb.txBytes()).key("rx").u(serialRxBytes()).key("ferr").u(sb.framingErrors());
     j.key("tx_drops").u(sb.txDropped()).key("rx_drops").u(sb.rxDropped());
     j.key("job").b(pf.job).key("file").s(pf.file).key("file_bytes").u(pf.bytes).key("file_drops").u(pf.drops);
-    j.key("file_state").s(pf.full ? "full" : pf.error ? "error" : pf.job ? "open" : "idle").close('}');
+    j.key("file_state").s(pf.state).close('}');
     j.close('}');
     return sendOut(req, j);
 }

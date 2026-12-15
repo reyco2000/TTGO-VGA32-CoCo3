@@ -43,7 +43,8 @@ dest=file
 - `port=off|on`, `dest=console|file|both`, `mode=printer|terminal`,
   `baud=300|600|1200|2400|4800|9600`.
 - `port=console`, as the first version wrote it, reads as `on`; with no `dest=` line its bytes
-  go to the console, as before. The menu writes `port=on`.
+  go to the console, as before. The menu writes `port=on`. An older firmware (before print to
+  file) reads `port=on` as a bad value, so it treats the port as Off.
 
 A missing file or a missing line gives that setting's default (Off, Console, Printer, 600). A
 line with a bad value is skipped: the key keeps an earlier good line's value, or else its
@@ -81,29 +82,40 @@ LLIST
 The listing goes into `/coco/print/PRINT001.TXT` on the card; the next listing into
 `PRINT002.TXT`, and so on.
 
-- **A job a file.** A print job starts at the CoCo's first byte and ends after **5 s with no
-  output**: the file is then closed and complete on the card. Wait those 5 s before taking the
-  card out (or switching the board off). Two `LLIST`s less than 5 s apart go into one file.
-  Setting Output away from File, or Port to Off, ends the job at once.
+- **One file per job.** A print job starts at the CoCo's first byte and ends after **5 s with
+  no output**: the rest of its bytes are then written and the file is complete. Two `LLIST`s
+  less than 5 s apart go into one file. Setting Output away from File, or Port to Off, ends the
+  job at once.
+- **What is on the card.** The bytes are written 512 at a time, each write opening the file,
+  appending and closing it, so everything written so far is on the card. Bytes not yet
+  written (less than 512, or the end of a job within its 5 s) are lost if the board is switched
+  off or the card is taken out: wait 5 s after the last byte.
 - **Where.** `/coco/print/` is made when the first job starts. The number is the first one
   from 001 to 999 that no file in the folder has at the job's first byte; delete or move the
-  files you have read and the numbers come free again. A file there is never written over.
+  files you have read and the numbers come free again. A file there is never written over:
+  if one turns up under the number picked (the folder read cut short), the next free number
+  is taken.
 - **Raw bytes.** What the CoCo sends goes in as is: BASIC ends lines with CR alone (`\r`), so a
   PC text editor may show the listing on one line. `tr '\r' '\n' < PRINT001.TXT` or an editor
   that takes Mac line ends shows it right.
 - **999 files.** With PRINT001.TXT to PRINT999.TXT all there, a job writes nothing: its bytes are
   dropped and counted (`file_drops`), the log says so once, Setup's row reads `File full ...`
   and `/api/status` `serial.file_state` is "full". Make room in the folder; the next job
-  starts a file again.
+  starts a file again, and `full` clears then (or at once when Output or Port changes).
 - **No card, a card error.** The job's bytes are dropped and counted, with one log line a
-  job; the CoCo never waits. The next job tries again.
+  job; the CoCo never waits. The next job tries again. A write also fails, the same way, when
+  the board's internal memory is too low for the card driver's 512-byte transfer buffer (it
+  can be, for a moment, while NitrOS-9 boots).
 - **The log stays on the console** with Output File: only the CoCo's bytes to the console
   silence it (Console or Both). In Terminal mode the PC's bytes still come from the console,
   whatever Output says.
 - **Speed.** The CoCo's bytes wait in a 4 KB buffer (4 s at 9600 baud) and are written 512
   bytes at a time, the rest at the job's end. A card that stalls longer than that loses
-  bytes, counted in `file_drops`. The SD card's own open files count: with four disk images
-  mounted the card has no file free for the job, and it is dropped as a card error.
+  bytes, counted in `file_drops`.
+- **Open files.** The card has four file slots, and each mounted disk image (floppy or hard
+  disk) keeps one. A print write takes one only while it runs, so printing works with up to
+  three images mounted. With four mounted there is no slot free: the job is dropped as a card
+  error (and the menu's saves to the card fail too).
 
 ## Terminal mode
 

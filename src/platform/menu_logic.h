@@ -2989,7 +2989,7 @@ private:
             static const uint8_t kIcon[] = {ROW_ICON_CHIP, ROW_ICON_SD, ROW_ICON_PAGE, ROW_ICON_SPEEDO};
             static const char* const kHelp[][2] = {
                 {"The CoCo's serial port (bitbanger): off or on.", "ENTER, LEFT or RIGHT switch it. Applies at once."},
-                {"Console: USB console. File: /coco/print/PRINTnnn.TXT.", "A file a job, closed 5 s after the last byte."},
+                {"Console: USB console. File: /coco/print/PRINTnnn.TXT.", "One file per job, closed 5 s after the last byte."},
                 {"Printer: LLIST and PRINT#-2 out. Terminal: input as well.", "ENTER, LEFT or RIGHT switch it. Applies at once."},
                 {"The CoCo side's speed, 8N1. The console is 115200.", "LEFT and RIGHT step through them. Saved on the card."},
             };

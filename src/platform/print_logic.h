@@ -15,8 +15,10 @@
 // has at the job's first byte. Raw bytes, no translation.
 //
 //   Idle --first byte--> Scanning --list read--> Opening --open--> Open --5 s idle--> Closing --> Idle
-//                            |                      |                |  (writes 512 B chunks, the
-//                            +-- 999 taken: Full ---+-- card error --+   rest at the end)
+//                            |                ^     | |              |  (writes 512 B chunks, the
+//                            |                +-----+ | name there:  |   rest at the end)
+//                            |               the next free number    |
+//                            +-- 999 taken: Full -----+-- card error +
 //                                          \________________________/
 //                                                       v
 //                                Dropping (bytes counted, never written) --5 s idle--> Idle
@@ -24,6 +26,10 @@
 // The bytes wait in a ring the caller gives (PSRAM on the board); a byte that finds it full
 // is dropped and counted, as is every byte of a job that hit 999 files or a card error. One
 // card operation at a time: next() hands it out, done() takes its result.
+//
+// The file is not held open across the job (print_file.cpp): Open creates it, empty, and each
+// Write opens it to append, writes and closes, so each chunk is on the card when it is done
+// and no FATFS file slot is taken between writes. Close is then only the job's end.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -81,11 +87,13 @@ private:
 };
 
 // A card operation. Scan: read the folder (made first if missing) into used(), kScanStep
-// entries a step; first is the step that opens it. Open: create PRINTnnn.TXT (number), never
-// over a file there. Write: data, len bytes. Close: close and flush the file.
+// entries a step (a read error ends the list: Open's Exists covers a name it missed); first
+// is the step that opens it. Open: create PRINTnnn.TXT (number), never over a file there.
+// Write: data, len bytes to the end of file number. Close: the job's end.
 enum class Op : uint8_t { None, Scan, Open, Write, Close };
-// Ok; More (a scan step with entries left); Failed (no card, a card error, the file there).
-enum class Result : uint8_t { Ok, More, Failed };
+// Ok; More (a scan step with entries left); Exists (Open: that name is there, so the next free
+// number is tried); Failed (no card, a card error).
+enum class Result : uint8_t { Ok, More, Exists, Failed };
 struct Request {
     Op op = Op::None;
     bool first = false;
@@ -159,6 +167,7 @@ public:
         case State::Open:
             if (count_ >= kChunk || (count_ && idle)) {
                 q.op = Op::Write;
+                q.number = number_;
                 q.data = buf_ + rd_;
                 size_t len = count_ < kChunk ? count_ : kChunk;
                 if (len > cap_ - rd_) len = cap_ - rd_;
@@ -194,15 +203,14 @@ public:
         case Op::Scan:
             if (r == Result::More) return;
             if (r == Result::Failed) return fail(false);
-            number_ = used_.firstFree();
-            if (!number_) {
-                full_ = true;
-                event_ = Event::Full;
-                return drop();
-            }
-            state_ = State::Opening;
-            return;
+            return pickNumber();
         case Op::Open:
+            if (r == Result::Exists) {
+                // Missed by the scan (a read error cut it short): the next free one, never a
+                // rescan. Bounded: each try marks one more of the 999.
+                used_.mark(number_);
+                return pickNumber();
+            }
             if (r != Result::Ok) return fail(false);
             fileName(number_, name_, sizeof name_);
             bytes_ = 0;
@@ -234,6 +242,9 @@ public:
         }
     }
 
+    // The settings changed (Output, Port): the last job's full and error no longer stand.
+    void clearFlags() { full_ = error_ = false; }
+
     Event takeEvent()
     {
         const Event e = event_;
@@ -260,6 +271,18 @@ public:
     int number() const { return number_; }
 
 private:
+    // After the scan, or a name found there at Open: the first free number, or Full.
+    void pickNumber()
+    {
+        number_ = used_.firstFree();
+        if (!number_) {
+            full_ = true;
+            event_ = Event::Full;
+            return drop();
+        }
+        full_ = false;
+        state_ = State::Opening;
+    }
     // A card error: the job's bytes go nowhere until it ends. open: a file is open, closed first.
     void fail(bool open)
     {

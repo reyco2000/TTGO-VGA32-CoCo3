@@ -69,9 +69,10 @@ in what it sent, `tx_drops` bytes it sent that found the ring full, `rx_drops` c
 that found the ring full; and the print to file: `job` true from a job's first byte to its end
 (5 s with no byte), `file` the file now or the last one (`PRINT001.TXT`, "" before the first),
 `file_bytes` written to it, `file_drops` bytes dropped since boot (the 4 KB buffer full, 999
-files, or a card error), `file_state` "idle", "open" (a job under way), "full" (the last job
-found 999 files) or "error" (the last job had a card error); "full" and "error" stay until a
-file opens).
+files, or a card error), `file_state` "idle", "scanning" (a job reading the folder; `file` is
+still the last job's), "opening", "open" (`file` is the job's), "full" (the last job found 999
+files) or "error" (the last job had a card error); "full" stays until a job finds a free
+number, "error" until a file opens, and both clear when Output or Port changes).
 
 ### GET /api/log
 

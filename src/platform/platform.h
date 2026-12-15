@@ -264,14 +264,20 @@ void printFileFeed(const uint8_t* p, size_t n);
 void printFileTick(bool toFile);
 struct PrintFileStatus {
     bool job = false;           // a job under way (first byte to 5 s with none)
-    bool full = false;          // the last job found 999 files; until a file opens
+    bool full = false;          // the last job found 999 files; until a job finds a free number
     bool error = false;         // the last job had a card error; until a file opens
+    // Both clear on a settings change too (printFileSettingsChanged).
+    // "idle", "scanning" (reading the folder), "opening", "open" (file is the job's), "full"
+    // or "error" (the last job's, while it drops and after it): a string literal.
+    const char* state = "idle";
     uint32_t bytes = 0;         // written to file
     uint32_t drops = 0;         // bytes dropped since boot (ring full, 999 files, card error)
     char file[13] = "";         // the file now or the last one; "" before the first
 };
 // Any task: a copy, at most one pump wake old.
 PrintFileStatus printFileStatus();
+// serialConfigApply: Output or Port changed, so the last job's full and error are cleared.
+void printFileSettingsChanged();
 // diskTask only: the operation printFileTick queued (diskPrintSubmit).
 void printFileServe();
 

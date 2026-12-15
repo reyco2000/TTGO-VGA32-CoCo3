@@ -11,6 +11,7 @@
 #include <unity.h>
 #include <strings.h>
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -27,9 +28,11 @@ namespace {
 // A card in memory: the print folder's names, the files written, and failures to order.
 struct Card {
     std::vector<std::string> names;             // the folder, in directory order
+    size_t listed = SIZE_MAX;                   // how many of names a scan sees (a read error)
     std::vector<std::string> files;             // what each file opened holds, in open order
     std::vector<size_t> writes;                 // each write's length
     bool open = false;
+    int opensOver = 0;
     size_t scanAt = 0;
     int scans = 0;
     bool failScan = false, failOpen = false, failWrite = false, failClose = false;
@@ -42,18 +45,22 @@ struct Card {
             if (q.first) scanAt = 0;
             scans++;
             if (failScan) return Result::Failed;
+            const size_t end = std::min(listed, names.size());
             for (int k = 0; k < kScanStep; k++) {
-                if (scanAt == names.size()) return Result::Ok;
+                if (scanAt >= end) return Result::Ok;
                 j.used().markName(names[scanAt++].c_str());
             }
-            return scanAt == names.size() ? Result::Ok : Result::More;
+            return scanAt >= end ? Result::Ok : Result::More;
         }
         case Op::Open: {
             TEST_ASSERT_FALSE(open);
             char n[kNameSize];
             fileName(q.number, n, sizeof n);
             for (const std::string& s : names)
-                if (strcasecmp(s.c_str(), n) == 0) TEST_FAIL_MESSAGE("opened over a file there");
+                if (strcasecmp(s.c_str(), n) == 0) {
+                    opensOver++;
+                    return Result::Exists;      // O_EXCL: never over a file there
+                }
             if (failOpen) return Result::Failed;
             names.push_back(n);
             files.emplace_back();
@@ -63,6 +70,7 @@ struct Card {
         case Op::Write:
             TEST_ASSERT_TRUE(open);
             TEST_ASSERT_TRUE(q.len > 0 && q.len <= kChunk);
+            TEST_ASSERT_EQUAL_INT(j.number(), q.number);
             if (failWrite) return Result::Failed;
             files.back().append(reinterpret_cast<const char*>(q.data), q.len);
             writes.push_back(q.len);
@@ -79,7 +87,7 @@ struct Card {
     // What the board's tick does: every operation now runs to its end, until none is left.
     void pump(Job& j, uint32_t now)
     {
-        for (int guard = 0; guard < 1000; guard++) {
+        for (int guard = 0; guard < 5000; guard++) {
             const Request q = j.next(now);
             if (q.op == Op::None) return;
             j.done(run(j, q));
@@ -391,6 +399,70 @@ void test_end_closes_at_once()
     TEST_ASSERT_TRUE(r.card.open);
 }
 
+// A scan cut short (a read error looks like the list's end): the open finds the names it
+// missed and takes the next free number each time, without a rescan; never over a file.
+void test_open_collision_takes_the_next_number()
+{
+    Rig r;
+    char n[kNameSize];
+    for (int i = 1; i <= 5; i++) {
+        fileName(i, n, sizeof n);
+        r.card.names.push_back(n);
+    }
+    r.card.listed = 2;                          // the scan sees PRINT001 and PRINT002 only
+    r.feed("JOB", 0);
+    r.card.pump(r.job, 0);
+    TEST_ASSERT_EQUAL_INT(1, r.card.scans);
+    TEST_ASSERT_EQUAL_INT(3, r.card.opensOver);
+    TEST_ASSERT_EQUAL_STRING("PRINT006.TXT", r.job.name());
+    TEST_ASSERT_FALSE(r.job.error());
+    r.card.pump(r.job, 5000);
+    TEST_ASSERT_EQUAL_STRING("JOB", r.card.files[0].c_str());
+    TEST_ASSERT_EQUAL_UINT32(0, r.job.drops());
+    // Every name there but missed by the scan: the tries end in Full, not a loop.
+    Rig f;
+    for (int i = 1; i <= kMaxFiles; i++) {
+        fileName(i, n, sizeof n);
+        f.card.names.push_back(n);
+    }
+    f.card.listed = 0;
+    f.feed("X", 0);
+    f.card.pump(f.job, 0);
+    TEST_ASSERT_EQUAL_INT(kMaxFiles, f.card.opensOver);
+    TEST_ASSERT_TRUE(f.job.full());
+    TEST_ASSERT_EQUAL_UINT32(1, f.job.drops());
+}
+
+// full clears as soon as a later job finds a free number, and on clearFlags (a settings
+// change); error too.
+void test_full_and_error_clear()
+{
+    Rig r;
+    char n[kNameSize];
+    for (int i = 1; i <= kMaxFiles; i++) {
+        fileName(i, n, sizeof n);
+        r.card.names.push_back(n);
+    }
+    r.feed("A", 0);
+    r.card.pump(r.job, 0);
+    TEST_ASSERT_TRUE(r.job.full());
+    r.job.clearFlags();
+    TEST_ASSERT_FALSE(r.job.full());
+    r.card.pump(r.job, 5000);
+    r.feed("B", 6000);
+    r.card.pump(r.job, 6000);
+    TEST_ASSERT_TRUE(r.job.full());
+    r.card.pump(r.job, 11000);
+    r.card.names.pop_back();                    // PRINT999 freed
+    r.card.failOpen = true;                     // found a number, then the open fails
+    r.feed("C", 12000);
+    r.card.pump(r.job, 12000);
+    TEST_ASSERT_FALSE(r.job.full());
+    TEST_ASSERT_TRUE(r.job.error());
+    r.job.clearFlags();
+    TEST_ASSERT_FALSE(r.job.error());
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -404,5 +476,7 @@ int main(int, char**)
     RUN_TEST(test_ring_full_drops_and_counts);
     RUN_TEST(test_one_operation_at_a_time_and_the_ring_wraps);
     RUN_TEST(test_end_closes_at_once);
+    RUN_TEST(test_open_collision_takes_the_next_number);
+    RUN_TEST(test_full_and_error_clear);
     return UNITY_END();
 }
