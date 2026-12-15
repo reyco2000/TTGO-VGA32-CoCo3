@@ -313,20 +313,25 @@ esp_err_t hStatus(httpd_req_t* req)
     j.key("joy").open('{').key("axis").open('[');
     for (int i = 0; i < 4; i++) j.u(g_machine.joy.axis[i]);
     j.close(']').key("buttons").u(g_machine.joy.buttons).close('}');
-    // The bitbanger port (Task 70): the settings, and the counters core 1 and the pump keep
-    // (emu/bitbanger.h; each read once, a moment stale at worst).
+    // The bitbanger port (Tasks 70 and 71): the settings, the counters core 1 and the pump keep
+    // (emu/bitbanger.h; each read once, a moment stale at worst), and the print job's
+    // (print_file.cpp; a copy at most a pump wake old).
     const SerialCfg sc = serialConfig();
     const Bitbanger& sb = g_machine.serial;
-    j.key("serial").open('{').key("port").s(sc.console ? "console" : "off");
+    const PrintFileStatus pf = printFileStatus();
+    j.key("serial").open('{').key("port").s(sc.on ? "on" : "off").key("dest").s(serialDestCode(sc.dest));
     j.key("mode").s(sc.terminal ? "terminal" : "printer").key("baud").u(sc.baud);
     j.key("tx").u(sb.txBytes()).key("rx").u(serialRxBytes()).key("ferr").u(sb.framingErrors());
-    j.key("tx_drops").u(sb.txDropped()).key("rx_drops").u(sb.rxDropped()).close('}');
+    j.key("tx_drops").u(sb.txDropped()).key("rx_drops").u(sb.rxDropped());
+    j.key("job").b(pf.job).key("file").s(pf.file).key("file_bytes").u(pf.bytes).key("file_drops").u(pf.drops);
+    j.key("file_state").s(pf.state).close('}');
     j.close('}');
     return sendOut(req, j);
 }
 
 // GET /api/log (Task 70): the last log lines (log.h's ring, 4 KB), plain text, oldest first.
-// With serial.cfg port=console they no longer reach the console, so this is where they are.
+// With the CoCo's bytes on the console (serial.cfg port=on, dest=console or both) they no
+// longer reach the console, so this is where they are.
 esp_err_t hLog(httpd_req_t* req)
 {
     static_assert(kOutMax >= kLogRingSize, "the whole ring fits the reply buffer");

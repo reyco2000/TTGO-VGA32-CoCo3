@@ -56,7 +56,7 @@ constexpr uint32_t kDiskStack = 4096;       // long file names go on the stack: 
 constexpr TickType_t kFlushAfter = pdMS_TO_TICKS(500);
 constexpr size_t kMaxPath = 128;
 
-enum class MsgKind : uint8_t { Sector, VhdIo, FlushAll, Mount, Unmount, VhdMount, VhdUnmount };
+enum class MsgKind : uint8_t { Sector, VhdIo, FlushAll, Mount, Unmount, VhdMount, VhdUnmount, Print };
 
 struct DiskMsg {
     MsgKind kind;
@@ -67,9 +67,11 @@ struct DiskMsg {
 #endif
 };
 
-// One floppy and one hard disk I/O from core 1, and at most one from a caller holding
-// s_callers, can be queued: a full queue can't really happen, and if it did submit() says
-// no and Wd1793 or Vhd tries again on the next emulated line, with nothing lost.
+// One floppy and one hard disk I/O from core 1, at most one from a caller holding
+// s_callers, and at most one print-to-file operation (print_file.cpp waits for each one's
+// answer before the next) can be queued: a full queue can't really happen, and if it did
+// submit() says no and Wd1793 or Vhd tries again on the next emulated line, and the print
+// job on the next pump wake, with nothing lost.
 constexpr int kQueueDepth = 4;
 StaticQueue_t s_queueCtl;
 uint8_t s_queueStore[kQueueDepth * sizeof(DiskMsg)];
@@ -378,6 +380,11 @@ void serve(const DiskMsg& m)
         s_vhdPort.answer.complete(res != SectorResult::Failed);
         return;
     }
+    case MsgKind::Print:
+        // One operation of a print job (Task 71): a folder read step, an open, a 512-byte
+        // write or a close. Its answer is print_file.cpp's, not s_ctlDone.
+        printFileServe();
+        return;
     case MsgKind::FlushAll:
         flushAll();
         break;
@@ -539,6 +546,13 @@ bool diskFlushAll(uint32_t waitMs)
     control(MsgKind::FlushAll);
     xSemaphoreGive(s_callers);
     return true;
+}
+
+bool diskPrintSubmit()
+{
+    if (!s_queue) return false;
+    const DiskMsg m{MsgKind::Print, {}, {}};
+    return xQueueSend(s_queue, &m, 0) == pdTRUE;
 }
 
 namespace {

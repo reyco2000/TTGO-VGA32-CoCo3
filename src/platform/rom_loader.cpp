@@ -195,7 +195,7 @@ void freeRoms(RomSet& roms)
 
 void fatalHalt(const char* msg)
 {
-    // The machine never runs: the console is the log's again (serial.cfg port=console muted it).
+    // The machine never runs: the console is the log's again (serial.cfg port=on, dest=console or both muted it).
     logSetMuted(false);
     logPrintln(msg);
 

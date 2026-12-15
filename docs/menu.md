@@ -124,7 +124,7 @@ then repaints:
 | `Memory`, `Cpu` | Stores the new RAM size and CPU in `g_ramBlocks` and `g_cpuModel`, then asks for a hard reset; core 1 applies them |
 | `Network`, `DebugToggle`, `DwToggle`, `DwSave`, `DwRestart` | Writes the key changed to `network.cfg`, every other line kept; restarts on request |
 | `WifiScan`, `WifiConnectNew`, `WifiConnectSaved`, `WifiDisconnect`, `WifiForget`, ... | WiFi station calls (`wifi_sta.cpp`) |
-| `Serial` | The Serial screen's Port, Mode or Baud: `serialConfigApply` (serial_port.cpp) gives them to core 1 through the debug slot, drops the rx bytes waiting, mutes or unmutes the log; the row shows what took. `serial.cfg` is saved once the value settles (1 s), on leaving the screen or on close |
+| `Serial` | The Serial screen's Port, Output, Mode or Baud: `serialConfigApply` (serial_port.cpp) gives them to core 1 through the debug slot, drops the rx bytes waiting, mutes or unmutes the log (muted only while Output sends to the console); the row shows what took. `serial.cfg` is saved once the value settles (1 s), on leaving the screen or on close. Setup's summary also says `full` while the print folder has 999 files (`setSerialFileFull`, polled in `menuPoll`) |
 | `Perf` | Toggles the F11 overlay |
 | `SoftReset`, `HardReset` | `menuRequestReset`, then `close()` |
 | `DebugRead`, `DebugPrint` | Reads the CPU, GIME and MMU state or a memory window **on core 1** (`debugRunOnCore1`, up to 500 ms), shows it or prints it to Serial (not sent while the serial port has the console, see [serial.md](serial.md)) |

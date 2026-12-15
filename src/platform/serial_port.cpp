@@ -6,7 +6,8 @@
 //  Written by Reinaldo Torres & Claude Code Opus 5.5
 // ----------------------------------------------------------------------------
 //  The CoCo's bitbanger port on the TTGO's console (Task 70, docs/serial.md): serial.cfg,
-//  the settings to core 1, and the pump between the emu's rings (emu/bitbanger.h) and UART0.
+//  the settings to core 1, and the pump between the emu's rings (emu/bitbanger.h), UART0 and
+//  the print job (Task 71, print_file.cpp).
 // ============================================================================
 #include <Arduino.h>
 #include <atomic>
@@ -27,8 +28,10 @@ constexpr size_t kPumpChunk = 64;           // bytes a step, each way; a stack b
 // menu), read by those and the debug server's task: copied in and out under s_cfgMux.
 SerialCfg s_cfg;
 portMUX_TYPE s_cfgMux = portMUX_INITIALIZER_UNLOCKED;
-// What the pump does: 0 off, 1 console printer, 2 console terminal. Written by whoever applies
-// a setting (sysTask at boot, inputTask from the menu), read by the pump (sysTask).
+// What the pump does: 0 off, else the mode (kPumpPrinter or kPumpTerminal) and where the
+// CoCo's bytes go (kPumpConsole, kPumpFile, or both). Written by whoever applies a setting
+// (sysTask at boot, inputTask from the menu), read by the pump (sysTask).
+constexpr uint8_t kPumpPrinter = 1, kPumpTerminal = 2, kPumpConsole = 4, kPumpFile = 8;
 std::atomic<uint8_t> s_pump{0};
 // Held by serialConfigApply across a change, and tried (never waited for) by the pump, which
 // skips a wake when it can't have it: while a change is under way nothing else reads UART0
@@ -41,10 +44,15 @@ std::atomic<uint32_t> s_rxFlushed{0};
 
 SerialMode modeOf(const SerialCfg& c)
 {
-    return !c.console ? SerialMode::Off : c.terminal ? SerialMode::Terminal : SerialMode::Printer;
+    return !c.on ? SerialMode::Off : c.terminal ? SerialMode::Terminal : SerialMode::Printer;
 }
 
-uint8_t pumpOf(const SerialCfg& c) { return !c.console ? 0 : c.terminal ? 2 : 1; }
+uint8_t pumpOf(const SerialCfg& c)
+{
+    if (!c.on) return 0;
+    return uint8_t((c.terminal ? kPumpTerminal : kPumpPrinter) | (serialToConsole(c) ? kPumpConsole : 0) |
+                   (serialToFile(c) ? kPumpFile : 0));
+}
 
 void setCfg(const SerialCfg& c)
 {
@@ -55,9 +63,9 @@ void setCfg(const SerialCfg& c)
 
 void logCfg(const char* what, const SerialCfg& c)
 {
-    logPrintf("%s: port %s, mode %s, %u baud 8N1, dest %s%s\n", what, c.console ? "console" : "off",
-              c.terminal ? "terminal" : "printer", unsigned(c.baud), serialDestCode(c.dest),
-              c.console ? "; log lines now only at /api/log" : "");
+    logPrintf("%s: port %s, output %s, mode %s, %u baud 8N1%s\n", what, c.on ? "on" : "off",
+              serialDestCode(c.dest), c.terminal ? "terminal" : "printer", unsigned(c.baud),
+              serialMutesLog(c) ? "; log lines now only at /api/log" : "");
 }
 
 struct ApplyCtx {
@@ -90,6 +98,7 @@ void dropConsoleInput()
 void serialConfigLoad()
 {
     if (!s_pumpLock) s_pumpLock = xSemaphoreCreateMutexStatic(&s_pumpLockMem);
+    printFileBegin();
     SerialCfg c;
     if (sdMount()) {
         char buf[kSerialCfgMax + 1];
@@ -110,7 +119,7 @@ void serialConfigLoad()
     setCfg(c);
     logCfg("serial", c);
     s_pump.store(pumpOf(c), std::memory_order_release);
-    logSetMuted(c.console);
+    logSetMuted(serialMutesLog(c));
 }
 
 SerialCfg serialConfig()
@@ -138,22 +147,25 @@ bool serialConfigApply(const SerialCfg& cfg)
     }
     s_rxFlushed.fetch_add(a.flushed, std::memory_order_relaxed);
     // The PC's bytes typed under the old setting don't reach the CoCo under the new one.
-    if (was.console || cfg.console) dropConsoleInput();
+    if (was.on || cfg.on) dropConsoleInput();
     setCfg(cfg);
-    // Off: the pump stops and throws away what is left, then the log comes back. On: the log
-    // line goes out first, then the console is the CoCo's.
+    // The console the log's again (Off, or Output File): the pump stops sending there, then the
+    // log comes back. The console the CoCo's: the log line goes out first. A print job under
+    // way when the file goes out of the output ends at the pump's next wake.
     s_pump.store(pumpOf(cfg), std::memory_order_release);
     xSemaphoreGive(s_pumpLock);
-    if (!cfg.console && was.console) logSetMuted(false);
+    if (was.on != cfg.on || was.dest != cfg.dest) printFileSettingsChanged();
+    const bool wasMuted = serialMutesLog(was), mute = serialMutesLog(cfg);
+    if (!mute && wasMuted) logSetMuted(false);
     logCfg("serial", cfg);
-    if (cfg.console && !was.console) logSetMuted(true);
+    if (mute && !wasMuted) logSetMuted(true);
     return true;
 }
 
 bool serialConfigSave()
 {
     const SerialCfg c = serialConfig();
-    char text[96];                  // the file at its longest is 51 bytes; inputTask's stack is small
+    char text[96];                  // the file at its longest is 46 bytes; inputTask's stack is small
     const bool saved = serialCfgSerialize(c, text, sizeof text) && sdConfigWrite(kFile, text);
     logPrintf("serial.cfg: %s\n", saved ? "saved" : "save FAILED");
     return saved;
@@ -167,36 +179,47 @@ void serialPump()
     Bitbanger& s = g_machine.serial;
     uint8_t buf[kPumpChunk];
     if (pump == 0) {
-        // Off: the bytes core 1 decoded before it took the setting go nowhere.
+        // Off: the bytes core 1 decoded before it took the setting go nowhere, and a print
+        // job under way ends.
         while (s.txPending()) s.txPop(buf, sizeof buf);
+        printFileTick(false);
         xSemaphoreGive(s_pumpLock);
         return;
     }
+    const bool toConsole = pump & kPumpConsole, toFile = pump & kPumpFile;
     // CoCo -> host: only what UART0's FIFO has room for now. UART0 has no tx ring
     // (HardwareSerial's default), and IDF 4.4.5's uart_tx_all then writes the FIFO and waits
     // only when it didn't all fit: capped here, it copies and returns (docs/serial.md). The
     // rest stays in the ring for the next step (a full ring is core 1's, counted as txDropped).
+    // With Both the file gets the same bytes at the console's pace; with File alone the ring
+    // is emptied at every wake into the print job's (print_file.cpp), which never waits.
     while (s.txPending()) {
-        const int room = Serial.availableForWrite();
-        if (room <= 0) break;
-        const size_t n = s.txPop(buf, size_t(room) < sizeof buf ? size_t(room) : sizeof buf);
+        size_t lim = sizeof buf;
+        if (toConsole) {
+            const int room = Serial.availableForWrite();
+            if (room <= 0) break;
+            if (size_t(room) < lim) lim = size_t(room);
+        }
+        const size_t n = s.txPop(buf, lim);
         if (!n) break;
-        Serial.write(buf, n);
+        if (toConsole) Serial.write(buf, n);
+        if (toFile) printFileFeed(buf, n);
     }
+    printFileTick(toFile);
     // Host -> CoCo, Terminal only: while the ring has room; the rest waits in UART0's buffer.
     // Printer: the console's input is thrown away, so none of it reaches a later Terminal.
     for (;;) {
         const int avail = Serial.available();
         if (avail <= 0) break;
         size_t n = size_t(avail) < sizeof buf ? size_t(avail) : sizeof buf;
-        if (pump == 2) {
+        if (pump & kPumpTerminal) {
             const size_t space = s.rxSpace();
             if (space < n) n = space;
             if (!n) break;
         }
         n = Serial.read(buf, n);
         if (!n) break;
-        if (pump == 2) s.rxPush(buf, n);
+        if (pump & kPumpTerminal) s.rxPush(buf, n);
     }
     xSemaphoreGive(s_pumpLock);
 }
