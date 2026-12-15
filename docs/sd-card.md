@@ -16,6 +16,8 @@ What goes on the microSD card, what the board does when something is missing, an
 /coco/network.cfg       the Network setting and the WiFi network (optional)
 /coco/machine.cfg       the ROM pak in the slot, cart=<path> (optional; the menu writes it)
 /coco/serial.cfg        the serial port: port=, mode=, baud=, dest= (optional; the menu writes it, docs/serial.md)
+/coco/print/            print jobs, PRINT001.TXT to PRINT999.TXT, with the serial port's Output on
+                        File or Both (made when the first job starts; docs/serial.md)
 ```
 
 ## When the board stops at boot

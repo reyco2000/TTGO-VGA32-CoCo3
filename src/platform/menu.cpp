@@ -57,6 +57,7 @@ MenuModel s_model;
 bool s_active;
 uint32_t s_openedAt;
 uint32_t s_polledAt;
+bool s_prnFull;              // what Setup's Serial row last showed of printFileStatus().full
 // How often an open menu looks at the WiFi state, which changes on its own.
 constexpr uint32_t kPollWifiMs = 250;
 constexpr uint32_t kSyncWaitMs = 200;       // menuOpen's wait for the disk layer (syncDrives)
@@ -838,7 +839,9 @@ void menuOpen()
     s_model.setKeyJoy(inputKeyJoystick());
     {
         const SerialCfg sc = serialConfig();
-        s_model.setSerial(sc.console, sc.terminal, sc.baud);
+        s_model.setSerial(sc.on, sc.terminal, sc.baud, sc.dest);
+        s_prnFull = printFileStatus().full;
+        s_model.setSerialFileFull(s_prnFull);
     }
     s_model.setNetwork(networkSaved(), networkRunning());
     s_model.setCart(cartSaved(), cartBoot(), cartBootOk());
@@ -966,9 +969,8 @@ static void apply(MenuAct act)
         break;
     case MenuAct::Serial: {
         // Core 1 takes it at its next pause tick (the menu holds the pause) at once; the save
-        // waits for the value to settle (serialSaveIfSettled). dest= (Task 71) is kept as it was.
-        SerialCfg c = s_model.serialCfg();
-        c.dest = serialConfig().dest;
+        // waits for the value to settle (serialSaveIfSettled).
+        const SerialCfg c = s_model.serialCfg();
         if (serialConfigApply(c)) {
             s_serialDirty = true;
             s_serialChangedAt = millis();
@@ -976,7 +978,7 @@ static void apply(MenuAct act)
             s_model.setStatus("Cannot change the serial port now");
         }
         const SerialCfg now = serialConfig();
-        s_model.setSerial(now.console, now.terminal, now.baud);
+        s_model.setSerial(now.on, now.terminal, now.baud, now.dest);
         break;
     }
     case MenuAct::Network:
@@ -1072,7 +1074,14 @@ void menuPoll()
     const bool dw = s_model.screen() == MenuScreen::DriveWire && pollDw();
     const bool drives = s_syncPending;
     if (drives) syncDrives(0);      // a try only: the poll never waits on the disks
-    if (wifi || dbg || dw || drives) show();    // a row or a panel alone, if on show
+    // The print folder filling up (999 files) while the menu is open: Setup's Serial row.
+    const bool prnFull = printFileStatus().full;
+    const bool prn = prnFull != s_prnFull;
+    if (prn) {
+        s_prnFull = prnFull;
+        s_model.setSerialFileFull(prnFull);
+    }
+    if (wifi || dbg || dw || drives || prn) show();    // a row or a panel alone, if on show
 }
 
 bool menuWantsRawKey() { return s_active && s_model.wantsRawKey(); }

@@ -41,7 +41,8 @@ a stick: it follows whichever moved last, and both press its buttons. On a non-U
 Alt is AltGr, and holding it as fire 2 can change what other keys type. Keyboard, Machine and
 Serial port open menus of their own with Enter (Esc comes back to their row); Setup's row shows a
 summary of each (`Symbol, English (US)`; `512K 6809 RGB`: the RAM, the CPU and the monitor;
-`Off`, `Console 600 Prn` or `Console 9600 Term`).
+`Off`, `Console 600 Prn`, `File 600 Prn` or `Both 9600 Term`; `File full 600 Prn` when the
+print folder has 999 files).
 
 - **Setup > Keyboard**: Keyboard Mode (Symbol or Positional), Keyboard Language and Key
   Mapper. Key Mapper shows the CoCo 3 keyboard: Enter on a key binds a PC key to it (Delete
@@ -52,11 +53,13 @@ summary of each (`Symbol, English (US)`; `512K 6809 RGB`: the RAM, the CPU and t
   and COMPOSITE-RGB Artifact. Memory and CPU open a picker with the current choice marked;
   picking the other asks No/Yes and on Yes hard-resets the CoCo with it. The Artifact row picks
   the artifact colours (Off, A, B); changing Monitor sets it to what that monitor shows.
-- **Setup > Serial port**: Port (Off or Console), Mode (Printer or Terminal) and Baud (300 to
-  9600; Left and Right step through them). Each change applies at once and is saved in
-  `/coco/serial.cfg`. With Port on Console the CoCo's serial port is the TTGO's USB console,
-  and the firmware's log lines stop there (read them at `/api/log`). See
-  [serial.md](serial.md).
+- **Setup > Serial port**: Port (Off or On), Output (Console, File or Both), Mode (Printer or
+  Terminal) and Baud (300 to 9600; Left and Right step through them). Each change applies at
+  once and is saved in `/coco/serial.cfg`. Output Console puts the CoCo's serial port on the
+  TTGO's USB console, and the firmware's log lines stop there (read them at `/api/log`).
+  Output File writes each print job (`LLIST`, `PRINT #-2`) to a new file,
+  `/coco/print/PRINT001.TXT`, `PRINT002.TXT` and so on, closed 5 s after the last byte; the log
+  stays on the console. Both does the two. See [serial.md](serial.md).
 
 ## Network
 

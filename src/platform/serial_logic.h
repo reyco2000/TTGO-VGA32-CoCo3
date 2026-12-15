@@ -12,13 +12,15 @@
 // rules: the key in any case, blanks around the = and the value trimmed, CRLF or LF, the last
 // line of a key counts). The keys:
 //
-//   port=off|console               where the CoCo's serial port goes; default off
+//   port=off|on                    the CoCo's serial port off or on; default off. "console"
+//                                  (Task 70's word) reads as on, so an old card keeps its meaning
 //   mode=printer|terminal          printer: RXD held ready, console input ignored; terminal:
 //                                  console bytes go into the CoCo. Default printer
 //   baud=300|600|1200|2400|4800|9600   the CoCo side, 8N1; default 600. The host side of the
 //                                  console is always 115200
-//   dest=console|file|both         where the CoCo's output goes (Task 71, print to file).
-//                                  Kept and written back; Task 70 sends it all to the console
+//   dest=console|file|both         where the CoCo's output goes: the USB console, a file a
+//                                  print job in /coco/print/ (Task 71, print_logic.h), or
+//                                  both; default console. Terminal input is the console's always
 //
 // A missing file, line or bad value is that key's default. Values in any case.
 //
@@ -34,7 +36,7 @@
 enum class SerialDest : uint8_t { Console, File, Both };
 
 struct SerialCfg {
-    bool console = false;           // port=console (else off)
+    bool on = false;                // port=on (else off)
     bool terminal = false;          // mode=terminal (else printer)
     uint32_t baud = 600;
     SerialDest dest = SerialDest::Console;
@@ -76,8 +78,8 @@ inline int serialCfgParse(const char* text, SerialCfg* out)
         const char* v;
         size_t vl;
         if (keyLine(text, len, "port", &v, &vl)) {
-            if (is(v, vl, "off")) out->console = false;
-            else if (is(v, vl, "console")) out->console = true;
+            if (is(v, vl, "off")) out->on = false;
+            else if (is(v, vl, "on") || is(v, vl, "console")) out->on = true;
             else bad++;
         } else if (keyLine(text, len, "mode", &v, &vl)) {
             if (is(v, vl, "printer")) out->terminal = false;
@@ -113,14 +115,28 @@ inline const char* serialDestCode(SerialDest d)
 inline bool serialCfgSerialize(const SerialCfg& cfg, char* out, size_t n)
 {
     const uint32_t baud = serialBaudIndex(cfg.baud) >= 0 ? cfg.baud : kSerialBauds[kSerialBaudDefault];
-    const int len = snprintf(out, n, "port=%s\nmode=%s\nbaud=%u\ndest=%s\n", cfg.console ? "console" : "off",
+    const int len = snprintf(out, n, "port=%s\nmode=%s\nbaud=%u\ndest=%s\n", cfg.on ? "on" : "off",
                              cfg.terminal ? "terminal" : "printer", unsigned(baud), serialDestCode(cfg.dest));
     return len > 0 && size_t(len) < n;
 }
 
-// Setup's Serial row: "Off", "Console 600 Prn", "Console 9600 Term".
-inline void serialSummary(const SerialCfg& cfg, char* out, size_t n)
+// The CoCo's bytes go to the console (UART0), to a file, or both.
+inline bool serialToConsole(const SerialCfg& c) { return c.on && c.dest != SerialDest::File; }
+inline bool serialToFile(const SerialCfg& c) { return c.on && c.dest != SerialDest::Console; }
+// The log lines leave the console only while the CoCo's bytes go there.
+inline bool serialMutesLog(const SerialCfg& c) { return serialToConsole(c); }
+
+inline const char* serialDestName(SerialDest d)
 {
-    if (!cfg.console) snprintf(out, n, "Off");
-    else snprintf(out, n, "Console %u %s", unsigned(cfg.baud), cfg.terminal ? "Term" : "Prn");
+    return d == SerialDest::File ? "File" : d == SerialDest::Both ? "Both" : "Console";
+}
+
+// Setup's Serial row: "Off", "Console 600 Prn", "File 600 Prn", "Both 9600 Term"; with the
+// print folder full (999 files, print_logic.h) and a file the output, "File full 600 Prn".
+inline void serialSummary(const SerialCfg& cfg, char* out, size_t n, bool fileFull = false)
+{
+    if (!cfg.on) snprintf(out, n, "Off");
+    else
+        snprintf(out, n, "%s%s %u %s", serialDestName(cfg.dest), fileFull && serialToFile(cfg) ? " full" : "",
+                 unsigned(cfg.baud), cfg.terminal ? "Term" : "Prn");
 }

@@ -207,7 +207,7 @@ void sysTask(void*)
     NetDw dw;
     DwCfg dwCfg;
     const bool network = networkConfigLoad(&wifi, &wifiCfg, &dw, &dwCfg);
-    // The bitbanger port: with port=console the log lines are muted from here on (log.h).
+    // The bitbanger port: with its bytes on the console the log lines are muted from here on (log.h).
     serialConfigLoad();
     // The Becker port and HDB-DOS in place of Disk BASIC: Network On, drivewire=on, a dw_host.
     const bool drivewire = network && dwCfg == DwCfg::Ok;

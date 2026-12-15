@@ -63,15 +63,22 @@ see [esp32-bootloader.md](esp32-bootloader.md)), `api`, TTGO's bus summary (`bus
 (Setup > Key stick: "off", "right" or "left"), `joy` (both sticks as the CoCo reads them:
 `axis` RX, RY, LX, LY, 0..63 with 31 centre, and `buttons`, bit 0 right fire 1, bit 1 left fire
 1, bit 2 right fire 2, bit 3 left fire 2), `serial` (the bitbanger port, [serial.md](serial.md):
-`port` "off"/"console", `mode` "printer"/"terminal", `baud`, and since boot `tx` bytes the CoCo
-sent, `rx` bytes it was sent, `ferr` framing errors in what it sent, `tx_drops` bytes it sent
-that found the ring full, `rx_drops` console bytes that found the ring full).
+`port` "off"/"on", `dest` "console"/"file"/"both" (the Output row), `mode` "printer"/"terminal",
+`baud`, and since boot `tx` bytes the CoCo sent, `rx` bytes it was sent, `ferr` framing errors
+in what it sent, `tx_drops` bytes it sent that found the ring full, `rx_drops` console bytes
+that found the ring full; and the print to file: `job` true from a job's first byte to its end
+(5 s with no byte), `file` the file now or the last one (`PRINT001.TXT`, "" before the first),
+`file_bytes` written to it, `file_drops` bytes dropped since boot (the 4 KB buffer full, 999
+files, or a card error), `file_state` "idle", "open" (a job under way), "full" (the last job
+found 999 files) or "error" (the last job had a card error); "full" and "error" stay until a
+file opens).
 
 ### GET /api/log
 
 The firmware's last log lines, plain text, oldest first: a 4 KB ring in PSRAM that every log
-line goes into. With the serial port on the console (serial.cfg `port=console`) the lines no
-longer go out on the USB console, so this is where to read them.
+line goes into. With the serial port's output on the console (serial.cfg `port=on` and
+`dest=console` or `both`) the lines no longer go out on the USB console, so this is where to
+read them.
 
 ```
 curl $H/api/log

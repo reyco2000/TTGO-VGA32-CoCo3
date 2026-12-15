@@ -3279,28 +3279,45 @@ void test_network_tile_has_the_wifi_badge_setup_none()
 // Task 67: Setup's Machine summary, every combination of its three settings, fits the row in
 // font 2 (8 px a character): right of the label with a 16 px gap (the pill's box 5 px left of
 // its text), and the pill's ► inside the row's right margin.
-// Task 70: the Serial screen, its three rows and what each key does to them.
+// Tasks 70 and 71: the Serial screen, its four rows and what each key does to them.
 void test_serial_screen_rows_and_keys()
 {
     MenuModel m;
     openSerialRow(m, SerialRow::Port);
     render(m);
     TEST_ASSERT_TRUE(shown("Serial port"));                     // the title
-    const char* const labels[] = {"Port", "Mode", "Baud"};
-    for (int i = 0; i < 3; i++) TEST_ASSERT_TRUE_MESSAGE(onRow(labels[i], m.rowY(i)), labels[i]);
-    // The defaults: Off, Printer, 600.
+    const char* const labels[] = {"Port", "Output", "Mode", "Baud"};
+    for (int i = 0; i < 4; i++) TEST_ASSERT_TRUE_MESSAGE(onRow(labels[i], m.rowY(i)), labels[i]);
+    // The defaults: Off, Console, Printer, 600.
     TEST_ASSERT_EQUAL_STRING("Off", segmentAt(m.rowY(int(SerialRow::Port))).c_str());
+    TEST_ASSERT_EQUAL_STRING("Console", segmentAt(m.rowY(int(SerialRow::Output))).c_str());
     TEST_ASSERT_EQUAL_STRING("Printer", segmentAt(m.rowY(int(SerialRow::Mode))).c_str());
     TEST_ASSERT_EQUAL_STRING("600", valueAt(m.rowY(int(SerialRow::Baud)), "Baud").c_str());
     // Port: Enter, Left and Right each switch it, and ask for the change to be applied.
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Serial);
-    TEST_ASSERT_TRUE(m.settings().serialConsole);
+    TEST_ASSERT_TRUE(m.settings().serialOn);
     TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::Serial);
-    TEST_ASSERT_FALSE(m.settings().serialConsole);
+    TEST_ASSERT_FALSE(m.settings().serialOn);
     TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Serial);
-    TEST_ASSERT_TRUE(m.settings().serialConsole);
+    TEST_ASSERT_TRUE(m.settings().serialOn);
     render(m);
-    TEST_ASSERT_EQUAL_STRING("Console", segmentAt(m.rowY(int(SerialRow::Port))).c_str());
+    TEST_ASSERT_EQUAL_STRING("On", segmentAt(m.rowY(int(SerialRow::Port))).c_str());
+    // Output: Right and Enter forward, Left back, wrapping both ways.
+    m.key(MenuKey::Down, true);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Serial);
+    TEST_ASSERT_TRUE(m.serialCfg().dest == SerialDest::File);
+    render(m);
+    TEST_ASSERT_EQUAL_STRING("File", segmentAt(m.rowY(int(SerialRow::Output))).c_str());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Serial);
+    TEST_ASSERT_TRUE(m.serialCfg().dest == SerialDest::Both);
+    render(m);
+    TEST_ASSERT_EQUAL_STRING("Both", segmentAt(m.rowY(int(SerialRow::Output))).c_str());
+    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Serial);
+    TEST_ASSERT_TRUE(m.serialCfg().dest == SerialDest::Console);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::Serial);
+    TEST_ASSERT_TRUE(m.serialCfg().dest == SerialDest::Both);
+    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::Serial);
+    TEST_ASSERT_TRUE(m.serialCfg().dest == SerialDest::File);
     // Mode.
     m.key(MenuKey::Down, true);
     TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Serial);
@@ -3325,12 +3342,12 @@ void test_serial_screen_rows_and_keys()
     render(m);
     TEST_ASSERT_EQUAL_STRING("300", valueAt(m.rowY(int(SerialRow::Baud)), "Baud").c_str());
     const SerialCfg c = m.serialCfg();
-    TEST_ASSERT_TRUE(c.console && c.terminal && c.dest == SerialDest::Console);
+    TEST_ASSERT_TRUE(c.on && c.terminal && c.dest == SerialDest::File);
     // Esc: back to Setup, on the Serial port row, which shows the summary.
     m.key(MenuKey::Esc, true);
     TEST_ASSERT_TRUE(m.screen() == MenuScreen::Setup);
     TEST_ASSERT_EQUAL_INT(int(SetupRow::Serial), m.row());
-    TEST_ASSERT_EQUAL_STRING("Console 300 Term", rowValue(m, int(SetupRow::Serial), "Serial port").c_str());
+    TEST_ASSERT_EQUAL_STRING("File 300 Term", rowValue(m, int(SetupRow::Serial), "Serial port").c_str());
 }
 
 // The settings from outside (serial.cfg at the menu's open, or what core 1 took): Setup's row
@@ -3347,36 +3364,51 @@ void test_serial_settings_seeded_from_outside()
     TEST_ASSERT_TRUE(onRow("Console 600 Prn", m.rowY(int(SetupRow::Serial))));
     m.setSerial(true, true, 9600);
     TEST_ASSERT_EQUAL_STRING("Console 9600 Term", rowValue(m, int(SetupRow::Serial), "Serial port").c_str());
-    // Off shows Off whatever the mode and the baud.
-    m.setSerial(false, true, 2400);
+    m.setSerial(true, false, 600, SerialDest::Both);
+    TEST_ASSERT_EQUAL_STRING("Both 600 Prn", rowValue(m, int(SetupRow::Serial), "Serial port").c_str());
+    // The print folder full: only the Serial row repaints, and says so.
+    memcpy(g_before, g_fb, sizeof g_fb);
+    m.setSerialFileFull(true);
+    renderChanges(m);
+    assertChangesOnlyIn({r4(ui_row_rect(m.rowY(int(SetupRow::Serial))))}, "serial full");
+    TEST_ASSERT_TRUE(onRow("Both full 600 Prn", m.rowY(int(SetupRow::Serial))));
+    m.setSerialFileFull(false);
+    TEST_ASSERT_EQUAL_STRING("Both 600 Prn", rowValue(m, int(SetupRow::Serial), "Serial port").c_str());
+    // Off shows Off whatever the mode, the output and the baud.
+    m.setSerial(false, true, 2400, SerialDest::File);
     TEST_ASSERT_EQUAL_STRING("Off", rowValue(m, int(SetupRow::Serial), "Serial port").c_str());
     // A baud the menu has no step for shows as the default.
-    m.setSerial(true, false, 1234);
+    m.setSerial(true, false, 1234, SerialDest::File);
     TEST_ASSERT_EQUAL_UINT32(600, m.serialCfg().baud);
+    TEST_ASSERT_TRUE(m.serialCfg().dest == SerialDest::File);
     toRow(m, int(SetupRow::Serial));
     m.key(MenuKey::Enter, true);
     render(m);
-    TEST_ASSERT_EQUAL_STRING("Console", segmentAt(m.rowY(int(SerialRow::Port))).c_str());
+    TEST_ASSERT_EQUAL_STRING("On", segmentAt(m.rowY(int(SerialRow::Port))).c_str());
+    TEST_ASSERT_EQUAL_STRING("File", segmentAt(m.rowY(int(SerialRow::Output))).c_str());
     TEST_ASSERT_EQUAL_STRING("600", valueAt(m.rowY(int(SerialRow::Baud)), "Baud").c_str());
 }
 
-// The widest summary, "Console 9600 Term", fits right of the label.
+// The widest summaries, "Console 9600 Term" and "Both full 9600 Term", fit right of the label.
 void test_setup_serial_summary_widest_fits_the_row()
 {
-    MenuModel m;
-    m.setSerial(true, true, 9600);
-    openTile(m, MenuTile::Setup);
-    const std::string v = rowValue(m, int(SetupRow::Serial), "Serial port");
-    TEST_ASSERT_EQUAL_STRING("Console 9600 Term", v.c_str());
-    const int y = m.rowY(int(SetupRow::Serial));
-    const Text* label = nullptr;
-    const Text* value = nullptr;
-    for (const Text& t : g_canvas.texts)
-        if (onRowBand(t, y) && (t.s == "Serial port" || t.s == v)) (t.s == "Serial port" ? label : value) = &t;
-    TEST_ASSERT_NOT_NULL(label);
-    TEST_ASSERT_NOT_NULL(value);
-    TEST_ASSERT_EQUAL_INT(8 * int(v.size()), g_canvas.textWidth(value->s.c_str()));
-    TEST_ASSERT_TRUE(label->x + g_canvas.textWidth(label->s.c_str()) + 16 <= value->x - 5);
+    for (int k = 0; k < 2; k++) {
+        MenuModel m;
+        m.setSerial(true, true, 9600, k ? SerialDest::Both : SerialDest::Console);
+        m.setSerialFileFull(k);
+        openTile(m, MenuTile::Setup);
+        const std::string v = rowValue(m, int(SetupRow::Serial), "Serial port");
+        TEST_ASSERT_EQUAL_STRING(k ? "Both full 9600 Term" : "Console 9600 Term", v.c_str());
+        const int y = m.rowY(int(SetupRow::Serial));
+        const Text* label = nullptr;
+        const Text* value = nullptr;
+        for (const Text& t : g_canvas.texts)
+            if (onRowBand(t, y) && (t.s == "Serial port" || t.s == v)) (t.s == "Serial port" ? label : value) = &t;
+        TEST_ASSERT_NOT_NULL(label);
+        TEST_ASSERT_NOT_NULL(value);
+        TEST_ASSERT_EQUAL_INT(8 * int(v.size()), g_canvas.textWidth(value->s.c_str()));
+        TEST_ASSERT_TRUE(label->x + g_canvas.textWidth(label->s.c_str()) + 16 <= value->x - 5);
+    }
 }
 
 void test_setup_machine_summary_widest_fits_the_row()

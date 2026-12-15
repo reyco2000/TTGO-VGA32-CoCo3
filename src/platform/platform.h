@@ -187,6 +187,10 @@ constexpr uint32_t kDiskWaitForever = UINT32_MAX;
 // or flush in progress is waited for, up to waitMs (forever by default): false, and nothing
 // sent to the disk task, if it is still going then.
 bool diskFlushAll(uint32_t waitMs = kDiskWaitForever);
+// print_file.cpp's printFileTick (sysTask) only: queue its card operation for the disk task,
+// which runs printFileServe() in turn with the CoCo's sectors. Never waits: false if the
+// queue is full, or before diskBegin.
+bool diskPrintSubmit();
 // What a drive holds now, for the debug API and the menu: Empty, or Mounted with its path on
 // the volume (as diskMount takes it), size in bytes, read-only, and written but not yet
 // flushed. Any core 0 task but diskTask. A mount, unmount or flush in progress is waited
@@ -228,8 +232,9 @@ bool sdConfigWrite(const char* name, const char* text);
 // --- serial_port.cpp (Task 70) ----------------------------------------------
 // The CoCo's bitbanger port on the console (UART0), docs/serial.md. Load: once, from sysTask,
 // after network.cfg (the card mounted) and before emuTask starts: reads serial.cfg (missing or
-// bad: Off, Printer, 600), sets the machine directly, and with port=console mutes the log
-// lines (log.h) after one line saying so.
+// bad: Off, Console, Printer, 600), sets the machine directly, and with the CoCo's bytes on the
+// console (port=on, dest=console or both) mutes the log lines (log.h) after one line saying
+// so. Also sets up the print-to-file ring (printFileBegin).
 void serialConfigLoad();
 // The settings now (the boot's, then each serialConfigApply's): a copy, any task.
 SerialCfg serialConfig();
@@ -243,10 +248,32 @@ bool serialConfigApply(const SerialCfg& cfg);
 bool serialConfigSave();
 // The bytes the CoCo was sent since boot: Bitbanger's rxBytes less those a change dropped.
 uint32_t serialRxBytes();
-// sysTask, every few ms: with port=console, the CoCo's bytes to UART0 (no more than it takes
-// without waiting), and in Terminal mode the console's bytes into the CoCo (no more than the
-// rx ring takes). Port off: what core 1 decoded before the change is thrown away.
+// sysTask, every few ms: with the port on, the CoCo's bytes to UART0 (no more than it takes
+// without waiting) and/or to the print job (print_file.cpp), as dest= says, and in Terminal
+// mode the console's bytes into the CoCo (no more than the rx ring takes). Port off: what
+// core 1 decoded before the change is thrown away, and a print job under way ends.
 void serialPump();
+
+// --- print_file.cpp (Task 71) -----------------------------------------------
+// Print to file: a job a file, /sdcard/coco/print/PRINTnnn.TXT (print_logic.h). Begin: once,
+// from sysTask (serialConfigLoad): the 4 KB ring in PSRAM. Feed and Tick: the pump only (sysTask).
+// Feed takes the CoCo's bytes; Tick, every wake, hands the job's card operations to the disk
+// task one at a time and takes their results; toFile false ends a job under way.
+void printFileBegin();
+void printFileFeed(const uint8_t* p, size_t n);
+void printFileTick(bool toFile);
+struct PrintFileStatus {
+    bool job = false;           // a job under way (first byte to 5 s with none)
+    bool full = false;          // the last job found 999 files; until a file opens
+    bool error = false;         // the last job had a card error; until a file opens
+    uint32_t bytes = 0;         // written to file
+    uint32_t drops = 0;         // bytes dropped since boot (ring full, 999 files, card error)
+    char file[13] = "";         // the file now or the last one; "" before the first
+};
+// Any task: a copy, at most one pump wake old.
+PrintFileStatus printFileStatus();
+// diskTask only: the operation printFileTick queued (diskPrintSubmit).
+void printFileServe();
 
 // --- net_config.cpp ---------------------------------------------------------
 // /sdcard/coco/network.cfg, the Network setting (net_config.h). Load from sysTask at boot,

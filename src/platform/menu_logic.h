@@ -261,9 +261,11 @@ struct MenuSettings {
     uint8_t lang = 0;           // a KbdLang
     uint8_t keyJoy = 0;         // the keyboard stick: kKeyJoyOff, kKeyJoyRight, kKeyJoyLeft
     bool network = false;       // the Network setting saved for the next boot
-    // The bitbanger port (Task 70, serial.cfg): port Console (else Off), mode Terminal (else
-    // Printer), the baud as an index into kSerialBauds.
-    bool serialConsole = false, serialTerminal = false;
+    // The bitbanger port (Tasks 70 and 71, serial.cfg): port On (else Off), the output (a
+    // SerialDest: Console, File, Both), mode Terminal (else Printer), the baud as an index
+    // into kSerialBauds.
+    bool serialOn = false, serialTerminal = false;
+    uint8_t serialDest = 0;
     uint8_t serialBaud = kSerialBaudDefault;
 };
 
@@ -302,9 +304,10 @@ enum class MachineRow : uint8_t { Memory, Cpu, Monitor, Artifact, Count };
 enum class CartRow : uint8_t { Name, Load, Unload, Count };
 // Setup's Keyboard and Machine rows open those screens, and show a summary of them.
 // Joystick is the mouse's stick ("Mouse stick"), KeyJoystick the keyboard's ("Key stick").
-// Serial (Task 70) opens the Serial screen: the bitbanger port's Port, Mode and Baud.
+// Serial (Task 70) opens the Serial screen: the bitbanger port's Port, Output (Task 71),
+// Mode and Baud.
 enum class SetupRow : uint8_t { Joystick, KeyJoystick, Keyboard, Perf, Machine, Serial, Count };
-enum class SerialRow : uint8_t { Port, Mode, Baud, Count };
+enum class SerialRow : uint8_t { Port, Output, Mode, Baud, Count };
 enum class KeyboardRow : uint8_t { Mode, Language, KeyMapper, Count };
 // Network is the setting saved for the next boot. Wifi shows the station's state
 // (wifi_logic.h); Enter opens the WiFi screen. DriveWire shows network.cfg's drivewire= (On,
@@ -810,21 +813,31 @@ public:
     }
     // The bitbanger port's settings now (serial.cfg's, then the last change's): a baud not in
     // kSerialBauds shows as the default.
-    void setSerial(bool console, bool terminal, uint32_t baud)
+    void setSerial(bool on, bool terminal, uint32_t baud, SerialDest dest = SerialDest::Console)
     {
         const int b = serialBaudIndex(baud);
-        settings_.serialConsole = console;
+        settings_.serialOn = on;
         settings_.serialTerminal = terminal;
+        settings_.serialDest = uint8_t(dest);
         settings_.serialBaud = uint8_t(b >= 0 ? b : kSerialBaudDefault);
         markRow(MenuScreen::Setup, int(SetupRow::Serial));
         for (int r = 0; r < int(SerialRow::Count); r++) markRow(MenuScreen::Serial, r);
     }
-    // The settings as serial.cfg has them (dest stays the caller's).
+    // The print folder is full (999 files, print_logic.h): Setup's Serial row says so while
+    // the output takes a file.
+    void setSerialFileFull(bool full)
+    {
+        if (serialFileFull_ == full) return;
+        serialFileFull_ = full;
+        markRow(MenuScreen::Setup, int(SetupRow::Serial));
+    }
+    // The settings as serial.cfg has them.
     SerialCfg serialCfg() const
     {
         SerialCfg c;
-        c.console = settings_.serialConsole;
+        c.on = settings_.serialOn;
         c.terminal = settings_.serialTerminal;
+        c.dest = SerialDest(settings_.serialDest % 3);
         c.baud = kSerialBauds[settings_.serialBaud % kSerialBaudCount];
         return c;
     }
@@ -1205,7 +1218,8 @@ private:
     }
 
     // The Serial screen: Enter, Left or Right change the row's value; Port and Mode switch,
-    // Baud steps through kSerialBauds both ways and wraps. Each change applies at once and is
+    // Output steps through Console, File and Both and Baud through kSerialBauds, both ways,
+    // wrapping (Enter forward). Each change applies at once and is
     // saved (MenuAct::Serial; the platform calls setSerial back with what took).
     MenuAct serialRow(SerialRow r, bool forward)
     {
@@ -1213,7 +1227,10 @@ private:
         markRow(MenuScreen::Setup, int(SetupRow::Serial));
         switch (r) {
         case SerialRow::Port:
-            settings_.serialConsole = !settings_.serialConsole;
+            settings_.serialOn = !settings_.serialOn;
+            break;
+        case SerialRow::Output:
+            settings_.serialDest = uint8_t((settings_.serialDest % 3 + (forward ? 1 : 2)) % 3);
             break;
         case SerialRow::Mode:
             settings_.serialTerminal = !settings_.serialTerminal;
@@ -2968,14 +2985,16 @@ private:
                 break;
             }
         } else if (screen_ == MenuScreen::Serial) {
-            static const char* const kLabel[] = {"Port", "Mode", "Baud"};
-            static const uint8_t kIcon[] = {ROW_ICON_CHIP, ROW_ICON_PAGE, ROW_ICON_SPEEDO};
+            static const char* const kLabel[] = {"Port", "Output", "Mode", "Baud"};
+            static const uint8_t kIcon[] = {ROW_ICON_CHIP, ROW_ICON_SD, ROW_ICON_PAGE, ROW_ICON_SPEEDO};
             static const char* const kHelp[][2] = {
-                {"The CoCo's serial port: Off, or on the TTGO's USB console.", "ENTER, LEFT or RIGHT switch it. Console mutes the log."},
+                {"The CoCo's serial port (bitbanger): off or on.", "ENTER, LEFT or RIGHT switch it. Applies at once."},
+                {"Console: USB console. File: /coco/print/PRINTnnn.TXT.", "A file a job, closed 5 s after the last byte."},
                 {"Printer: LLIST and PRINT#-2 out. Terminal: input as well.", "ENTER, LEFT or RIGHT switch it. Applies at once."},
                 {"The CoCo side's speed, 8N1. The console is 115200.", "LEFT and RIGHT step through them. Saved on the card."},
             };
-            static const char* const kPort[2] = {"Off", "Console"};
+            static const char* const kPort[2] = {"Off", "On"};
+            static const char* const kOutput[3] = {"Console", "File", "Both"};
             static const char* const kMode[2] = {"Printer", "Terminal"};
             static_assert(sizeof kLabel / sizeof kLabel[0] == size_t(SerialRow::Count), "a label a row");
             static_assert(sizeof kIcon == size_t(SerialRow::Count), "an icon a row");
@@ -2985,7 +3004,10 @@ private:
             v.help[0] = kHelp[i][0];
             v.help[1] = kHelp[i][1];
             switch (SerialRow(i)) {
-            case SerialRow::Port: v.ctl = Ctl::Seg, v.opts = kPort, v.nopts = 2, v.cur = settings_.serialConsole; break;
+            case SerialRow::Port: v.ctl = Ctl::Seg, v.opts = kPort, v.nopts = 2, v.cur = settings_.serialOn; break;
+            case SerialRow::Output:
+                v.ctl = Ctl::Seg, v.opts = kOutput, v.nopts = 3, v.cur = settings_.serialDest % 3;
+                break;
             case SerialRow::Mode: v.ctl = Ctl::Seg, v.opts = kMode, v.nopts = 2, v.cur = settings_.serialTerminal; break;
             default:
                 snprintf(buf, n, "%u", unsigned(kSerialBauds[settings_.serialBaud % kSerialBaudCount]));
@@ -3086,8 +3108,9 @@ private:
                 v.value = buf;
                 break;
             case SetupRow::Serial:
-                // A summary of the Serial screen: "Off", "Console 600 Prn", "Console 9600 Term".
-                serialSummary(serialCfg(), buf, n);
+                // A summary of the Serial screen: "Off", "Console 600 Prn", "File 600 Prn",
+                // "Both 9600 Term", "File full 600 Prn" (the print folder has 999 files).
+                serialSummary(serialCfg(), buf, n, serialFileFull_);
                 v.ctl = Ctl::Pill;
                 v.value = buf;
                 break;
@@ -3472,6 +3495,7 @@ private:
     int popDrawnH_ = 0;                    // the height of the popup box on show, 0 for none
     menudraw::UiRect dlgDrawn_ = {0, 0, 0, 0};
     bool sd_ = false;                      // the card is mounted (the header's SD glyph)
+    bool serialFileFull_ = false;          // the print folder has 999 files (setSerialFileFull)
     bool blackOutside_ = false;            // outside the window is black (the buffer is not unknown)
     uint16_t hdrDirty_ = 0;                // kMainHeader / kMainWifi on the other Midnight screens
     char drawnStatus_[kMenuCols + 1] = {};

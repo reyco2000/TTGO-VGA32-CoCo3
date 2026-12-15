@@ -7,7 +7,7 @@
 // ----------------------------------------------------------------------------
 //  The firmware's log lines (Task 70): to the console (UART0) as before, and into a small
 //  ring in PSRAM that the debug API serves (/api/log). Muted while the CoCo's serial port
-//  owns the console (serial.cfg port=console): then only the ring gets them.
+//  owns the console (serial.cfg port=on, dest=console or both): then only the ring gets them.
 // ============================================================================
 
 // Every log line in src/platform goes through these, never Serial.print* directly: the serial
