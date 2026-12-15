@@ -71,6 +71,8 @@ void paintIcons(const halt::Screen& s, const uint8_t* font, uint8_t* glyphs, uin
 
 void bootHalt(const halt::Screen& s)
 {
+    // The machine never runs: the console is the log's again (serial.cfg port=console muted it).
+    logSetMuted(false);
     echo(s);
 
     // Built here and not before, as fatalHalt's: the working path must not hold I2S1.

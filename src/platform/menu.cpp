@@ -86,8 +86,24 @@ void freeNets() { heap_caps_free(s_model.takeNets()); }
 
 void dumpCancel(const char* why);
 
+// The Serial screen's changes apply at each key but are saved once: kSerialSaveMs after the
+// last, on leaving the screen, or as the menu closes (now). Stepping through the bauds is then
+// one card write, not one a step.
+constexpr uint32_t kSerialSaveMs = 1000;
+bool s_serialDirty;
+uint32_t s_serialChangedAt;
+
+void serialSaveIfSettled(bool now)
+{
+    if (!s_serialDirty) return;
+    if (!now && s_model.screen() == MenuScreen::Serial && millis() - s_serialChangedAt < kSerialSaveMs) return;
+    s_serialDirty = false;
+    if (!serialConfigSave()) s_model.setStatus("Cannot save serial.cfg");
+}
+
 void close()
 {
+    serialSaveIfSettled(true);
     dumpCancel(nullptr);    // F3 mid-dump: the files of the dump go
     freeList();
     if (s_model.wifiScanning()) wifiScanCancel();
@@ -581,35 +597,43 @@ void pollDebug()
 }
 
 // DebugPrint: the page, read again, to Serial (sv_debug.cpp's status_dump_to_serial and
-// dump_to_serial, in the same lines as the screen and the dump files).
+// dump_to_serial, in the same lines as the screen and the dump files). To the console only
+// (logConsolePrintf): a page is up to 1.2 KB, and in the log ring it would push out a third of
+// the real log lines. With the serial port on the console (Task 70) nothing is sent, and the
+// note says so: the page is the CoCo's line then, and the RAM dump to the card is the way out.
 void debugPrint()
 {
     DebugScreen& d = s_model.debug();
     char line[kDbgLineMax];
+    const bool muted = logMuted();
     if (d.page() == DebugPage::Status) {
         DebugState st;
         if (!readState(&st)) return;
         d.setState(st);
-        logPrintln("\n=== DEBUG STATUS ===");
-        for (int i = 0; i < kDbgStatusLines; i++) {
-            dbgStatusLine(st, i, line, sizeof line);
-            logPrintln(line);
+        if (!muted) {
+            logConsolePrintf("\n=== DEBUG STATUS ===\r\n");
+            for (int i = 0; i < kDbgStatusLines; i++) {
+                dbgStatusLine(st, i, line, sizeof line);
+                logConsolePrintf("%s\r\n", line);
+            }
+            logConsolePrintf("Palette:");
+            for (int i = 0; i < 16; i++) logConsolePrintf(" %02X", st.palette[i]);
+            logConsolePrintf("\n====================\r\n");
         }
-        logPrint("Palette:");
-        for (int i = 0; i < 16; i++) logPrintf(" %02X", st.palette[i]);
-        logPrintln("\n====================");
     } else {
         DebugWindow w;
         if (!readWindow(&w)) return;
         d.setWindow(w);
-        logPrintf("\n=== HEX DUMP $%04X-$%04X ===\n", unsigned(w.addr), unsigned(uint16_t(w.addr + kDbgDumpBytes - 1)));
-        for (int r = 0; r < kDbgDumpRows; r++) {
-            dbgHexLine(line, uint16_t(w.addr + r * kDbgDumpCols), w.bytes + r * kDbgDumpCols, w.unread[r], 4);
-            logPrint(line);
+        if (!muted) {
+            logConsolePrintf("\n=== HEX DUMP $%04X-$%04X ===\n", unsigned(w.addr), unsigned(uint16_t(w.addr + kDbgDumpBytes - 1)));
+            for (int r = 0; r < kDbgDumpRows; r++) {
+                dbgHexLine(line, uint16_t(w.addr + r * kDbgDumpCols), w.bytes + r * kDbgDumpCols, w.unread[r], 4);
+                logConsolePrintf("%s", line);
+            }
+            logConsolePrintf("============================\r\n");
         }
-        logPrintln("============================");
     }
-    d.setNote("Sent to Serial");
+    d.setNote(muted ? "Not sent: the serial port has the console" : "Sent to Serial");
 }
 
 // Dump RAM to SD: the CPU's 64K, then the RAM, as hex text (perform_dump), a step of 8K of
@@ -813,7 +837,7 @@ void menuOpen()
     s_model.setLanguage(uint8_t(inputLanguage()));
     s_model.setKeyJoy(inputKeyJoystick());
     {
-        const SerialCfg& sc = serialConfig();
+        const SerialCfg sc = serialConfig();
         s_model.setSerial(sc.console, sc.terminal, sc.baud);
     }
     s_model.setNetwork(networkSaved(), networkRunning());
@@ -941,14 +965,17 @@ static void apply(MenuAct act)
         keymapChanged();
         break;
     case MenuAct::Serial: {
-        // Core 1 takes it at its next pause tick (the menu holds the pause), then it is saved.
-        // dest= (Task 71) is kept as it was.
+        // Core 1 takes it at its next pause tick (the menu holds the pause) at once; the save
+        // waits for the value to settle (serialSaveIfSettled). dest= (Task 71) is kept as it was.
         SerialCfg c = s_model.serialCfg();
         c.dest = serialConfig().dest;
-        const SerialApply r = serialConfigSet(c);
-        if (r == SerialApply::NotApplied) s_model.setStatus("Cannot change the serial port now");
-        else if (r == SerialApply::NotSaved) s_model.setStatus("Applied, but cannot save serial.cfg");
-        const SerialCfg& now = serialConfig();
+        if (serialConfigApply(c)) {
+            s_serialDirty = true;
+            s_serialChangedAt = millis();
+        } else {
+            s_model.setStatus("Cannot change the serial port now");
+        }
+        const SerialCfg now = serialConfig();
         s_model.setSerial(now.console, now.terminal, now.baud);
         break;
     }
@@ -1022,6 +1049,10 @@ static void apply(MenuAct act)
 void menuPoll()
 {
     if (!s_active) return;
+    if (s_serialDirty) {
+        serialSaveIfSettled(false);
+        if (!s_serialDirty) show();        // a failure's status line, if any
+    }
     if (s_dump.active) {
         dumpStep();     // a step a pass of inputTask: the keys go on between steps
         show();

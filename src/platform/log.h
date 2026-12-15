@@ -27,6 +27,9 @@ void logPrintf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 void logPrint(const char* s);
 void logPrintln(const char* s = "");
 void logWrite(const uint8_t* p, size_t n);
+// To the console only, never the ring, and nothing while muted: for bulk output a person asked
+// for (the Debug screen's Print), which would otherwise push the real log lines out of the ring.
+void logConsolePrintf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 // Waits for the console to send what it holds (nothing to wait for while muted).
 void logFlush();
 // On: lines skip UART0 (the ring still gets them) and ESP-IDF's own log is set to none. Off:

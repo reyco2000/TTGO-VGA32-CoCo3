@@ -231,14 +231,18 @@ bool sdConfigWrite(const char* name, const char* text);
 // bad: Off, Printer, 600), sets the machine directly, and with port=console mutes the log
 // lines (log.h) after one line saying so.
 void serialConfigLoad();
-// The settings now (the boot's, then each serialConfigSet's).
-const SerialCfg& serialConfig();
+// The settings now (the boot's, then each serialConfigApply's): a copy, any task.
+SerialCfg serialConfig();
 // From the menu (inputTask): core 1 takes the settings through the debug slot
-// (debugRunOnCore1, so it runs with the machine paused too), then the log is muted or not and
-// serial.cfg is saved, blocking the task on the card. NotApplied: core 1 did not take them in
-// time, and nothing changed. NotSaved: applied, but the save failed.
-enum class SerialApply : uint8_t { Ok, NotSaved, NotApplied };
-SerialApply serialConfigSet(const SerialCfg& cfg);
+// (debugRunOnCore1, so it runs with the machine paused too) and drops the rx bytes still
+// waiting; the console's input so far is dropped too; then the log is muted or not. False:
+// core 1 did not take them in time, and nothing changed. Not saved: serialConfigSave writes
+// the settings now to serial.cfg, blocking the task on the card (the menu calls it once the
+// value has settled, not at each key).
+bool serialConfigApply(const SerialCfg& cfg);
+bool serialConfigSave();
+// The bytes the CoCo was sent since boot: Bitbanger's rxBytes less those a change dropped.
+uint32_t serialRxBytes();
 // sysTask, every few ms: with port=console, the CoCo's bytes to UART0 (no more than it takes
 // without waiting), and in Terminal mode the console's bytes into the CoCo (no more than the
 // rx ring takes). Port off: what core 1 decoded before the change is thrown away.

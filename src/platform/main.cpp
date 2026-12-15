@@ -339,16 +339,23 @@ void sysTask(void*)
 #ifdef GIME_TRACE
         tracePrintCounters();
 #endif
+        // The pump again between the steps that can wait (debugTick on the server's lock, which
+        // a menu toggle holds across a card write; dwTick and wifiTick on their tasks), so one
+        // slow step doesn't add to the others: at 9600 baud the CoCo's 256-byte ring lasts 266 ms.
         perfPrint();
         printReset();
         wifiTick();
+        serialPump();
         dwTick();
+        serialPump();
         debugTick();
+        serialPump();
         perfOverlayUpdate();
 #ifdef VGA_STATS
         vgaPrintStats();
         inputPrintStats();
         perfPrintStats();
+        serialPump();
         diskPrintStats();
         taskPrintStats();
 #endif

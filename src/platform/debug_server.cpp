@@ -315,11 +315,11 @@ esp_err_t hStatus(httpd_req_t* req)
     j.close(']').key("buttons").u(g_machine.joy.buttons).close('}');
     // The bitbanger port (Task 70): the settings, and the counters core 1 and the pump keep
     // (emu/bitbanger.h; each read once, a moment stale at worst).
-    const SerialCfg& sc = serialConfig();
+    const SerialCfg sc = serialConfig();
     const Bitbanger& sb = g_machine.serial;
     j.key("serial").open('{').key("port").s(sc.console ? "console" : "off");
     j.key("mode").s(sc.terminal ? "terminal" : "printer").key("baud").u(sc.baud);
-    j.key("tx").u(sb.txBytes()).key("rx").u(sb.rxBytes()).key("ferr").u(sb.framingErrors());
+    j.key("tx").u(sb.txBytes()).key("rx").u(serialRxBytes()).key("ferr").u(sb.framingErrors());
     j.key("tx_drops").u(sb.txDropped()).key("rx_drops").u(sb.rxDropped()).close('}');
     j.close('}');
     return sendOut(req, j);

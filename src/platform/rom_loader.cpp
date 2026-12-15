@@ -195,6 +195,8 @@ void freeRoms(RomSet& roms)
 
 void fatalHalt(const char* msg)
 {
+    // The machine never runs: the console is the log's again (serial.cfg port=console muted it).
+    logSetMuted(false);
     logPrintln(msg);
 
     // Built here and not before: the working path must not hold I2S1, its DMA

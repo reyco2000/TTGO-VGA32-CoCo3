@@ -17,6 +17,9 @@ F3 > Setup > Serial port. Each change applies at once and is saved on the card.
 | Baud | 300, **600**, 1200, 2400, 4800, 9600 | The CoCo side, 8N1. The PC side is always 115200. |
 
 Bold is the default. Setup's row shows a summary: `Off`, `Console 600 Prn`, `Console 9600 Term`.
+A change applies at the key; it is written to the card a second after the last change, on
+leaving the screen, or when the menu closes. Any change also throws away the PC's bytes not yet
+sent to the CoCo, so nothing typed under the old setting arrives under the new one.
 
 The baud must be the one the CoCo's software uses. BASIC's is 600 at power-on; it is set with
 `POKE 150,n` (the delay at $96): 180 for 300, 87 for 600, 41 for 1200, 18 for 2400, 7 for 4800,
@@ -38,7 +41,8 @@ dest=console
 - `dest=console|file|both` is for printing to a file on the card (to come). It is read and
   written back, but today all output goes to the console.
 
-A missing file, a missing line or a bad value is that setting's default (Off, Printer, 600).
+A missing file or a missing line gives that setting's default (Off, Printer, 600). A line with
+a bad value is skipped: the key keeps an earlier good line's value, or else its default.
 
 ## Printing a listing
 
@@ -62,7 +66,8 @@ The bytes go out raw, with no translation. Print-to-file is the next step.
 
 With Mode on Terminal, what is typed in the PC's terminal reaches the CoCo as serial bits at the
 baud set, for a CoCo terminal program (or a BASIC receive routine) to read. There is no flow
-control: the CoCo side takes 256 bytes ahead, and the rest waits in the board's USB buffer. In
+control: the CoCo side takes 256 bytes ahead, and the rest waits in the board's USB buffer
+(what is typed while the F3 menu is open is held the same way, and arrives when it closes). In
 Terminal mode `PRINT #-2` waits for the line to be ready, as on a real CoCo with nothing
 attached: use Printer mode for `LLIST`.
 
@@ -81,8 +86,16 @@ attached: use Printer mode for `LLIST`.
   console again.
 - **Counters:** `/api/status` has `serial {port, mode, baud, tx, rx, ferr, tx_drops,
   rx_drops}`. `ferr` counts bytes the CoCo sent with a bad stop bit (a baud mismatch).
-  `tx_drops` counts CoCo bytes lost because the board's 256-byte ring was full (it is drained
-  every 10 ms, so this only happens when the board is busy for a long while).
+  `tx_drops` counts CoCo bytes lost because the board's 256-byte ring was full.
+- **9600 baud is the edge.** The ring is drained every 10 ms, and between the steps of the
+  board's once-a-second work. At 9600 baud it fills in 266 ms (at 600, in 4 s), so a step that
+  stalls longer than that, such as switching the debug server on or off from the menu (a write
+  to the card) while a long `LLIST` runs, can lose bytes: watch `tx_drops`. 4800 baud and below
+  have twice the room or more.
+- **The halt screens still reach the console.** If the board stops at boot (no ROM, out of
+  memory), the console is the log's again, so the message is on the screen and on the console.
+- **The Debug screen's Print** sends nothing while Port is Console (its note says so); use the
+  RAM dump to the card. With Port Off it goes to the console only, not into the log ring.
 
 ## How it works
 
@@ -92,5 +105,10 @@ attached: use Printer mode for `LLIST`.
   the CoCo's bytes to UART0, no more than UART0 takes without waiting, and in Terminal mode
   reads the PC's bytes into the CoCo's ring, no more than it has room for. Core 1 never touches
   UART0.
+- UART0 has no transmit ring (HardwareSerial's default), so a write goes straight into the
+  128-byte hardware FIFO. The pump writes no more than `Serial.availableForWrite()`, the FIFO's
+  free bytes; in ESP-IDF 4.4.5's `uart_tx_all` (the build's, checked in its `libdriver.a`) a
+  write that fits is copied and returns, and only a write that doesn't fit waits for the FIFO to
+  empty. Nothing else writes UART0 while the port is on the console.
 - The log lines go through `src/platform/log.h`, which skips UART0 while the port is on the
   console and also silences ESP-IDF's own log.

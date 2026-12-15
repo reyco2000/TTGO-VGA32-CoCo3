@@ -71,6 +71,21 @@ void logPrintf(const char* fmt, ...)
     if (buf != s_line) free(buf);
 }
 
+void logConsolePrintf(const char* fmt, ...)
+{
+    if (s_muted.load(std::memory_order_relaxed)) return;
+    Lock l;
+    char* const buf = s_line ? s_line : static_cast<char*>(malloc(kLogLineMax));
+    if (!buf) return;
+    va_list ap;
+    va_start(ap, fmt);
+    const int n = vsnprintf(buf, kLogLineMax, fmt, ap);
+    va_end(ap);
+    if (n > 0 && !s_muted.load(std::memory_order_relaxed))
+        Serial.write(reinterpret_cast<const uint8_t*>(buf), size_t(n) < kLogLineMax ? size_t(n) : kLogLineMax - 1);
+    if (buf != s_line) free(buf);
+}
+
 void logPrint(const char* s)
 {
     Lock l;
