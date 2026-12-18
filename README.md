@@ -50,7 +50,7 @@ the VGA output, sound, keyboard, SD card and the F3 menu.
 - **Sound** from the 6-bit DAC and the 1-bit sound output, on the board's audio jack.
 
 ### Storage
-- **Four floppy drives** of `.dsk` (JVC) images, read and write, through an emulated WD1793
+- **Two floppy drives** of `.dsk` (JVC) images, read and write, through an emulated WD1793
   (FD-502).
 - **Two virtual hard disks** of `.vhd` images (MAME's `coco_vhd`), as NitrOS-9 uses them.
 - **ROM paks:** `.ccc` or `.rom` cartridges of up to 128 KB, bank-switched past 32 KB, started
