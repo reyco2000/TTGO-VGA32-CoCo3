@@ -131,6 +131,13 @@ No wiring is needed: everything plugs into the board.
    BASIC. Press **F3** for the menu.
 5. **Optional:** for WiFi, DriveWire or the debug API, add `/coco/network.cfg` (below).
 
+<div align="center">
+
+<img src="docs/images/setup-guide.jpeg" alt="Setting up the CoCo 3 emulator on the TTGO-VGA32: format the card, copy the ROMs, add disks, connect, power on" width="100%"><br>
+<em>Setting up the board, step by step</em>
+
+</div>
+
 <a id="sd-card"></a>
 
 ## SD card
@@ -184,6 +191,9 @@ restart. While DriveWire is on, HDB-DOS takes Disk BASIC's place in the slot.
 ➡️ **[Full DriveWire & FujiNet guide](docs/drivewire.md)** covers the HDB-DOS ROMs, every
 `network.cfg` key, FujiNet-PC (with its read-timeout patch), recovery from dropped connections,
 single-connection servers, the link status line and the DriveWire screen.
+
+📖 **New to DriveWire?** Read the illustrated manual, written for beginners:
+**[Using DriveWire-Fujinet (PDF)](docs/manual/Using-DriveWire-Fujinet-illustrated.pdf)**.
 
 <a id="rom-paks"></a>
 
@@ -360,6 +370,7 @@ The short version is below; [docs/architecture.md](docs/architecture.md) has the
 | [docs/gime.md](docs/gime.md) | The GIME: registers, MMU, video modes, timing, renderer optimisations, and how it maps onto the board |
 | [docs/video.md](docs/video.md) | The video path from core 1 to the VGA pins, overlays, screenshots, and every FabGL call |
 | [docs/drivewire.md](docs/drivewire.md) | DriveWire and FujiNet: the HDB-DOS ROMs, network.cfg keys, FujiNet-PC and its patch, reconnects, the DriveWire screen |
+| [Using DriveWire-Fujinet (PDF)](docs/manual/Using-DriveWire-Fujinet-illustrated.pdf) | An illustrated beginner's manual: pick a server, install HDB-DOS, set up WiFi, use FujiNet, fix a dropped link |
 | [docs/debug-api.md](docs/debug-api.md) | The HTTP debug API: registers, memory, keys, disks, screenshots, video registers, the DriveWire trace |
 | [docs/sd-card.md](docs/sd-card.md) | The SD card: files, boot error screens, network.cfg, the debug API setting |
 | [docs/esp32-bootloader.md](docs/esp32-bootloader.md) | Running under ESP32_Bootloader: the two builds, tools/build_firmware.sh, the SD-card folder |
