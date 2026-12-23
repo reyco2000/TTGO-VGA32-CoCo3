@@ -2999,65 +2999,130 @@ static std::string networkValue(MenuModel& m)
     return networkShown(m);
 }
 
-void test_network_row_toggles_saved_value_and_marks_a_restart()
+// A change the board does not run yet: nothing changes and nothing is saved until Yes, which
+// saves and restarts. Any of the three keys asks; No (first) and Esc leave it all as it was.
+static void checkNetworkPopup(bool running)
 {
+    const char* const row = running ? "On" : "Off";
+    for (MenuKey k : {MenuKey::Enter, MenuKey::Left, MenuKey::Right}) {
+        MenuModel m;
+        m.setNetwork(running, running);
+        openNetworkRow(m, NetworkRow::Network);
+        TEST_ASSERT_EQUAL_STRING(row, networkValue(m).c_str());
+        auto ask = [&] {
+            TEST_ASSERT_TRUE(m.key(k, true) == MenuAct::None);
+            TEST_ASSERT_TRUE(m.popup() == MenuPopup::Network);
+            TEST_ASSERT_EQUAL_INT(0, m.popupCursor());
+            TEST_ASSERT_TRUE(m.settings().network == running);
+            TEST_ASSERT_EQUAL_STRING("", m.statusText());
+        };
+        auto unchanged = [&] {
+            TEST_ASSERT_TRUE(m.popup() == MenuPopup::None);
+            TEST_ASSERT_TRUE(m.screen() == MenuScreen::Network);
+            TEST_ASSERT_TRUE(m.settings().network == running);
+            TEST_ASSERT_EQUAL_STRING("", m.statusText());
+            TEST_ASSERT_EQUAL_STRING(row, networkValue(m).c_str());
+        };
+        ask();
+        TEST_ASSERT_TRUE(m.key(MenuKey::Enter, false) == MenuAct::None);    // a held Enter answers nothing
+        TEST_ASSERT_TRUE(m.popup() == MenuPopup::Network);
+        TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::None);     // No
+        unchanged();
+        ask();
+        m.key(MenuKey::Down, true);
+        TEST_ASSERT_TRUE(m.key(MenuKey::Esc, true) == MenuAct::None);       // Esc, even on Yes
+        unchanged();
+        ask();
+        m.key(MenuKey::Down, true);
+        TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::NetworkRestart);   // Yes
+        TEST_ASSERT_TRUE(m.popup() == MenuPopup::None);
+        TEST_ASSERT_TRUE(m.settings().network == !running);
+    }
+    // F3 closes the menu from the popup: nothing changed either.
     MenuModel m;
-    m.setNetwork(false, false);
+    m.setNetwork(running, running);
     openNetworkRow(m, NetworkRow::Network);
-    TEST_ASSERT_EQUAL_STRING("Off", networkValue(m).c_str());
-    TEST_ASSERT_TRUE(m.key(MenuKey::Right, true) == MenuAct::Network);
-    TEST_ASSERT_TRUE(m.settings().network);
-    TEST_ASSERT_EQUAL_STRING("Applies after restart", m.statusText());
-    TEST_ASSERT_EQUAL_STRING("On (restart)", networkValue(m).c_str());
-    // Back to what this boot has: no mark and nothing to apply.
-    TEST_ASSERT_TRUE(m.key(MenuKey::Left, true) == MenuAct::Network);
-    TEST_ASSERT_FALSE(m.settings().network);
-    TEST_ASSERT_EQUAL_STRING("", m.statusText());
-    TEST_ASSERT_EQUAL_STRING("Off", networkValue(m).c_str());
-    // Enter toggles too; a typematic repeat does nothing.
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Network);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, false) == MenuAct::None);
-    TEST_ASSERT_TRUE(m.settings().network);
-}
-
-void test_network_row_running_on()
-{
-    MenuModel m;
-    m.setNetwork(true, true);
-    openNetworkRow(m, NetworkRow::Network);
-    TEST_ASSERT_EQUAL_STRING("On", networkValue(m).c_str());
     m.key(MenuKey::Enter, true);
-    TEST_ASSERT_EQUAL_STRING("Off (restart)", networkValue(m).c_str());
-    TEST_ASSERT_EQUAL_STRING("Applies after restart", m.statusText());
-    // Saved Off by an earlier visit: the mark shows from the start.
-    MenuModel n;
-    n.setNetwork(false, true);
-    openNetworkRow(n, NetworkRow::Network);
-    TEST_ASSERT_EQUAL_STRING("Off (restart)", networkValue(n).c_str());
+    TEST_ASSERT_TRUE(m.key(MenuKey::F3, true) == MenuAct::Close);
+    TEST_ASSERT_TRUE(m.settings().network == running);
 }
 
-// A failed save: the saved value back, and the failure said. A good one changes nothing.
+void test_network_row_off_asks_then_restarts() { checkNetworkPopup(true); }
+void test_network_row_on_asks_then_restarts() { checkNetworkPopup(false); }
+
+void test_network_popup_says_what_happens()
+{
+    g_nonMidnight = 0;
+    for (int running = 0; running < 2; running++) {
+        MenuModel m;
+        m.setNetwork(running, running);
+        openNetworkRow(m, NetworkRow::Network);
+        render(m);
+        m.key(MenuKey::Enter, true);
+        renderChanges(m);
+        TEST_ASSERT_TRUE(shown(running ? "Turn Network off?" : "Turn Network on?"));
+        // Whole lines: each fits the dialog's columns.
+        TEST_ASSERT_EQUAL(running, shown("WiFi and debug server go off."));
+        TEST_ASSERT_TRUE(shown("The board restarts to apply it."));
+        TEST_ASSERT_TRUE(highlighted("No"));
+        TEST_ASSERT_TRUE(shown("no change"));
+        TEST_ASSERT_TRUE(shown("Yes"));
+        TEST_ASSERT_TRUE(shown("restart now"));
+        assertDialogClean(m, running ? "network off" : "network on");
+        m.key(MenuKey::Down, true);
+        renderChanges(m);
+        TEST_ASSERT_TRUE(highlighted("Yes"));
+        assertMidnightFrame(running ? "network off" : "network on");
+    }
+    TEST_ASSERT_EQUAL_MESSAGE(0, g_nonMidnight, "a colour that is not a Midnight base colour");
+}
+
+// The card has the other value than this boot runs: back to what runs is saved at once, no
+// question and no restart.
+void test_network_row_back_to_what_runs_saves_at_once()
+{
+    for (int running = 0; running < 2; running++) {
+        MenuModel m;
+        m.setNetwork(!running, running);
+        openNetworkRow(m, NetworkRow::Network);
+        TEST_ASSERT_EQUAL_STRING(running ? "Off (restart)" : "On (restart)", networkValue(m).c_str());
+        TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Network);
+        TEST_ASSERT_TRUE(m.popup() == MenuPopup::None);
+        TEST_ASSERT_TRUE(m.settings().network == bool(running));
+        m.networkSaveResult(true);
+        TEST_ASSERT_EQUAL_STRING("", m.statusText());
+        TEST_ASSERT_EQUAL_STRING(running ? "On" : "Off", networkValue(m).c_str());
+    }
+}
+
+// A failed save: the saved value back, and the failure said; with or without the popup.
 void test_network_failed_save_puts_back_the_saved_value()
 {
+    for (int running = 0; running < 2; running++) {
+        MenuModel m;
+        m.setNetwork(running, running);
+        openNetworkRow(m, NetworkRow::Network);
+        render(m);
+        m.key(MenuKey::Enter, true);
+        m.key(MenuKey::Down, true);
+        TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::NetworkRestart);
+        m.networkSaveResult(false);
+        TEST_ASSERT_TRUE(m.settings().network == bool(running));
+        TEST_ASSERT_EQUAL_STRING("Cannot save network setting", m.statusText());
+        renderChanges(m);
+        TEST_ASSERT_TRUE(shown("Cannot save network setting"));
+        TEST_ASSERT_EQUAL_STRING(running ? "On" : "Off", networkShown(m).c_str());
+    }
     MenuModel m;
-    m.setNetwork(false, false);
+    m.setNetwork(true, false);
     openNetworkRow(m, NetworkRow::Network);
     render(m);
     TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Network);
-    m.networkSaveResult(true);
-    TEST_ASSERT_TRUE(m.settings().network);
-    TEST_ASSERT_EQUAL_STRING("Applies after restart", m.statusText());
-    // On is on the card; back to Off fails: the row shows On again.
-    render(m);
-    TEST_ASSERT_TRUE(m.key(MenuKey::Enter, true) == MenuAct::Network);
-    TEST_ASSERT_FALSE(m.settings().network);
     m.networkSaveResult(false);
     TEST_ASSERT_TRUE(m.settings().network);
-    TEST_ASSERT_EQUAL_STRING("Cannot save network setting", m.statusText());
     renderChanges(m);
     TEST_ASSERT_TRUE(shown("Cannot save network setting"));
     TEST_ASSERT_EQUAL_STRING("On (restart)", networkShown(m).c_str());     // the row repainted
-    TEST_ASSERT_FALSE(shown("Applies after restart"));
 }
 
 void test_network_cfg_parse()
@@ -3085,14 +3150,14 @@ void test_network_cfg_serialize_keeps_other_lines()
     TEST_ASSERT_TRUE(netCfgSerialize(true, nullptr, out, sizeof out));
     TEST_ASSERT_EQUAL_STRING("network=on\n", out);
     TEST_ASSERT_TRUE(netCfgSerialize(false, "", out, sizeof out));
-    TEST_ASSERT_EQUAL_STRING("network=off\n", out);
+    TEST_ASSERT_EQUAL_STRING("network=off\ndebug=off\n", out);
     // Other keys kept in order, CRLF made LF, every network= line replaced by the one first.
     TEST_ASSERT_TRUE(netCfgSerialize(true, "ssid=home\r\nnetwork=off\r\n Network = junk\npass=a b", out, sizeof out));
     TEST_ASSERT_EQUAL_STRING("network=on\nssid=home\npass=a b\n", out);
     TEST_ASSERT_TRUE(netCfgParse(out));
     // Round trip.
     TEST_ASSERT_TRUE(netCfgSerialize(false, out, out + 512, 512));
-    TEST_ASSERT_EQUAL_STRING("network=off\nssid=home\npass=a b\n", out + 512);
+    TEST_ASSERT_EQUAL_STRING("network=off\ndebug=off\nssid=home\npass=a b\n", out + 512);
     TEST_ASSERT_FALSE(netCfgParse(out + 512));
     // Too small: false.
     TEST_ASSERT_FALSE(netCfgSerialize(true, nullptr, out, 11));
@@ -3102,7 +3167,31 @@ void test_network_cfg_serialize_keeps_other_lines()
     // The largest file there can be always fits in kNetCfgMax + kNetCfgSlack.
     std::string big(kNetCfgMax, 'x');
     TEST_ASSERT_TRUE(netCfgSerialize(false, big.c_str(), out, sizeof out));
-    TEST_ASSERT_EQUAL_size_t(12 + kNetCfgMax + 1, strlen(out));
+    TEST_ASSERT_EQUAL_size_t(12 + 10 + kNetCfgMax + 1, strlen(out));
+}
+
+// Off is written with debug=off, in one text; On leaves the debug= lines as they are.
+void test_network_cfg_off_turns_the_debug_server_off()
+{
+    const char* old = "# mine\r\nnetwork=on\r\nssid=Home\r\n Debug = ON\r\npassword=a=b c d e\r\ndrivewire=on\r\n"
+                      "dw_host=h\r\ndw_port=65504\r\ndw_rom=timeout\r\ndebug=on\r\ndebugger=on";
+    char out[kNetCfgMax + kNetCfgSlack];
+    TEST_ASSERT_TRUE(netCfgSerialize(false, old, out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("network=off\ndebug=off\n# mine\nssid=Home\npassword=a=b c d e\ndrivewire=on\ndw_host=h\n"
+                             "dw_port=65504\ndw_rom=timeout\ndebugger=on\n", out);
+    TEST_ASSERT_FALSE(netCfgParse(out));
+    TEST_ASSERT_FALSE(netCfgDebug(out));
+    // On again: debug stays off, and one that is on stays on.
+    char again[sizeof out];
+    TEST_ASSERT_TRUE(netCfgSerialize(true, out, again, sizeof again));
+    TEST_ASSERT_TRUE(netCfgParse(again));
+    TEST_ASSERT_FALSE(netCfgDebug(again));
+    TEST_ASSERT_TRUE(netCfgSerialize(true, "network=off\ndebug=on\n", out, sizeof out));
+    TEST_ASSERT_EQUAL_STRING("network=on\ndebug=on\n", out);
+    // Too small for both keys: false, at each length up to the whole text and its NUL.
+    const size_t whole = strlen("network=off\ndebug=off\nssid=x\n") + 1;
+    for (size_t n = 0; n < whole; n++) TEST_ASSERT_FALSE(netCfgSerialize(false, "ssid=x\ndebug=on\n", out, n));
+    TEST_ASSERT_TRUE(netCfgSerialize(false, "ssid=x\ndebug=on\n", out, whole));
 }
 
 // The file itself, in a temp folder: the text written is what is read back.
@@ -5152,7 +5241,7 @@ void test_network_cfg_serialize_wifi_keeps_other_lines()
     TEST_ASSERT_TRUE(netCfgSerializeWifi("Home", "12345678", "network=on\n", out, sizeof out));
     char again[kNetCfgMax + kNetCfgSlack];
     TEST_ASSERT_TRUE(netCfgSerialize(false, out, again, sizeof again));
-    TEST_ASSERT_EQUAL_STRING("network=off\nssid=Home\npassword=12345678\n", again);
+    TEST_ASSERT_EQUAL_STRING("network=off\ndebug=off\nssid=Home\npassword=12345678\n", again);
 }
 
 // Save, then Forget, on a file in a temp folder: the other lines stay.
@@ -5217,7 +5306,7 @@ void test_netcfg_debug()
     TEST_ASSERT_TRUE(strstr(again, "debug=off\n") != nullptr);
     TEST_ASSERT_TRUE(netCfgSerializeDebug(true, nullptr, out, sizeof out));
     TEST_ASSERT_EQUAL_STRING("debug=on\n", out);
-    // The other writers keep a debug= line.
+    // The Network row's On keeps a debug= line.
     TEST_ASSERT_TRUE(netCfgSerialize(true, "debug=on\n", out, sizeof out));
     TEST_ASSERT_TRUE(netCfgDebug(out));
     TEST_ASSERT_FALSE(netCfgSerializeDebug(true, old, out, 8));         // too small
@@ -8379,11 +8468,14 @@ int main(int, char**)
     RUN_TEST(test_every_key_mapper_screen_paints_inside_the_box);
     RUN_TEST(test_the_capture_window_names_the_key_and_what_it_has);
     RUN_TEST(test_a_failed_save_shows_on_the_key_mapper_until_the_next_key);
-    RUN_TEST(test_network_row_toggles_saved_value_and_marks_a_restart);
-    RUN_TEST(test_network_row_running_on);
+    RUN_TEST(test_network_row_off_asks_then_restarts);
+    RUN_TEST(test_network_row_on_asks_then_restarts);
+    RUN_TEST(test_network_popup_says_what_happens);
+    RUN_TEST(test_network_row_back_to_what_runs_saves_at_once);
     RUN_TEST(test_network_failed_save_puts_back_the_saved_value);
     RUN_TEST(test_network_cfg_parse);
     RUN_TEST(test_network_cfg_serialize_keeps_other_lines);
+    RUN_TEST(test_network_cfg_off_turns_the_debug_server_off);
     RUN_TEST(test_network_cfg_file_round_trip);
     RUN_TEST(test_repeats_of_the_captured_key_do_not_move_the_popup);
     RUN_TEST(test_wifi_row_shows_the_state_and_repaints_alone);

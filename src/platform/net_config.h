@@ -31,7 +31,7 @@
 // an =, but not a leading or trailing blank. For each key the last line counts. A value too
 // long, or a password of 1 to 7 bytes, makes the WiFi part not configured (netCfgWifi says
 // which). Any other line is not this file's business: it is skipped on reading and kept on
-// writing. The Network row writes network= only, keeping the ssid= and password= lines; the
+// writing. The Network row writes network=, and with Off debug=off too (netCfgSerialize); the
 // WiFi screen writes ssid= and password= only (netCfgSerializeWifi), keeping the rest; the
 // DriveWire screen the one DriveWire key the user changed, and /api/bus all four
 // (netCfgSerializeDw).
@@ -44,8 +44,9 @@
 // The most of the file read or written; past it the file counts as unreadable: Network Off
 // at boot, and the menu refuses to save over it (rather than lose its other lines).
 constexpr size_t kNetCfgMax = 1024;
-// What netCfgSerialize can add to the old text: one "network=off\n" and a final newline.
-constexpr size_t kNetCfgSlack = 16;
+// What netCfgSerialize can add to the old text: "network=off\n", "debug=off\n", a final
+// newline and the NUL (24 bytes).
+constexpr size_t kNetCfgSlack = 32;
 
 namespace netcfg_detail {
 
@@ -94,6 +95,30 @@ inline bool networkLine(const char* s, size_t len, const char** value, size_t* v
     return keyLine(s, len, "network", value, vlen);
 }
 
+// Copy the lines of old to out at *off but those of the keys (null-terminated list); false if
+// out (size n) is too small.
+inline bool copyLinesWithout(const char* old, const char* const* keys, char* out, size_t n, size_t* off)
+{
+    while (old && *old) {
+        const char* next;
+        const size_t len = lineAt(old, &next);
+        bool drop = false;
+        for (const char* const* k = keys; *k && !drop; k++) {
+            const char* v;
+            size_t vlen;
+            drop = keyLine(old, len, *k, &v, &vlen);
+        }
+        if (!drop) {
+            if (*off + len + 1 >= n) return false;
+            memcpy(out + *off, old, len);
+            *off += len;
+            out[(*off)++] = '\n';
+        }
+        old = next;
+    }
+    return true;
+}
+
 } // namespace netcfg_detail
 
 // The setting in text (null or "" when there is no file): true for On. The last network=
@@ -117,30 +142,21 @@ inline bool netCfgParse(const char* text)
     return on;
 }
 
-// The file to write into out (size n, NUL included): "network=on" or "network=off" first,
-// then every line of old (the file there now, null for none) but its network= lines, each
-// ending in LF. False if out is too small: what it holds is then not a whole file.
+// The Network row's file, into out (size n, NUL included): "network=on", or "network=off" and
+// "debug=off" (Network Off turns the debug server off too, in the same write), then every line
+// of old (the file there now, null for none) but those keys' lines, each ending in LF. On
+// leaves debug= as it is. False if out is too small: what it holds is then not a whole file.
 // kNetCfgMax + kNetCfgSlack always holds an old of up to kNetCfgMax.
 inline bool netCfgSerialize(bool on, const char* old, char* out, size_t n)
 {
     using namespace netcfg_detail;
-    const char* head = on ? "network=on\n" : "network=off\n";
+    static const char* const keys[] = {"network", "debug", nullptr};
+    static const char* const keysOn[] = {"network", nullptr};
+    const char* head = on ? "network=on\n" : "network=off\ndebug=off\n";
     size_t off = strlen(head);
     if (off >= n) return false;
     memcpy(out, head, off);
-    while (old && *old) {
-        const char* next;
-        const size_t len = lineAt(old, &next);
-        const char* v;
-        size_t vlen;
-        if (!networkLine(old, len, &v, &vlen)) {
-            if (off + len + 1 >= n) return false;
-            memcpy(out + off, old, len);
-            off += len;
-            out[off++] = '\n';
-        }
-        old = next;
-    }
+    if (!copyLinesWithout(old, on ? keysOn : keys, out, n, &off)) return false;
     out[off] = 0;
     return true;
 }
@@ -431,34 +447,6 @@ inline bool netCfgDebug(const char* text)
     }
     return on;
 }
-
-namespace netcfg_detail {
-
-// Copy the lines of old to out at *off but those of the keys (null-terminated list); false if
-// out (size n) is too small.
-inline bool copyLinesWithout(const char* old, const char* const* keys, char* out, size_t n, size_t* off)
-{
-    while (old && *old) {
-        const char* next;
-        const size_t len = lineAt(old, &next);
-        bool drop = false;
-        for (const char* const* k = keys; *k && !drop; k++) {
-            const char* v;
-            size_t vlen;
-            drop = keyLine(old, len, *k, &v, &vlen);
-        }
-        if (!drop) {
-            if (*off + len + 1 >= n) return false;
-            memcpy(out + *off, old, len);
-            *off += len;
-            out[(*off)++] = '\n';
-        }
-        old = next;
-    }
-    return true;
-}
-
-} // namespace netcfg_detail
 
 // What the two functions below can add to the old text.
 constexpr size_t kNetCfgDebugSlack = 16;

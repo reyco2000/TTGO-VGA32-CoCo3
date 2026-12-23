@@ -139,8 +139,11 @@ bool networkConfigSave(bool on)
     }
     wipeFree(old, kNetCfgMax + 1);      // both held the password
     wipeFree(out, kNetCfgMax + kNetCfgSlack);
-    if (ok) s_saved = on;
-    logPrintf("network.cfg: network %s for the next boot%s\n", on ? "on" : "off", ok ? "" : ": save FAILED");
+    if (ok) {
+        s_saved = on;
+        if (!on) s_debug = false;       // netCfgSerialize wrote debug=off with it
+    }
+    logPrintf("network.cfg: network %s for the next boot%s\n", on ? "on" : "off, debug off", ok ? "" : ": save FAILED");
     return ok;
 }
 

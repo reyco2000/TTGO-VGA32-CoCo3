@@ -122,7 +122,8 @@ then repaints:
 | `Joystick`, `KeyJoystick`, `Keyboard`, `Language`, `KeymapChanged` | Mouse side, keyboard stick (Off/Right/Left), Symbol/Positional, layout, bindings; the stick, the layout and the bindings saved to `keyboard.cfg` |
 | `Monitor`, `Artifact` | `vgaSetMonitor` and `setArtifactMode`: live, no reset |
 | `Memory`, `Cpu` | Stores the new RAM size and CPU in `g_ramBlocks` and `g_cpuModel`, then asks for a hard reset; core 1 applies them |
-| `Network`, `DebugToggle`, `DwToggle`, `DwSave`, `DwRestart` | Writes the key changed to `network.cfg`, every other line kept; restarts on request |
+| `NetworkRestart`, `Network` | Writes `network=` to `network.cfg` (with Off, `debug=off` in the same write). `NetworkRestart`, from Yes in the Network popup, then restarts the board if the save worked; `Network` is the change back to what this boot runs: no popup, no restart |
+| `DebugToggle`, `DwToggle`, `DwSave`, `DwRestart` | Writes the key changed to `network.cfg`, every other line kept; restarts on request |
 | `WifiScan`, `WifiConnectNew`, `WifiConnectSaved`, `WifiDisconnect`, `WifiForget`, ... | WiFi station calls (`wifi_sta.cpp`) |
 | `Serial` | The Serial screen's Port, Output, Mode or Baud: `serialConfigApply` (serial_port.cpp) gives them to core 1 through the debug slot, drops the rx bytes waiting, mutes or unmutes the log (muted only while Output sends to the console); the row shows what took. `serial.cfg` is saved once the value settles (1 s), on leaving the screen or on close. Setup's summary also says `full` while the print folder has 999 files (`setSerialFileFull`, polled in `menuPoll`) |
 | `Perf` | Toggles the F11 overlay |
@@ -141,7 +142,7 @@ at worst one frame shows a mix.
 `MenuScreen`: `Main` (8 tiles, 4×2), the list screens `Disks`, `Cartridge`, `Setup`,
 `Machine`, `Keyboard`, `Network`, the file list `Browser` (for disks and for paks), the full
 screens `KeyMapper`, `Wifi`, `DriveWire`, `Debug`, and `About`. Popups over a screen
-(`MenuPopup`): `Memory`, `Cpu`, `Reset`, `Cart`.
+(`MenuPopup`): `Memory`, `Cpu`, `Reset`, `Cart`, `Network`.
 
 ```
 Main
@@ -150,7 +151,7 @@ Main
 ├── Setup
 │   ├── Keyboard ── KeyMapper
 │   └── Machine ─── Memory popup, Cpu popup
-├── Network ── Wifi, DriveWire
+├── Network ── Wifi, DriveWire, Network popup (restarts the board)
 ├── Reset popup
 ├── Debug (CPU / GIME, Memory, Dump RAM)
 ├── About
@@ -359,7 +360,7 @@ show (`drawnState_`, `drawnWindow_`): about 240 bytes of internal RAM (`.dram0.d
 
 **Dialogs** (STYLE_GUIDE 5.6), the same box for every popup on every screen: a K shadow, an
 ORANGE (`warn`) rim and top band, `win` fill, a 34x28 glyph (`ICON_WARNING` for Reset, the
-No/Yes confirmations, Cart, Forget, Restart and the Key Mapper's confirmations; `ICON_ABOUT`,
+No/Yes confirmations, Cart, Network, Forget, Restart and the Key Mapper's confirmations; `ICON_ABOUT`,
 the info disc, for the Memory and CPU choices, the text entries and the Key Mapper's choice
 and capture box), a faux-bold title cut to the box, the message wrapped at spaces into up to
 four 8x8 lines of 31 characters (`ui_wrap`), then the options as list rows at pitch 16 (`sel`

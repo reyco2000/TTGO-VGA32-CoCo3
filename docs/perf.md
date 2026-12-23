@@ -536,8 +536,8 @@ picks one of two layouts (`ram_alloc.cpp`, docs/gime.md "Memory placement"):
   for WiFi; gshell's graphics then flicker as measured above.
 
 Serial says which at boot: `memory layout: network off, internal free=... largest=... dma
-free=... psram free=...`. A change from the menu is saved at once and applies at the next
-boot; a hard reset keeps the layout. WiFi: next section.
+free=... psram free=...`. A change from the menu asks first, then is saved and
+restarts the board; a hard reset keeps the layout. WiFi: next section.
 
 ### The real cause: a slow pixel loop (Tasks 56c, 56d)
 

@@ -294,6 +294,7 @@ void printFileServe();
 // *dw and *dwCfg get the DriveWire keys (netCfgDw; Off without a file) and a line on Serial
 // when drivewire=on.
 bool networkConfigLoad(NetWifi* wifi, WifiCfg* cfg, NetDw* dw, DwCfg* dwCfg);
+// The Network row's save: network=, and with Off debug=off in the same write (netCfgSerialize).
 bool networkConfigSave(bool on);
 // The WiFi screen's save: ssid= and password= replaced (ssid null or "": both removed, for
 // Forget), every other line kept. False on any failure, with why a short reason for the
@@ -423,9 +424,12 @@ constexpr uint32_t kDwTracePort = 2048, kDwTraceNet = 256;
 // leaves the machine paused. debugSetEnabled: from the menu (inputTask): saves debug= first
 // (false, and nothing changes, if that failed), then starts or stops the server at once. Start
 // and stop are under one mutex, from either task, and a stop waits for the request in flight.
+// debugFollowSaved: after a save that may have changed debug= by itself (networkConfigSave's
+// Off): the setting as saved now, and the server started or stopped to match. inputTask.
 void debugBegin(bool network, bool savedOn);
 void debugTick();
 bool debugSetEnabled(bool on);
+void debugFollowSaved();
 bool debugEnabled();
 void debugStatusText(char* out, size_t n);  // "Off", "On (Network Off)", "On (no WiFi)", "On (failed)" or "http://a.b.c.d"
 // emuTask, between frames and in the pause loop: runs a request waiting for core 1, the server
