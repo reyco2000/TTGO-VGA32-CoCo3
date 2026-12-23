@@ -244,6 +244,9 @@ bool menuBlankName(Exists exists, char name[16])
 // CartPick (Enter on a file there: give cartPicked() its size), CartSave (save cartTarget()
 // as cart= in machine.cfg, then cartSaveResult) and CartRestart (the same, then restart the
 // board if it was saved).
+// The Network row's: Network (save settings().network, which is what this boot runs, then
+// networkSaveResult) and NetworkRestart (Yes in its popup: the same for a value this boot does
+// not run, then restart the board if it was saved).
 enum class MenuAct : uint8_t { None, Close, ListDisks, ReadFolder, CloseList, Mount, Eject, NewBlank, Joystick, Keyboard, Monitor,
                                Artifact, Memory, Cpu, Perf, SoftReset, HardReset,
                                Language, KeymapChanged, Network,
@@ -251,7 +254,7 @@ enum class MenuAct : uint8_t { None, Close, ListDisks, ReadFolder, CloseList, Mo
                                WifiDisconnect, WifiForget, DebugToggle,
                                DwToggle, DwSave, DwRestart,
                                DebugRead, DebugPrint, DumpStart, DumpCancel,
-                               ListCarts, CartPick, CartSave, CartRestart, KeyJoystick, Serial };
+                               ListCarts, CartPick, CartSave, CartRestart, KeyJoystick, Serial, NetworkRestart };
 
 struct MenuSettings {
     bool joyLeft = false, positional = false, composite = false, perfOn = false;
@@ -293,7 +296,8 @@ enum class KmState : uint8_t { List, Capture, Test };
 enum class KmPopup : uint8_t { None, Choose, ConfirmMap, ConfirmClear };
 // Cart: Restart now? (No: saved for the next boot, Yes: saved and the board restarts; Esc
 // drops the change), for the cartridge picked or unloaded (TTGO-VGA32-COCO sv_cart.cpp).
-enum class MenuPopup : uint8_t { None, Memory, Cpu, Reset, Cart };
+// Network: the Network row's change (No and Esc drop it, Yes: saved and the board restarts).
+enum class MenuPopup : uint8_t { None, Memory, Cpu, Reset, Cart, Network };
 // The main menu's tiles, 4 a row, and each list screen's rows, in screen order. The tiles
 // are sv_menu.cpp's order, Network where the source has WiFi (Task 67; Machine is under Setup).
 enum class MenuTile : uint8_t { Disks, Cartridge, Setup, Network, Reset, Debug, About, Resume, Count };
@@ -309,7 +313,7 @@ enum class CartRow : uint8_t { Name, Load, Unload, Count };
 enum class SetupRow : uint8_t { Joystick, KeyJoystick, Keyboard, Perf, Machine, Serial, Count };
 enum class SerialRow : uint8_t { Port, Output, Mode, Baud, Count };
 enum class KeyboardRow : uint8_t { Mode, Language, KeyMapper, Count };
-// Network is the setting saved for the next boot. Wifi shows the station's state
+// Network is the saved setting; a change restarts the board, asked first. Wifi shows the station's state
 // (wifi_logic.h); Enter opens the WiFi screen. DriveWire shows network.cfg's drivewire= (On,
 // Off, On (no host), On (Network Off)); Enter opens the DriveWire screen. Debug is the Debug
 // Server row (On / Off, saved as debug= in network.cfg).
@@ -557,7 +561,7 @@ public:
         netRunning_ = running;
         markNetworkRows();
     }
-    // After MenuAct::Network: whether the caller saved the new value. If not, the row goes
+    // After MenuAct::Network or NetworkRestart: whether the caller saved the new value. If not, the row goes
     // back to the value still on the card (the one before the toggle) and the status says so.
     void networkSaveResult(bool ok)
     {
@@ -1268,11 +1272,15 @@ private:
         markRow(MenuScreen::Network, int(r));
         switch (r) {
         case NetworkRow::Network:
-            // Saved for the next boot: the memory layout is fixed at boot. The caller saves it,
-            // and on a failure puts back the saved value and says so.
-            settings_.network = !settings_.network;
-            markRow(MenuScreen::Network, int(NetworkRow::DriveWire));      // On (Network Off)
-            if (settings_.network != netRunning_) setStatus("Applies after restart");
+            // The memory layout is fixed at boot and WiFi can't be stopped live, so a value
+            // this boot does not run needs a restart: asked first, nothing changed until Yes.
+            // Back to what runs (the card had the other value): saved at once.
+            if (settings_.network == netRunning_) {
+                openPopup(MenuPopup::Network);
+                return MenuAct::None;
+            }
+            settings_.network = netRunning_;
+            markNetworkRows();
             return MenuAct::Network;
         case NetworkRow::Wifi:
             if (enter) openWifi();
@@ -1335,6 +1343,13 @@ private:
             const bool restart = popSel_ == 1;
             closePopup();
             return restart ? MenuAct::CartRestart : MenuAct::CartSave;
+        }
+        if (popup_ == MenuPopup::Network) {
+            const bool yes = popSel_ == 1;
+            closePopup();
+            if (!yes) return MenuAct::None;
+            settings_.network = !netRunning_;
+            return MenuAct::NetworkRestart;
         }
         const bool memory = popup_ == MenuPopup::Memory;
         if (confirming_) {
@@ -3019,7 +3034,7 @@ private:
             static const char* const kLabel[] = {"Network", "WiFi", "DriveWire", "Debug Server"};
             static const uint8_t kIcon[] = {ROW_ICON_WIFI, ROW_ICON_WIFI, ROW_ICON_HARDDISK, ROW_ICON_CHECK};
             static const char* const kHelp[][2] = {
-                {"WiFi and the network services, for the next boot.", "ENTER, LEFT or RIGHT switch it. Restart the board to apply."},
+                {"WiFi and the network services. Off turns the debug server off too.", "ENTER, LEFT or RIGHT switch it. Asks first: the board restarts."},
                 {"The WiFi station: its state, or its IP when connected.", "ENTER opens the WiFi screen: scan, connect, forget."},
                 {"DriveWire disks from a server on the network.", "ENTER opens the DriveWire screen: on, server, port."},
                 {"The HTTP debug API: its address while it runs.", "ENTER, LEFT or RIGHT switch it. Saved in network.cfg."},
@@ -3334,6 +3349,14 @@ private:
             labels[1] = "Yes";
             values[0] = "on next restart";
             values[1] = "restart now";
+        } else if (popup_ == MenuPopup::Network) {
+            title = netRunning_ ? "Turn Network off?" : "Turn Network on?";
+            msg = netRunning_ ? "WiFi and debug server go off." : nullptr;
+            msg2 = "The board restarts to apply it.";
+            labels[0] = "No";
+            labels[1] = "Yes";
+            values[0] = "no change";
+            values[1] = "restart now";
         } else if (popup_ == MenuPopup::Reset) {
             title = "Reset machine?";
             msg = "A hard reset is a power cycle.";
@@ -3361,8 +3384,9 @@ private:
             labels[1] = "6309  (Hitachi HD6309)";
             now = int(cpu6309Applied_);
         }
-        // Warning: Reset, Cart and the No / Yes steps; info: the Memory and CPU choices.
-        const bool warn = popup_ == MenuPopup::Reset || popup_ == MenuPopup::Cart || confirming_;
+        // Warning: Reset, Cart, Network and the No / Yes steps; info: the Memory and CPU choices.
+        const bool warn = popup_ == MenuPopup::Reset || popup_ == MenuPopup::Cart || popup_ == MenuPopup::Network ||
+                          confirming_;
         char lines[4][UI_DLG_MSG_COLS + 1];
         const UiDialog d = popupDialog(title, msg, msg2, warn, count, lines);
         const bool all = popFull_;

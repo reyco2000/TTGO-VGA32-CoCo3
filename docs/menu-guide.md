@@ -64,8 +64,10 @@ print folder has 999 files).
 ## Network
 
 Network has four rows: Network (Off/On), WiFi, DriveWire and Debug Server. Network is kept in
-`/coco/network.cfg` and picks the memory layout at the next boot (`On (restart)` means
-saved, not yet in use; restart the board to apply it). With Network On the WiFi row shows
+`/coco/network.cfg` and picks the memory layout at boot, so a change needs a restart: the menu
+asks first. Yes saves the setting and restarts the board; No or Esc changes nothing. Off turns
+off WiFi and the debug server, and saves Debug Server as Off: turn it on again yourself after
+you set Network back On. With Network On the WiFi row shows
 the station's state (`Off`, `No SSID`, `Connecting`, the IP, `Failed (201)` with the reason
 code, `Failed (retry)`, `Disconnected`, or `Not started` if WiFi could not be brought up).
 Enter on it opens the WiFi screen: a status panel (state, SSID, IP, DriveWire) and Config

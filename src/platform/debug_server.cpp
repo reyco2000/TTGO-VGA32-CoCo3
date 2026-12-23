@@ -1346,11 +1346,16 @@ void debugTick()
 bool debugSetEnabled(bool on)
 {
     if (!networkConfigSaveDebug(on)) return false;
+    debugFollowSaved();
+    return true;
+}
+
+void debugFollowSaved()
+{
     Lock lock;
-    s_enabled.store(on, std::memory_order_relaxed);
+    s_enabled.store(networkDebugSaved(), std::memory_order_relaxed);
     s_startFailed = false;
     apply();
-    return true;
 }
 
 bool debugEnabled() { return s_enabled.load(std::memory_order_relaxed); }

@@ -340,15 +340,16 @@ void dwSave()
     }
 }
 
-// Restart now, Yes: as /api/bus, the disks flushed and the server's connection closed with
-// a FIN first (single-connection servers, README).
-void dwRestart()
+// Restart the board, from a screen's Yes: as /api/bus, the disks flushed and the DriveWire
+// server's connection closed with a FIN first (single-connection servers, README). screen is
+// for the log.
+void restartBoard(const char* screen)
 {
     s_model.setStatus("Restarting...");
     show();
     diskFlushAll();
     dwShutdown(1000);
-    logPrintln("menu: DriveWire screen, restarting");
+    logPrintf("menu: %s screen, restarting\n", screen);
     logFlush();
     esp_restart();
 }
@@ -380,18 +381,14 @@ bool cartSaveTarget()
     return ok;
 }
 
-// Restart now, Yes: saved, then as the DriveWire screen's restart, the disks flushed and the
-// server's connection closed first. The boot loads the new slot (loadRoms).
-void cartRestart()
+// --- the Network row ----------------------------------------------------------------
+
+// Network and NetworkRestart: network.cfg's network= (with Off, debug=off too).
+bool networkSave()
 {
-    if (!cartSaveTarget()) return;
-    s_model.setStatus("Restarting...");
-    show();
-    diskFlushAll();
-    dwShutdown(1000);
-    logPrintln("menu: Cartridge screen, restarting");
-    logFlush();
-    esp_restart();
+    const bool ok = networkConfigSave(s_model.settings().network);
+    s_model.networkSaveResult(ok);
+    return ok;
 }
 
 void wifiScan()
@@ -906,7 +903,8 @@ static void apply(MenuAct act)
         cartSaveTarget();
         break;
     case MenuAct::CartRestart:
-        cartRestart();
+        // The boot loads the new slot (loadRoms).
+        if (cartSaveTarget()) restartBoard("Cartridge");
         break;
     case MenuAct::ReadFolder:
         readFolder();
@@ -982,8 +980,15 @@ static void apply(MenuAct act)
         break;
     }
     case MenuAct::Network:
-        // For the next boot only: the layout stays as this boot made it.
-        s_model.networkSaveResult(networkConfigSave(set.network));
+        // Back to what this boot runs: nothing to restart for. Off saved debug=off too.
+        if (networkSave()) {
+            debugFollowSaved();
+            pollDebugText();
+        }
+        break;
+    case MenuAct::NetworkRestart:
+        // The memory layout is fixed at boot, and WiFi cannot be stopped live (wifi_sta.cpp).
+        if (networkSave()) restartBoard("Network");
         break;
     case MenuAct::Perf:
         perfToggleOverlay();
@@ -1022,7 +1027,7 @@ static void apply(MenuAct act)
         dwSave();
         break;
     case MenuAct::DwRestart:
-        dwRestart();
+        restartBoard("DriveWire");
         return;
     case MenuAct::SoftReset:
         reset(kResetSoft);
