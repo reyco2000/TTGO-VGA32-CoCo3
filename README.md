@@ -252,16 +252,17 @@ disk and stack counters every second.
 
 <a id="esp32-bootloader"></a>
 
-### Running under ESP32_Bootloader
+### ESP32_Bootloader Support
 
-The emulator can also be one entry of [ESP32_Bootloader](https://github.com/ESP-WORKS/ESP32_Bootloader)'s
-SD-card menu, so one TTGO-VGA32 can hold several emulators and you pick one at power-up instead
-of reflashing over USB. There are two builds of the same source.
+[ESP-WORKS](https://github.com/ESP-WORKS) builds a multi-emulator environment for the ESP32,
+[ESP32_Bootloader](https://github.com/ESP-WORKS/ESP32_Bootloader): an SD-card menu that holds
+several emulators on one TTGO-VGA32, so you pick one at power-up instead of reflashing over
+USB. This emulator can run standalone (the default), or as one entry of that menu.
 
-➡️ **[ESP32_Bootloader guide](docs/esp32-bootloader.md)** has the details: the two builds,
-building and flashing both, preparing the SD card, using it day to day, why the build erases
-`otadata` at boot, the partition layouts, the script's checks, and sharing the card with
-TTGO-VGA32-COCO.
+➡️ **[ESP32_Bootloader guide](docs/esp32-bootloader.md)** has everything: downloading or
+building both flavours, flashing each, preparing the SD card, using it day to day, why the
+build erases `otadata` at boot, the partition layouts, the script's checks, and sharing the
+card with TTGO-VGA32-COCO.
 
 <a id="how-it-is-built"></a>
 
@@ -288,7 +289,7 @@ the two cores, a frame, memory, boot and the build.
 | [Using DriveWire-Fujinet (PDF)](docs/manual/Using-DriveWire-Fujinet-illustrated.pdf) | An illustrated beginner's manual: pick a server, install HDB-DOS, set up WiFi, use FujiNet, fix a dropped link |
 | [docs/debug-api.md](docs/debug-api.md) | The HTTP debug API: registers, memory, keys, disks, screenshots, video registers, the DriveWire trace |
 | [docs/sd-card.md](docs/sd-card.md) | The SD card: files, boot error screens, network.cfg, the debug API setting |
-| [docs/esp32-bootloader.md](docs/esp32-bootloader.md) | Running under ESP32_Bootloader: the two builds, tools/build_firmware.sh, the SD-card folder |
+| [docs/esp32-bootloader.md](docs/esp32-bootloader.md) | ESP32_Bootloader support: the two builds, tools/build_firmware.sh, the SD-card folder |
 | [docs/rom-paks.md](docs/rom-paks.md) | ROM Cartridges: plain and bank-switched, how BASIC starts them, boot behaviour |
 | [docs/serial.md](docs/serial.md) | The serial port (bitbanger) on the USB console or to files: settings, serial.cfg, LLIST, printing to a file, a terminal on the PC, logs at /api/log |
 | [docs/menu-guide.md](docs/menu-guide.md) | User guide to the keys and every F3 menu screen |

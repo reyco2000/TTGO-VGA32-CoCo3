@@ -1,8 +1,9 @@
-# Running under ESP32_Bootloader
+# ESP32_Bootloader Support
 
-How to build the emulator for [ESP32_Bootloader](https://github.com/ESP-WORKS/ESP32_Bootloader),
-the SD-card menu that holds several emulators on one TTGO-VGA32, and how that build differs
-from the normal one. The design is the one TTGO-VGA32-COCO uses (v0.9.0 and later).
+How to get the emulator onto [ESP32_Bootloader](https://github.com/ESP-WORKS/ESP32_Bootloader),
+[ESP-WORKS](https://github.com/ESP-WORKS)'s multi-emulator environment for the ESP32: the
+SD-card menu that holds several emulators on one TTGO-VGA32, and how that build differs from
+the normal one. The design is the one TTGO-VGA32-COCO uses (v0.9.0 and later).
 
 ## Two flavours, one source
 
@@ -32,7 +33,13 @@ the board in the emulator. The standalone build must not do it: the esp32dev tab
 `otadata` too, and only the define keeps the erase out. `tools/build_firmware.sh` checks both
 ways by disassembling `setup()` in each ELF.
 
-## Building
+## Download, or build
+
+The [latest release](https://github.com/reyco2000/TTGO-VGA32-CoCo3/releases/latest) has both
+flavours already built: `coco3-ttgovga-<version>-<sha>-firmware.bin` (standalone) and
+`coco3-ttgovga-<version>-bootloader-sdcard.zip` (the `CoCo3` folder below, zipped). Download
+and skip to [The SD card](#the-sd-card) or [Installing ESP32_Bootloader](#installing-esp32_bootloader-and-going-back).
+To build instead:
 
 ```sh
 tools/build_firmware.sh              # both flavours
