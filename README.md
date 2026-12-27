@@ -11,6 +11,11 @@
 
 ![CoCo 3 on the TTGO-VGA32](docs/images/NewCoCo3-Pose.png)
 
+### 📖 [Download the User Manual (PDF)](https://github.com/reyco2000/TTGO-VGA32-CoCo3/raw/main/docs/manual/coco3-user-guide/TTGO-VGA32-CoCo3-User-Manual.pdf)
+
+**New here? Start with this one.** An illustrated guide, from an empty SD card to disks,
+cartridges, WiFi and DriveWire.
+
 [Ready to CoCo?](#ready-to-coco) · [Features](#features) · [Screenshots](#screenshots) ·
 [Hardware](#hardware) · [Quick start](#quick-start) · [COCO Networking](#drivewire-fujinet) ·
 [Keys to Supervisor Menu](#keys) · [Building](#building) · [Documentation](#documentation)
@@ -261,6 +266,7 @@ card with TTGO-VGA32-COCO.
 
 | | |
 |---|---|
+| [User Manual (PDF)](docs/manual/coco3-user-guide/TTGO-VGA32-CoCo3-User-Manual.pdf) | The illustrated manual for users: flashing, the SD card and ROMs, the F3 menu, disks, ROM Cartridges, CPU and memory, WiFi, DriveWire, printing, troubleshooting |
 | [docs/build.md](docs/build.md) | Building from source: what to download, compiling, uploading, host tests, building for ESP32_Bootloader |
 | [docs/architecture.md](docs/architecture.md) | How the project is built: the two halves of the code, tasks and cores, a frame, memory, boot, build |
 | [docs/gime.md](docs/gime.md) | The GIME: registers, MMU, video modes, timing, renderer optimisations, and how it maps onto the board |
