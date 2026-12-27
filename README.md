@@ -9,10 +9,10 @@
 ![CPU](https://img.shields.io/badge/CPU-MC6809%20%7C%20HD6309-6E40C9)
 ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)
 
-![CoCo 3 on the TTGO-VGA32](docs/images/TTGOVGACOCO.png)
+![CoCo 3 on the TTGO-VGA32](docs/images/NewCoCo3-Pose.png)
 
-[Features](#features) · [Screenshots](#screenshots) · [Hardware](#hardware) ·
-[Quick start](#quick-start) · [DriveWire & FujiNet](#drivewire-fujinet) ·
+[Ready to CoCo?](#ready-to-coco) · [Features](#features) · [Screenshots](#screenshots) ·
+[Hardware](#hardware) · [Quick start](#quick-start) · [DriveWire & FujiNet](#drivewire-fujinet) ·
 [Keys & menu](#keys) · [Building](#building) ·
 [How it is built](#how-it-is-built) · [Documentation](#documentation)
 
@@ -29,6 +29,31 @@ floppy and hard disks, ROM paks, sound, joysticks, and DriveWire over WiFi.
 hard disk are ported from MAME's sources and checked against it, then rewritten in plain C++
 small and fast enough for an ESP32. One core runs the CoCo and nothing else; the other runs
 the VGA output, sound, keyboard, SD card and the F3 menu.
+
+<a id="ready-to-coco"></a>
+
+## Ready to CoCo?
+
+Already have the board in hand? Two ways to get the emulator onto it:
+
+- **Flash the ready-built firmware (fastest, no toolchain):** grab the latest
+  `coco3-ttgovga-<version>-<sha>-firmware.bin` from the
+  [Releases page](https://github.com/reyco2000/TTGO-VGA32-CoCo3/releases/latest) and flash it
+  with a browser-based web flasher — steps below.
+- **Build it yourself:** clone the repo and build with PlatformIO — see [Building](#building).
+
+### Flashing the downloaded firmware with a web flasher
+
+1. Plug the TTGO-VGA32 into your computer with a USB cable.
+2. Open [esptool-js](https://espressif.github.io/esptool-js/) in **Chrome or Edge** (Web
+   Serial/WebUSB flashing needs one of those; it does not work in Safari or Firefox).
+3. Click **Connect**, pick the board's serial port, and pick a baud rate (460800 or 921600 is fine).
+4. Add the downloaded `firmware.bin` at flash address **0x0**.
+5. Tick **Erase all** for a clean flash (recommended, especially the first time).
+6. Click **Program**, wait for it to finish, then power-cycle the board.
+
+It boots straight into Color BASIC 3. Continue at [Quick start](#quick-start) to set up the SD
+card and ROMs.
 
 <a id="features"></a>
 
