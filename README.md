@@ -23,7 +23,7 @@
 Plug a **VGA monitor**, a **PS/2 keyboard and mouse** and a **microSD card** into a
 LilyGO TTGO-VGA32 board, and it boots straight into Color BASIC 3. The board becomes a
 CoCo 3: 512K or 2 MB of RAM, an MC6809 or HD6309 CPU, every GIME video mode at full speed,
-floppy and hard disks, ROM paks, sound, joysticks, and DriveWire over WiFi.
+floppy and hard disks, ROM Cartridges, sound, joysticks, and DriveWire over WiFi.
 
 [MAME](https://www.mamedev.org/) is the reference. The CPU, GIME, PIAs, floppy controller and
 hard disk are ported from MAME's sources and checked against it, then rewritten in plain C++
@@ -78,7 +78,7 @@ card and ROMs.
 - **Two floppy drives** of `.dsk` (JVC) images, read and write, through an emulated WD1793
   (FD-502).
 - **Two virtual hard disks** of `.vhd` images (MAME's `coco_vhd`), as NitrOS-9 uses them.
-- **ROM paks:** `.ccc` or `.rom` cartridges of up to 128 KB, bank-switched past 32 KB, started
+- **ROM Cartridges:** `.ccc` or `.rom` cartridges of up to 128 KB, bank-switched past 32 KB, started
   by BASIC as on a real CoCo.
 - **DriveWire and FujiNet over WiFi:** a Becker port at `$FF41/$FF42` and a DriveWire TCP client,
   with HDB-DOS in the slot. It works with pyDriveWire, DW4, lwwire and FujiNet-PC. See
@@ -150,7 +150,7 @@ No wiring is needed: everything plugs into the board.
 1. **Flash the board** with PlatformIO: `pio run -e ttgo -t upload` (see [Building](#building)).
 2. **Format a microSD card** as FAT32 and copy your ROMs into `/coco/roms/`:
    `coco3.rom` (32 KB, required) and `disk11.rom` (8 KB, for floppy disks).
-3. **Put your disk images** in `/coco/disks/` and ROM paks in `/coco/carts/`.
+3. **Put your disk images** in `/coco/disks/` and ROM Cartridges in `/coco/carts/`.
 4. **Connect** the VGA monitor, PS/2 keyboard (and mouse), and power the board. It boots into
    BASIC. Press **F3** for the menu.
 5. **Optional:** for WiFi, DriveWire or the debug API, add `/coco/network.cfg` (below).
@@ -166,14 +166,14 @@ No wiring is needed: everything plugs into the board.
 
 ## SD card
 
-A FAT32 microSD card holds the ROMs, disk images, ROM paks and settings:
+A FAT32 microSD card holds the ROMs, disk images, ROM Cartridges and settings:
 
 ```
 /coco/roms/coco3.rom      Color BASIC 3 / Extended BASIC, 32 KB   (required)
 /coco/roms/disk11.rom     Disk BASIC 1.1, 8 KB                     (for disks)
 /coco/roms/hdbdw3bc3.rom  HDB-DOS for the Becker port, 8 KB        (for DriveWire)
 /coco/disks/              .dsk and .vhd images
-/coco/carts/              ROM paks (.ccc, .rom)
+/coco/carts/              ROM Cartridges (.ccc, .rom)
 /coco/network.cfg         WiFi, DriveWire and the debug API         (optional)
 ```
 
@@ -188,7 +188,10 @@ that says which.
 ## COCO NETWORKING (DriveWire & FujiNet)
 
 The board connects to a WiFi network (2.4 GHz), and from there to a DriveWire or FujiNet
-server, through **F3 > Network**. WiFi is three lines in `network.cfg`:
+server. There are two ways to set it up:
+
+- **F3 > Network > WiFi:** scan for networks, pick yours and type its password.
+- **`/coco/network.cfg`** on the SD card: edit it directly, or make one with these three lines:
 
 ```
 network=on
@@ -205,16 +208,16 @@ single-connection servers, the link status line and the DriveWire screen.
 
 <a id="rom-paks"></a>
 
-## ROM paks
+## ROM Cartridges
 
 **F3 > Cartridge** picks a `.ccc` or `.rom` cartridge of up to 128 KB. It is saved in
 `/coco/machine.cfg` and goes into the slot at the next boot, and BASIC starts it as on a real
-CoCo. Paks up to 32 KB are plain; larger ones are bank-switched (MAME's `banked_16k`). A pak
-replaces Disk BASIC (and HDB-DOS), because the CoCo 3 has one slot. **Unload** gives the
-disks back at the next boot.
+CoCo. Cartridges up to 32 KB are plain; larger ones are bank-switched (MAME's `banked_16k`). A
+cartridge replaces Disk BASIC (and HDB-DOS), because the CoCo 3 has one slot. **Unload** gives
+the disks back at the next boot.
 
-➡️ **[ROM pak guide](docs/rom-paks.md)** covers how the size picks the kind of pak, how BASIC
-starts it, and what the boot does with a bad file.
+➡️ **[ROM Cartridge guide](docs/rom-paks.md)** covers how the size picks the kind of cartridge,
+how BASIC starts it, and what the boot does with a bad file.
 
 <a id="keys"></a>
 
@@ -286,7 +289,7 @@ the two cores, a frame, memory, boot and the build.
 | [docs/debug-api.md](docs/debug-api.md) | The HTTP debug API: registers, memory, keys, disks, screenshots, video registers, the DriveWire trace |
 | [docs/sd-card.md](docs/sd-card.md) | The SD card: files, boot error screens, network.cfg, the debug API setting |
 | [docs/esp32-bootloader.md](docs/esp32-bootloader.md) | Running under ESP32_Bootloader: the two builds, tools/build_firmware.sh, the SD-card folder |
-| [docs/rom-paks.md](docs/rom-paks.md) | ROM paks: plain and bank-switched, how BASIC starts them, boot behaviour |
+| [docs/rom-paks.md](docs/rom-paks.md) | ROM Cartridges: plain and bank-switched, how BASIC starts them, boot behaviour |
 | [docs/serial.md](docs/serial.md) | The serial port (bitbanger) on the USB console or to files: settings, serial.cfg, LLIST, printing to a file, a terminal on the PC, logs at /api/log |
 | [docs/menu-guide.md](docs/menu-guide.md) | User guide to the keys and every F3 menu screen |
 | [docs/menu.md](docs/menu.md) | How the F3 menu works: where it runs, keys, model and actions, painting, saved settings |
