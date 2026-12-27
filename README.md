@@ -290,29 +290,13 @@ TTGO-VGA32-COCO.
 
 ## How it is built
 
-The short version is below; [docs/architecture.md](docs/architecture.md) has the full one.
+**Core 1** runs only the emulation, never blocking on the SD card, VGA or PS/2; **core 0** runs
+everything else (VGA output, audio, PS/2, the SD card, the menu). Hot code lives in IRAM; the
+CoCo RAM lives in PSRAM, except (with Network Off, the default) the 64K the power-on map uses,
+kept internal so the VGA interrupt reads the screen fast.
 
-- **Core 1** runs only the emulation, one scanline at a time, 262 lines a frame.
-- **Core 0** runs everything else:
-  - the VGA scanline interrupt;
-  - audio;
-  - PS/2;
-  - the SD card;
-  - the menu.
-- **Memory:**
-  - the hot code is in IRAM;
-  - the CoCo RAM is in PSRAM, except, with Network Off (the default), the 64K the power-on
-    map uses, which is internal so the VGA interrupt reads the screen fast (the ROM is in
-    PSRAM in both layouts);
-    Network On puts all of it in PSRAM to leave the internal RAM for WiFi. The setting is
-    read at boot.
-
-| Folder | |
-|---|---|
-| `src/emu/` | The machine, free of Arduino and ESP headers: 6809/6309 CPU, GIME, PIAs, memory and MMU, renderer, WD1793, JVC disks, VHD, keyboard, audio ring |
-| `src/platform/` | The ESP32 side: VGA output, audio, PS/2 input, SD disk service, menu, task setup |
-| `test/` | Unity host tests, one folder per unit |
-| `tools/mame6309/` | Scripts that record HD6309 reference traces from MAME's `coco3h` |
+➡️ **[docs/architecture.md](docs/architecture.md)** has the full picture: the folder layout,
+the two cores, a frame, memory, boot and the build.
 
 <a id="documentation"></a>
 

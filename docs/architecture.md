@@ -16,6 +16,10 @@ no board dependency (`*_logic.h`, `menu_draw.h`, `menu_canvas.h`, `menu_debug.h`
 `.cpp` next to it does only the board work. `menu_logic.h` is the menu's behaviour,
 `menu.cpp` its effects on the machine and the card, for example.
 
+Two more folders round out the tree: `test/` holds the Unity host tests, one folder per unit;
+`tools/mame6309/` holds the scripts that record HD6309 reference traces from MAME's `coco3h`,
+see [cpu6309.md](cpu6309.md).
+
 ### The machine (`src/emu/`)
 
 MAME is the reference: each file names the MAME source it follows and keeps MAME's
