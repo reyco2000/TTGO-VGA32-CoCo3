@@ -99,6 +99,16 @@ under `/coco/` on the card (machine.cfg, network.cfg and the rest), not in the E
 (the WiFi driver runs with `nvs_enable = 0`). The ESP32_Bootloader reflash of `ota_0` does
 not touch them.
 
+## Using it
+
+- Power up: the bootloader menu lists **CoCo3** (and any other emulators on the card). Pick it
+  with the arrows and Enter.
+- The first time, and whenever `version.txt` changes, the bootloader flashes the emulator, then
+  boots it. Otherwise it boots it straight away.
+- Every power cycle goes back to the menu.
+- To update, build again and copy the new `CoCo3` folder over the old one. `version.txt` holds
+  the commit, so a new commit always reflashes.
+
 ## Installing ESP32_Bootloader, and going back
 
 Flash ESP32_Bootloader once, from its web flasher or with `pio run -t upload` in its

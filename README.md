@@ -108,10 +108,6 @@ card and ROMs.
 - **HTTP debug API over WiFi:** registers, memory, key presses, disk mounts, screenshots and a
   DriveWire trace, from curl or an MCP bridge ([docs/debug-api.md](docs/debug-api.md)).
 
-**Not emulated:** the cassette port, the RS-232 Pak, save states, real joysticks, the hi-res
-joystick interface, and cartridges other than ROM paks. There is no Multi-Pak, so a pak and
-the disk controller are never in the slot at the same time.
-
 <a id="screenshots"></a>
 
 ## Screenshots
@@ -283,77 +279,10 @@ disk and stack counters every second.
 
 The emulator can also be one entry of [ESP32_Bootloader](https://github.com/ESP-WORKS/ESP32_Bootloader)'s
 SD-card menu, so one TTGO-VGA32 can hold several emulators and you pick one at power-up instead
-of reflashing over USB. There are two builds of the same source:
+of reflashing over USB. There are two builds of the same source.
 
-| | Standalone (the default) | Bootloader |
-|---|---|---|
-| PlatformIO env | `ttgo` | `ttgo_bootloader` (`ttgo` plus `-DBUILD_TARGET=1`) |
-| Installed by | USB | ESP32_Bootloader, from the SD card |
-| About and `/api/status` say | `Standalone` | `Bootloader` |
-
-#### 1. Build
-
-```sh
-tools/build_firmware.sh                # both builds
-tools/build_firmware.sh standalone     # the USB image only
-tools/build_firmware.sh bootloader     # the SD-card package only
-```
-
-The script needs Linux, or WSL on Windows: it uses the GNU forms of `stat` and `sed`, so it
-does not run on macOS. On a fresh PlatformIO install, run `pio run -e ttgo` once first. The
-script checks for the ESP32 toolchain before it builds anything, and that first build is what
-downloads it.
-
-The script writes to `dist/` (git ignores it) and checks every image before it stages it:
-
-```
-dist/coco3-ttgovga-<version>-<sha>-firmware.bin   standalone: one merged image, flash at 0x0
-dist/sdcard/CoCo3/firmware.bin                    bootloader: the bare app image
-dist/sdcard/CoCo3/version.txt                     <version>-<sha>
-```
-
-The script never flashes, opens a serial port or writes to the card. To flash the
-standalone image yourself:
-
-```sh
-esptool.py --chip esp32 -p /dev/ttyACM0 write_flash 0x0 dist/coco3-ttgovga-<version>-<sha>-firmware.bin
-```
-
-#### 2. Flash ESP32_Bootloader (once)
-
-Flash the bootloader itself with its [web flasher](https://alternativebits.com/esp32), or build
-it from [its repository](https://github.com/ESP-WORKS/ESP32_Bootloader) with `pio run -t upload`.
-This replaces the partition table, so whatever the board ran before is gone (the settings and
-disks on the SD card are not touched).
-
-#### 3. Prepare the SD card
-
-Copy the `dist/sdcard/CoCo3` folder to the card's root, beside the emulator's usual `coco/`
-folder (ROMs, disks, settings):
-
-```
-/CoCo3/firmware.bin     the bootloader build (NOT the merged standalone image)
-/CoCo3/version.txt
-/coco/roms/...          as always, see the SD card section above
-```
-
-Do not put `firmware.bin` and `version.txt` in the card's root: the bootloader then skips its
-menu and boots that one directly.
-
-#### 4. Use it
-
-- Power up: the bootloader menu lists **CoCo3** (and any other emulators on the card). Pick it
-  with the arrows and Enter.
-- The first time, and whenever `version.txt` changes, the bootloader flashes the emulator, then
-  boots it. Otherwise it boots it straight away.
-- Every power cycle goes back to the menu.
-- To update, build again and copy the new `CoCo3` folder over the old one. `version.txt` holds
-  the commit, so a new commit always reflashes.
-
-To go back to standalone, flash over USB as usual (`pio run -e ttgo -t upload`, or the merged
-image at 0x0). That writes the normal partition table again.
-
-➡️ **[ESP32_Bootloader guide](docs/esp32-bootloader.md)** has the details: why the build erases
+➡️ **[ESP32_Bootloader guide](docs/esp32-bootloader.md)** has the details: the two builds,
+building and flashing both, preparing the SD card, using it day to day, why the build erases
 `otadata` at boot, the partition layouts, the script's checks, and sharing the card with
 TTGO-VGA32-COCO.
 
