@@ -12,7 +12,7 @@
 ![CoCo 3 on the TTGO-VGA32](docs/images/NewCoCo3-Pose.png)
 
 [Ready to CoCo?](#ready-to-coco) · [Features](#features) · [Screenshots](#screenshots) ·
-[Hardware](#hardware) · [Quick start](#quick-start) · [DriveWire & FujiNet](#drivewire-fujinet) ·
+[Hardware](#hardware) · [Quick start](#quick-start) · [COCO Networking](#drivewire-fujinet) ·
 [Keys & menu](#keys) · [Building](#building) ·
 [How it is built](#how-it-is-built) · [Documentation](#documentation)
 
@@ -100,10 +100,13 @@ card and ROMs.
   set the same baud in Setup > Serial port (or `baud=` in `serial.cfg`). If the two differ,
   the text comes out garbled and the `ferr` counter in `/api/status` goes up.
 
-### The F3 menu and tools
-- **A full on-screen menu** in the Midnight style: icon tiles, drive cards, a file browser, and
-  settings for the machine, keyboard, joysticks and network. Debug pages show the CPU and GIME
-  registers, a memory dump, and a RAM dump to the card.
+### COCO Supervisor Menu
+- **A full on-screen menu**, in the Midnight style, press F3 to open: pick a disk or hard disk
+  image from the SD card, insert a ROM cartridge, and reach every Network setting (connect to
+  WiFi, turn the debug API on or off, turn the DriveWire server on or off).
+- **Setup:** change the memory (512K or 2 MB), change the CPU (MC6809 or HD6309), turn the
+  serial port on or off, turn on keyboard joystick emulation, and pick the monitor type (RGB
+  or Composite).
 - **Performance overlay** (F11): live performance counters over the CoCo's picture.
 - **HTTP debug API over WiFi:** registers, memory, key presses, disk mounts, screenshots and a
   DriveWire trace, from curl or an MCP bridge ([docs/debug-api.md](docs/debug-api.md)).
@@ -188,26 +191,10 @@ password=my secret passphrase
 
 <a id="drivewire-fujinet"></a>
 
-## DriveWire & FujiNet
+## COCO NETWORKING (DriveWire & FujiNet)
 
-The board can be a DriveWire client over WiFi. HDB-DOS (or NitrOS-9 built for the Becker port)
-talks through the emulated Becker port at `$FF41/$FF42`, and the board carries the bytes over
-TCP to a DriveWire server on your network: [pyDriveWire](https://github.com/n6il/pyDriveWire),
-DW4, lwwire or [FujiNet-PC](https://github.com/FujiNetWIFI/fujinet-firmware). The disks are
-then the server's.
-
-```
-network=on
-ssid=MyHomeNetwork
-password=my secret passphrase
-drivewire=on
-dw_host=192.168.1.20
-dw_port=65504
-dw_rom=standard
-```
-
-Add those lines to `network.cfg`, or set them in **F3 > Network > DriveWire**, then
-restart. While DriveWire is on, HDB-DOS takes Disk BASIC's place in the slot.
+The board connects to a WiFi network (2.4 GHz), and from there to a DriveWire or FujiNet
+server, through **F3 > Network**.
 
 ➡️ **[Full DriveWire & FujiNet guide](docs/drivewire.md)** covers the HDB-DOS ROMs, every
 `network.cfg` key, FujiNet-PC (with its read-timeout patch), recovery from dropped connections,
