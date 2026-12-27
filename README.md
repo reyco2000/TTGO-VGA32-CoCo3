@@ -238,16 +238,8 @@ how BASIC starts it, and what the boot does with a bad file.
 The project is built with [PlatformIO](https://platformio.org/). It uses the Arduino
 framework, `espressif32@6.4.0` and FabGL 1.0.9.
 
-```sh
-pio run -e ttgo -t upload                          # build and flash the board
-PLATFORMIO_BUILD_FLAGS="-DVGA_STATS" pio run -e ttgo -t upload   # with timing counters on serial
-tools/build_firmware.sh bootloader                 # SD-card package for ESP32_Bootloader (below)
-COCO_ROMS=/path/to/roms pio test -e native         # host tests (about 870)
-```
-
-Host tests that need real ROMs read them from `COCO_ROMS`; without it they are skipped.
-The serial console runs at 115200 baud. With `VGA_STATS` it prints frame, video, audio,
-disk and stack counters every second.
+➡️ **[Build guide](docs/build.md)** covers what to download, compiling, uploading to the
+board, the host tests, and building the firmware for ESP32_Bootloader.
 
 <a id="esp32-bootloader"></a>
 
@@ -269,6 +261,7 @@ card with TTGO-VGA32-COCO.
 
 | | |
 |---|---|
+| [docs/build.md](docs/build.md) | Building from source: what to download, compiling, uploading, host tests, building for ESP32_Bootloader |
 | [docs/architecture.md](docs/architecture.md) | How the project is built: the two halves of the code, tasks and cores, a frame, memory, boot, build |
 | [docs/gime.md](docs/gime.md) | The GIME: registers, MMU, video modes, timing, renderer optimisations, and how it maps onto the board |
 | [docs/video.md](docs/video.md) | The video path from core 1 to the VGA pins, overlays, screenshots, and every FabGL call |
