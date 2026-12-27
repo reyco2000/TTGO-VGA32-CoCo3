@@ -13,8 +13,7 @@
 
 [Ready to CoCo?](#ready-to-coco) · [Features](#features) · [Screenshots](#screenshots) ·
 [Hardware](#hardware) · [Quick start](#quick-start) · [COCO Networking](#drivewire-fujinet) ·
-[Keys to Supervisor Menu](#keys) · [Building](#building) ·
-[How it is built](#how-it-is-built) · [Documentation](#documentation)
+[Keys to Supervisor Menu](#keys) · [Building](#building) · [Documentation](#documentation)
 
 </div>
 
@@ -264,18 +263,6 @@ building both flavours, flashing each, preparing the SD card, using it day to da
 build erases `otadata` at boot, the partition layouts, the script's checks, and sharing the
 card with TTGO-VGA32-COCO.
 
-<a id="how-it-is-built"></a>
-
-## How it is built
-
-**Core 1** runs only the emulation, never blocking on the SD card, VGA or PS/2; **core 0** runs
-everything else (VGA output, audio, PS/2, the SD card, the menu). Hot code lives in IRAM; the
-CoCo RAM lives in PSRAM, except (with Network Off, the default) the 64K the power-on map uses,
-kept internal so the VGA interrupt reads the screen fast.
-
-➡️ **[docs/architecture.md](docs/architecture.md)** has the full picture: the folder layout,
-the two cores, a frame, memory, boot and the build.
-
 <a id="documentation"></a>
 
 ## Documentation
@@ -316,6 +303,8 @@ Think of it as a chance to mentor an AI-assisted developer through code review. 
 - **Ciaran Anscomb** — [XRoar](http://www.6809.org.uk/xroar/) CoCo/Dragon emulator (the GIME font)
 - **Claude Code (Anthropic)** — co-development of the ESP32 port
 - **Fabrizio Di Vittorio** — [FabGL](http://www.fabgl.com/) VGA / PS/2 library
+- **Boisy Pitre and the [DriveWire](https://github.com/DrPitre/DriveWire) team** — the DriveWire protocol and server this emulator's Becker port talks to
+- **The [FujiNet](https://github.com/FujiNetWIFI) team** — the FujiNet-firmware project ([fujinet.online](https://fujinet.online/)) this emulator's FujiNet support talks to
 
 ## License
 
