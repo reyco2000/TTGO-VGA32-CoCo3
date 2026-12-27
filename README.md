@@ -13,7 +13,7 @@
 
 [Ready to CoCo?](#ready-to-coco) · [Features](#features) · [Screenshots](#screenshots) ·
 [Hardware](#hardware) · [Quick start](#quick-start) · [COCO Networking](#drivewire-fujinet) ·
-[Keys & menu](#keys) · [Building](#building) ·
+[Keys to Supervisor Menu](#keys) · [Building](#building) ·
 [How it is built](#how-it-is-built) · [Documentation](#documentation)
 
 </div>
@@ -101,7 +101,7 @@ card and ROMs.
   the text comes out garbled and the `ferr` counter in `/api/status` goes up.
 
 ### COCO Supervisor Menu
-- **A full on-screen menu**, in the Midnight style, press F3 to open: pick a disk or hard disk
+- **A full on-screen menu**, press F3 to open: pick a disk or hard disk
   image from the SD card, insert a ROM cartridge, and reach every Network setting (connect to
   WiFi, turn the debug API on or off, turn the DriveWire server on or off).
 - **Setup:** change the memory (512K or 2 MB), change the CPU (MC6809 or HD6309), turn the
@@ -138,7 +138,7 @@ card and ROMs.
 | Board | LilyGO TTGO-VGA32 v1.4 (ESP32-PICO-D4, 240 MHz, 4 MB flash, 4 MB PSRAM) |
 | Display | Any VGA monitor (640×480 at 60 Hz, 64 colours) |
 | Keyboard, mouse | PS/2, on the board's two PS/2 ports |
-| Sound | The board's audio jack (GPIO25) |
+| Sound | Connect an amplifier or speaker to the TTGO-VGA audio plug to hear the CoCo's sound |
 | Storage | microSD card, FAT |
 
 No wiring is needed: everything plugs into the board.
@@ -178,13 +178,7 @@ A FAT32 microSD card holds the ROMs, disk images, ROM paks and settings:
 ```
 
 You supply the ROMs. If the card or a required ROM is missing, the board stops on a screen
-that says which. WiFi is three lines in `network.cfg`:
-
-```
-network=on
-ssid=MyHomeNetwork
-password=my secret passphrase
-```
+that says which.
 
 ➡️ **[SD card guide](docs/sd-card.md)** covers every file, the boot error screens, all the
 `network.cfg` rules, and the debug API setting.
@@ -194,7 +188,13 @@ password=my secret passphrase
 ## COCO NETWORKING (DriveWire & FujiNet)
 
 The board connects to a WiFi network (2.4 GHz), and from there to a DriveWire or FujiNet
-server, through **F3 > Network**.
+server, through **F3 > Network**. WiFi is three lines in `network.cfg`:
+
+```
+network=on
+ssid=MyHomeNetwork
+password=my secret passphrase
+```
 
 ➡️ **[Full DriveWire & FujiNet guide](docs/drivewire.md)** covers the HDB-DOS ROMs, every
 `network.cfg` key, FujiNet-PC (with its read-timeout patch), recovery from dropped connections,
@@ -218,7 +218,7 @@ starts it, and what the boot does with a bad file.
 
 <a id="keys"></a>
 
-## Keys and the F3 menu
+## Keys to Supervisor Menu
 
 | Key | |
 |---|---|
@@ -226,19 +226,6 @@ starts it, and what the boot does with a bad file.
 | **F11** | Performance overlay |
 | **F12** | Soft reset |
 | **Ctrl+F12** | Hard reset (power cycle) |
-
-The menu opens on eight tiles: **Disks**, **Cartridge**, **Setup**, **Network**, **Reset**,
-**Debug**, **About** and **Resume**. The arrows move, Left/Right change a value, Enter opens or
-applies, Esc goes back one level, and F3 closes from anywhere. The CoCo stays paused while the
-menu is open.
-
-- **Disks:** mount `.dsk` floppies in drives 0-1 and `.vhd` hard disks 0-1, eject, make a blank disk.
-- **Setup:** the mouse and keyboard joysticks, the perf overlay, and the Keyboard (mode,
-  language, Key Mapper) and Machine (512K or 2 MB, MC6809 or HD6309, RGB or composite
-  monitor, artifact colours) screens, and the Serial port (Off or On; output to the
-  console, a file or both; Printer or Terminal; the baud).
-- **Network:** Network on or off, WiFi, DriveWire and the debug server.
-- **Debug:** CPU and GIME registers, a memory hex dump, and a RAM dump to the card.
 
 ➡️ **[Menu user guide](docs/menu-guide.md)** walks through every screen and setting.
 
