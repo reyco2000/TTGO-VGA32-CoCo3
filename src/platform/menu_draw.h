@@ -1715,7 +1715,7 @@ UiRect ui_about(C& c, const char* ver, const char* stats)
         uint16_t fg;
     };
     const Line lines[7] = {{"Tandy Color Computer 3 Emulator", 71, t.text}, {"ESP32 TTGO VGA", 81, t.dim},
-                           {"(C) 2026 Reinaldo Torres", 107, t.text},     {"Based on MAME", 119, t.dim},
+                           {"(C) 2027 Reinaldo Torres", 107, t.text},     {"Based on MAME", 119, t.dim},
                            {"Co-developed with Claude Code", 131, t.dim}, {stats, 177, t.dim},
                            {nullptr, 0, 0}};
     const UiRect logo = {UI_ABOUT_CX - LOGO_W, UI_ABOUT_LOGO_Y, 2 * LOGO_W, 2 * LOGO_H};

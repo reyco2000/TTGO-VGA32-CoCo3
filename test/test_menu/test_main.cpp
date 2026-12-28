@@ -2427,10 +2427,10 @@ void test_about_shows_the_credits_and_the_version_badge()
     TEST_ASSERT_EQUAL_INT(UI_WX + 50, find("About")->x);
     TEST_ASSERT_TRUE(shown("Tandy Color Computer 3 Emulator"));
     TEST_ASSERT_TRUE(shown("ESP32 TTGO VGA"));
-    TEST_ASSERT_TRUE(shown("(C) 2026 Reinaldo Torres"));
+    TEST_ASSERT_TRUE(shown("(C) 2027 Reinaldo Torres"));
     TEST_ASSERT_TRUE(shown("Based on MAME"));
     TEST_ASSERT_TRUE(shown("Co-developed with Claude Code"));
-    TEST_ASSERT_EQUAL_UINT16(theme().text, find("(C) 2026 Reinaldo Torres")->fg);
+    TEST_ASSERT_EQUAL_UINT16(theme().text, find("(C) 2027 Reinaldo Torres")->fg);
     TEST_ASSERT_EQUAL_UINT16(theme().dim, find("Based on MAME")->fg);
     const Text* stats = find("Heap:123K  PSRAM:3000K");
     TEST_ASSERT_NOT_NULL(stats);

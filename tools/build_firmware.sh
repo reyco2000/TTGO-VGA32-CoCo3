@@ -33,6 +33,9 @@
 #   PLATFORMIO_BUILD_FLAGS honoured: what the caller passes is kept, and -DNO_PERF_LOG is
 #                          appended to it.
 #   PERF_LOG=1             keep the perf line in this script's build (no -DNO_PERF_LOG).
+#   SOURCE_DATE_EPOCH=...  the build date About shows, in seconds since 1970 UTC, in
+#                          place of today (see extra_script_build_date.py). The
+#                          2027-01-01 release: SOURCE_DATE_EPOCH=1798804800.
 #
 # The script only builds and stages files under dist/. It never uploads, never
 # opens a serial port and never writes to an SD card: it prints the commands.
