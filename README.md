@@ -9,15 +9,13 @@
 ![CPU](https://img.shields.io/badge/CPU-MC6809%20%7C%20HD6309-6E40C9)
 ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)
 
-![CoCo 3 on the TTGO-VGA32](docs/images/NewCoCo3-Pose.png)
-
 ### 📖 [Download the User Manual (PDF)](https://github.com/reyco2000/TTGO-VGA32-CoCo3/raw/main/docs/manual/coco3-user-guide/TTGO-VGA32-CoCo3-User-Manual.pdf)
 
 **New here? Start with this one.** An illustrated guide, from an empty SD card to disks,
 cartridges, WiFi and DriveWire.
 
-[Ready to CoCo?](#ready-to-coco) · [Features](#features) · [Screenshots](#screenshots) ·
-[Hardware](#hardware) · [Quick start](#quick-start) · [COCO Networking](#drivewire-fujinet) ·
+[Ready to CoCo?](#ready-to-coco) · [Features](#features) · [Hardware](#hardware) ·
+[Quick start](#quick-start) · [COCO Networking](#drivewire-fujinet) ·
 [Keys to Supervisor Menu](#keys) · [Building](#building) · [Documentation](#documentation)
 
 </div>
@@ -115,24 +113,6 @@ card and ROMs.
 - **HTTP debug API over WiFi:** registers, memory, key presses, disk mounts, screenshots and a
   DriveWire trace, from curl or an MCP bridge ([docs/debug-api.md](docs/debug-api.md)).
 
-<a id="screenshots"></a>
-
-## Screenshots
-
-| | |
-|:---:|:---:|
-| ![Main menu](docs/images/new-menu.jpeg)<br>*Main menu* | ![Disks and the file browser](docs/images/menu-disks.jpg)<br>*Disks and the file browser* |
-| ![Walking through the F3 menu](docs/images/menus.gif)<br>*Walking through the F3 menu* | ![FujiNet on the CoCo 3 emulator](docs/images/fuji.gif)<br>*FujiNet on the CoCo 3 emulator* |
-| ![Key Mapper](docs/images/menu-keymapper.jpg)<br>*Key Mapper* | ![Debug pages](docs/images/menu-debug.jpg)<br>*Debug pages* |
-| ![Mounting a disk from the menu and starting CoCo Max III](docs/images/cocomax3.gif)<br>*Mounting a disk and starting CoCo Max III* | ![NitrOS-9 EOU booting to the GSHELL desktop on the board](docs/images/nitros-boot.gif)<br>*NitrOS-9 EOU booting to GSHELL, HD6309 mode (sped up)* |
-
-<div align="center">
-
-<img src="docs/images/apidemo.gif" alt="CoCo 3 API demo: curl commands in a terminal drive the emulator over WiFi" width="100%"><br>
-<em>CoCo 3 API</em>
-
-</div>
-
 <a id="hardware"></a>
 
 ## Hardware
@@ -158,13 +138,6 @@ No wiring is needed: everything plugs into the board.
 4. **Connect** the VGA monitor, PS/2 keyboard (and mouse), and power the board. It boots into
    BASIC. Press **F3** for the menu.
 5. **Optional:** for WiFi, DriveWire or the debug API, add `/coco/network.cfg` (below).
-
-<div align="center">
-
-<img src="docs/images/setup-guide.jpeg" alt="Setting up the CoCo 3 emulator on the TTGO-VGA32: format the card, copy the ROMs, add disks, connect, power on" width="100%"><br>
-<em>Setting up the board, step by step</em>
-
-</div>
 
 <a id="sd-card"></a>
 
