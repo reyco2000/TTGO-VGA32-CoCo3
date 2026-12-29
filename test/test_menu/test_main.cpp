@@ -2418,7 +2418,7 @@ void test_about_shows_the_credits_and_the_version_badge()
     memset(g_fb, kUntouched, sizeof g_fb);
     MenuModel m;
     m.setAboutStats(123 * 1024 + 5, 3000 * 1024);
-    m.setBuildDate("Nov  4 2026");
+    m.setBuildDate("Nov  4 2027");
     openTile(m, MenuTile::About);
     render(m);
     assertMidnightFrame("about");
@@ -2427,10 +2427,10 @@ void test_about_shows_the_credits_and_the_version_badge()
     TEST_ASSERT_EQUAL_INT(UI_WX + 50, find("About")->x);
     TEST_ASSERT_TRUE(shown("Tandy Color Computer 3 Emulator"));
     TEST_ASSERT_TRUE(shown("ESP32 TTGO VGA"));
-    TEST_ASSERT_TRUE(shown("(C) 2026 Reinaldo Torres"));
+    TEST_ASSERT_TRUE(shown("(C) 2027 Reinaldo Torres"));
     TEST_ASSERT_TRUE(shown("Based on MAME"));
     TEST_ASSERT_TRUE(shown("Co-developed with Claude Code"));
-    TEST_ASSERT_EQUAL_UINT16(theme().text, find("(C) 2026 Reinaldo Torres")->fg);
+    TEST_ASSERT_EQUAL_UINT16(theme().text, find("(C) 2027 Reinaldo Torres")->fg);
     TEST_ASSERT_EQUAL_UINT16(theme().dim, find("Based on MAME")->fg);
     const Text* stats = find("Heap:123K  PSRAM:3000K");
     TEST_ASSERT_NOT_NULL(stats);
@@ -2442,8 +2442,8 @@ void test_about_shows_the_credits_and_the_version_badge()
     TEST_ASSERT_TRUE(drawnAt("Exit", UI_KEYBAR_Y + 1));
     // The version: a chip (chip_fg on chip_bg), its text's width and 16, centred.
     char date[11], want[48];
-    firmwareBuildDate(date, "Nov  4 2026");
-    snprintf(want, sizeof want, "v0.3.1  Build %s  Standalone", date);   // host: no BUILD_TARGET
+    firmwareBuildDate(date, "Nov  4 2027");
+    snprintf(want, sizeof want, "v0.4.0  Build %s  Standalone", date);   // host: no BUILD_TARGET
     const Text* ver = find(want);
     TEST_ASSERT_NOT_NULL(ver);
     TEST_ASSERT_EQUAL_size_t(strlen(want), ver->s.size());
@@ -2476,13 +2476,13 @@ void test_about_shows_the_credits_and_the_version_badge()
 void test_build_date_reads_as_dd_mm_yyyy()
 {
     char d[11];
-    firmwareBuildDate(d, "Nov  4 2026");
-    TEST_ASSERT_EQUAL_STRING("04.11.2026", d);
+    firmwareBuildDate(d, "Nov  4 2027");
+    TEST_ASSERT_EQUAL_STRING("04.11.2027", d);
     firmwareBuildDate(d, "Jan 31 2025");
     TEST_ASSERT_EQUAL_STRING("31.01.2025", d);
     firmwareBuildDate(d, "Dec 25 1999");
     TEST_ASSERT_EQUAL_STRING("25.12.1999", d);
-    firmwareBuildDate(d, "Foo 1 2026");
+    firmwareBuildDate(d, "Foo 1 2027");
     TEST_ASSERT_EQUAL_STRING("??.??.????", d);
     firmwareBuildDate(d, nullptr);
     TEST_ASSERT_EQUAL_STRING("??.??.????", d);
@@ -2491,7 +2491,7 @@ void test_build_date_reads_as_dd_mm_yyyy()
     TEST_ASSERT_EQUAL_CHAR('.', d[2]);
     TEST_ASSERT_EQUAL_CHAR('.', d[5]);
     TEST_ASSERT_TRUE(d[0] != '?');
-    TEST_ASSERT_EQUAL_STRING("0.3.1", FIRMWARE_VERSION);
+    TEST_ASSERT_EQUAL_STRING("0.4.0", FIRMWARE_VERSION);
     // The host build passes no BUILD_TARGET: build_target.h's default is standalone.
     TEST_ASSERT_EQUAL_INT(BUILD_TARGET_STANDALONE, BUILD_TARGET);
     TEST_ASSERT_EQUAL_STRING("standalone", BUILD_TARGET_NAME);
