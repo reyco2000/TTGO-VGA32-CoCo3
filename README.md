@@ -280,8 +280,8 @@ Think of it as a chance to mentor an AI-assisted developer through code review. 
 
 ## License
 
-The firmware as a whole is distributed under **GPL-3.0-or-later**: see [COPYING.GPL](COPYING.GPL).
+The firmware as a whole is distributed under **GPL-3.0-or-later**: see [LICENSE](LICENSE).
 
 - Code ported from MAME keeps MAME's BSD-3-Clause licence and copyright-holder lines.
-- The project's own files are BSD-3-Clause; see [LICENSE](LICENSE).
+- The project's own files are BSD-3-Clause; see [LICENSES/BSD-3-Clause.txt](LICENSES/BSD-3-Clause.txt).
 - The GIME font in `src/emu/font_gime.*` comes from XRoar and is GPL-3.0-or-later.

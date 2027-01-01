@@ -15,7 +15,8 @@
 // This file is free software: you can redistribute it and/or modify it under
 // the terms of the GNU General Public License as published by the Free Software
 // Foundation, either version 3 of the License, or (at your option) any later
-// version. See COPYING.GPL. It is what makes the combined firmware GPL; see LICENSE.
+// version. See LICENSE. It is what makes the combined firmware GPL; the project's
+// own files are BSD-3-Clause, see LICENSES/BSD-3-Clause.txt.
 #include "emu/font_gime.h"
 
 namespace emu {
